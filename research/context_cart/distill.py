@@ -45,6 +45,11 @@ class DistillConfig:
     seed: int = 61031
     updates: int = 850
     examples_per_update: int = 4
+    # verified-answer elements scored against the same cartridge in every
+    # update (``prepared["answers_file"]``); their token-mean loss is added
+    # to the Self-Study term with weight ``answer_coef``
+    answers_per_update: int = 0
+    answer_coef: float = 1.0
     lr: float = 1e-4
     lr_floor: float = 1e-5
     warmup_fraction: float = 0.05
@@ -163,6 +168,22 @@ def framed_prefix(
     return framed, source.rows
 
 
+def _leaf_grads(leaves: Prefix) -> list[torch.Tensor | None]:
+    return [g for lk, lv in leaves for g in (lk.grad, lv.grad)]
+
+
+def _grad_delta_norm(
+    before: list[torch.Tensor | None], after: list[torch.Tensor | None]
+) -> float:
+    total = 0.0
+    for b, a in zip(before, after):
+        if a is None:
+            continue
+        d = a.float() if b is None else a.float() - b.float()
+        total += float(d.pow(2).sum())
+    return math.sqrt(total)
+
+
 def shared_prefix_step(
     writer: M.Writer,
     reader: M.Reader,
@@ -171,26 +192,55 @@ def shared_prefix_step(
     sink: Prefix,
     dtype: torch.dtype,
     checkpoint: bool,
+    answers: list[S.Element] | None = None,
+    answer_coef: float = 1.0,
 ) -> dict[str, Any]:
     """Encode once, score every example against detached copies of the
     rows, accumulate their gradients, and push the sum through the writer.
-    The loss is normalised by the examples' total scored tokens."""
+    Each group's loss is normalised by its own scored tokens: the
+    Self-Study examples, then the answer examples weighted by
+    ``answer_coef``. The norm of each group's gradient on the prefix rows
+    is reported separately."""
     framed, start = framed_prefix(writer, reader, source, sink, dtype, checkpoint)
     leaves = [
         (k.detach().requires_grad_(True), v.detach().requires_grad_(True))
         for k, v in framed
     ]
-    total_tokens = sum(e.scored_tokens for e in elements)
-    if total_tokens == 0:
-        raise ValueError("no scored tokens in this update")
-    loss_total, agree, mass = 0.0, 0, 0.0
-    for element in elements:
-        out = topk_loss(reader, leaves, element, start)
-        loss = out["loss_sum"] / total_tokens
-        loss.backward()
-        loss_total += float(out["loss_sum"].item())
-        agree += out["agree"]
-        mass += out["mass"] * out["tokens"]
+    groups = [("selfstudy", elements, 1.0)]
+    if answers:
+        groups.append(("answer", answers, answer_coef))
+    result: dict[str, Any] = {}
+    for name, group, coef in groups:
+        total_tokens = sum(e.scored_tokens for e in group)
+        if total_tokens == 0:
+            raise ValueError(f"no scored tokens in this update's {name} group")
+        before = [None if g is None else g.clone() for g in _leaf_grads(leaves)]
+        loss_total, agree, mass = 0.0, 0, 0.0
+        for element in group:
+            out = topk_loss(reader, leaves, element, start)
+            loss = out["loss_sum"] * (coef / total_tokens)
+            loss.backward()
+            loss_total += float(out["loss_sum"].item())
+            agree += out["agree"]
+            mass += out["mass"] * out["tokens"]
+        norm = _grad_delta_norm(before, _leaf_grads(leaves))
+        if name == "selfstudy":
+            result |= {
+                "loss_per_token": loss_total / total_tokens,
+                "tokens": total_tokens,
+                "teacher_agreement": agree / total_tokens,
+                "teacher_mass": mass / total_tokens,
+                "examples": len(group),
+                "prefix_grad_norm_selfstudy": norm,
+            }
+        else:
+            result |= {
+                "answer_loss_per_token": loss_total / total_tokens,
+                "answer_tokens": total_tokens,
+                "answer_agreement": agree / total_tokens,
+                "answer_examples": len(group),
+                "prefix_grad_norm_answer": norm,
+            }
     tensors, grads = [], []
     for (k, v), (lk, lv) in zip(framed, leaves):
         if lk.grad is None or lv.grad is None:
@@ -198,13 +248,7 @@ def shared_prefix_step(
         tensors += [k, v]
         grads += [lk.grad, lv.grad]
     torch.autograd.backward(tensors, grads)
-    return {
-        "loss_per_token": loss_total / total_tokens,
-        "tokens": total_tokens,
-        "teacher_agreement": agree / total_tokens,
-        "teacher_mass": mass / total_tokens,
-        "examples": len(elements),
-    }
+    return result
 
 
 @torch.no_grad()
@@ -325,6 +369,13 @@ def train(cfg: DistillConfig) -> dict[str, Any]:
     panels: dict[str, list[S.Element]] = {}
     for name, path in prepared["panels"].items():
         panels[name] = load_elements(prepared_dir / path)
+    answers: list[S.Element] = []
+    if cfg.answers_per_update:
+        answers = load_elements(prepared_dir / prepared["answers_file"])
+        if not answers:
+            raise ValueError("answers_per_update is set but the answer set is empty")
+    answer_order = list(range(len(answers)))
+    answer_cursor = [0]
     if cfg.mode == "tiny":
         patient = cfg.tiny_patient
         groups: dict[str, list[int]] = {}
@@ -360,6 +411,16 @@ def train(cfg: DistillConfig) -> dict[str, Any]:
             exposure[key] = exposure.get(key, 0) + 1
         return patient, [elements[patient][train_examples[i][1]] for i in picked]
 
+    def next_answers() -> list[S.Element]:
+        picked = []
+        for _ in range(cfg.answers_per_update):
+            if answer_cursor[0] >= len(answer_order):
+                answer_cursor[0] = 0
+                rng.shuffle(answer_order)
+            picked.append(answers[answer_order[answer_cursor[0]]])
+            answer_cursor[0] += 1
+        return picked
+
     params = writer.trainable_parameters()
     optimizer = torch.optim.AdamW(
         params,
@@ -384,6 +445,7 @@ def train(cfg: DistillConfig) -> dict[str, Any]:
         },
         "trainable_parameters": int(sum(p.numel() for p in params)),
         "train_examples": len(train_examples),
+        "answer_examples": len(answers),
         "train_examples_by_patient": {p: len(v) for p, v in by_patient.items()},
         "panels": {k: len(v) for k, v in panels.items()},
         "warmup_updates": warmup,
@@ -471,11 +533,21 @@ def train(cfg: DistillConfig) -> dict[str, Any]:
         t0 = time.perf_counter()
         optimizer.zero_grad(set_to_none=True)
         stats = shared_prefix_step(
-            writer, reader, sources[patient], batch, sink, dtype, cfg.checkpoint_writer
+            writer,
+            reader,
+            sources[patient],
+            batch,
+            sink,
+            dtype,
+            cfg.checkpoint_writer,
+            next_answers() if answers else None,
+            cfg.answer_coef,
         )
         grad_norm = float(torch.nn.utils.clip_grad_norm_(params, cfg.grad_clip))
         if not math.isfinite(grad_norm):
             raise RuntimeError(f"non-finite gradient norm at update {update + 1}")
+        if grad_norm == 0.0:
+            raise RuntimeError(f"zero writer gradient at update {update + 1}")
         optimizer.step()
         sync()
         seconds = time.perf_counter() - t0
@@ -493,7 +565,13 @@ def train(cfg: DistillConfig) -> dict[str, Any]:
         if cfg.log_every and (update + 1) % cfg.log_every == 0:
             print(
                 f"update {update + 1}/{total_updates} {patient} loss/token {stats['loss_per_token']:.4f} "
-                f"agree {stats['teacher_agreement']:.3f} tokens {stats['tokens']} gn {grad_norm:.3f} {seconds:.2f}s",
+                f"agree {stats['teacher_agreement']:.3f} tokens {stats['tokens']} "
+                + (
+                    f"answer/token {stats['answer_loss_per_token']:.4f} "
+                    if "answer_loss_per_token" in stats
+                    else ""
+                )
+                + f"gn {grad_norm:.3f} {seconds:.2f}s",
                 flush=True,
             )
         if (
