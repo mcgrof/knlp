@@ -830,6 +830,62 @@ def cmd_cas_export(args: argparse.Namespace) -> None:
     print(f"exported {[e['world_id'] for e in entries]} to {out}")
 
 
+def cmd_cas_fit_prepare(args: argparse.Namespace) -> None:
+    """Inputs of a one-source writer fit test: Self-Study targets captured
+    under a trained native cartridge, verified answers, a held-out panel."""
+    from . import fit_one as F
+
+    R.configure_threads()
+    spec = _spec(args)
+    tokenizer, reader, identity = _reader_only(spec, args.device)
+    answers = None
+    used = None
+    if args.tasks:
+        evaluator = F.load_evaluator(Path(args.evaluator))
+        tasks = json.loads(Path(args.tasks).read_text())
+        raw = json.loads(Path(args.raw).read_text())
+        answers, used = F.answer_elements(tokenizer, evaluator, tasks, raw)
+    prepared = F.prepare_one(
+        Path(args.out),
+        tokenizer,
+        reader,
+        args.patient,
+        Path(args.record),
+        Path(args.reference),
+        Path(args.train_parquet),
+        Path(args.dev_parquet),
+        args.wrong_patient,
+        Path(args.wrong_record),
+        args.train_groups,
+        args.dev_groups,
+        args.seed,
+        args.max_tokens,
+        answers,
+        spec.torch_dtype(),
+        args.repeat_check,
+    )
+    prepared["identity"] = identity
+    prepared["source_revision"] = _source_revision(args)
+    if used is not None:
+        prepared["answers"] = {
+            "tasks": args.tasks,
+            "tasks_digest": _file_sha256(Path(args.tasks)),
+            "raw": args.raw,
+            "raw_digest": _file_sha256(Path(args.raw)),
+            "evaluator": args.evaluator,
+            "evaluator_digest": _file_sha256(Path(args.evaluator)),
+            "used": used,
+        }
+    R.dump_json(Path(args.out) / "prepared.json", prepared)
+    print(json.dumps(prepared["captured"], indent=1))
+
+
+def _file_sha256(path: Path) -> str:
+    from . import model as M
+
+    return M.sha256_file(path)
+
+
 def cmd_cas_panel(args: argparse.Namespace) -> None:
     """LongHealth Table 15 panel for one patient through this reader:
     ``native:<file>`` arms import a native cartridge, ``full`` puts the
@@ -1160,6 +1216,28 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--max-reader-tokens", type=int, default=2048)
     _model_args(p)
     p.set_defaults(func=cmd_cas_prepare)
+
+    p = sub.add_parser(
+        "cas-fit-prepare", help="one-source writer inputs from a native teacher"
+    )
+    p.add_argument("--out", required=True)
+    p.add_argument("--patient", default="patient_01")
+    p.add_argument("--record", required=True)
+    p.add_argument("--reference", required=True, help="trained native cartridge")
+    p.add_argument("--train-parquet", required=True)
+    p.add_argument("--dev-parquet", required=True)
+    p.add_argument("--wrong-patient", default="patient_05")
+    p.add_argument("--wrong-record", required=True)
+    p.add_argument("--tasks", default=None, help="training tasks json")
+    p.add_argument("--raw", default=None, help="raw evaluator rows for --tasks")
+    p.add_argument("--evaluator", default=None, help="cas_eval_batched.py")
+    p.add_argument("--train-groups", type=int, default=256)
+    p.add_argument("--dev-groups", type=int, default=64)
+    p.add_argument("--seed", type=int, default=61031)
+    p.add_argument("--max-tokens", type=int, default=4096)
+    p.add_argument("--repeat-check", type=int, default=32)
+    _model_args(p)
+    p.set_defaults(func=cmd_cas_fit_prepare)
 
     p = sub.add_parser("cas-train", help="train the source-conditioned writer")
     p.add_argument("--config", default=None)
