@@ -12,9 +12,13 @@ prepared manifest that ``distill.train`` reads:
   The log-probabilities come from the full softmax, so the retained mass
   is the true mass of the top-k entries, not a renormalised list.
 - ``answer_element`` turns a verified answer generated with the native
-  cartridge into an element whose only scored tokens are the final
-  answer: everything after the closing think tag, through the end-of-turn
-  token. Its targets are one-hot (log-probability 0).
+  cartridge into an element with one-hot targets (log-probability 0).
+  With ``span="final"`` only the final answer is scored: everything after
+  the closing think tag, through the end-of-turn token. That span can be
+  copied from the thinking, which already states the facts, so it does
+  not require the cartridge to hold them. ``span="reply"`` scores the
+  whole generation, thinking included, so the first mention of each fact
+  must come from the cartridge.
 
 Both element kinds are scored by ``distill.topk_loss`` unchanged.
 """
@@ -93,16 +97,20 @@ def answer_element(
     row_index: int,
     prompt: str,
     note_id: str,
+    span: str = "final",
 ) -> S.Element:
     """One verified answer as a training element. ``generated_ids`` is the
     answer as the evaluator recorded it, without its stop token; the
-    scored span starts after the last ``</think>`` and ends with
-    ``stop_token``."""
+    scored span ends with ``stop_token`` and starts after the last
+    ``</think>`` (``span="final"``) or at the first generated token
+    (``span="reply"``)."""
+    if span not in ("final", "reply"):
+        raise ValueError(f"unknown answer span {span!r}")
     if THINK_END not in generated_ids:
         raise ValueError(f"{note_id}: the answer never closes its thinking")
     close = len(generated_ids) - 1 - generated_ids[::-1].index(THINK_END)
     input_ids = list(prompt_ids) + list(generated_ids) + [int(stop_token)]
-    first = len(prompt_ids) + close + 1
+    first = len(prompt_ids) + (close + 1 if span == "final" else 0)
     positions = list(range(first, len(input_ids)))
     if not positions:
         raise ValueError(f"{note_id}: empty answer span")
@@ -125,6 +133,7 @@ def answer_elements(
     evaluator: Any,
     tasks: list[dict[str, Any]],
     raw_rows: list[dict[str, Any]],
+    span: str = "final",
 ) -> tuple[list[S.Element], list[dict[str, Any]]]:
     """For each task, the first correct generation in ``raw_rows`` (run
     order) as an answer element; the record says which run was used."""
@@ -146,6 +155,7 @@ def answer_elements(
             index,
             task["question"],
             str(task["row"]),
+            span,
         )
         elements.append(element)
         used.append(

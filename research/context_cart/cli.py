@@ -844,7 +844,9 @@ def cmd_cas_fit_prepare(args: argparse.Namespace) -> None:
         evaluator = F.load_evaluator(Path(args.evaluator))
         tasks = json.loads(Path(args.tasks).read_text())
         raw = json.loads(Path(args.raw).read_text())
-        answers, used = F.answer_elements(tokenizer, evaluator, tasks, raw)
+        answers, used = F.answer_elements(
+            tokenizer, evaluator, tasks, raw, args.answer_span
+        )
     prepared = F.prepare_one(
         Path(args.out),
         tokenizer,
@@ -874,6 +876,7 @@ def cmd_cas_fit_prepare(args: argparse.Namespace) -> None:
             "raw_digest": _file_sha256(Path(args.raw)),
             "evaluator": args.evaluator,
             "evaluator_digest": _file_sha256(Path(args.evaluator)),
+            "span": args.answer_span,
             "used": used,
         }
     R.dump_json(Path(args.out) / "prepared.json", prepared)
@@ -1231,6 +1234,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--tasks", default=None, help="training tasks json")
     p.add_argument("--raw", default=None, help="raw evaluator rows for --tasks")
     p.add_argument("--evaluator", default=None, help="cas_eval_batched.py")
+    p.add_argument(
+        "--answer-span",
+        choices=("final", "reply"),
+        default="final",
+        help="score only the final answer, or the whole reply with its thinking",
+    )
     p.add_argument("--train-groups", type=int, default=256)
     p.add_argument("--dev-groups", type=int, default=64)
     p.add_argument("--seed", type=int, default=61031)

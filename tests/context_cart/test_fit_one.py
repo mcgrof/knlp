@@ -35,6 +35,18 @@ def test_answer_element_scores_only_the_final_answer():
         F.answer_element(prompt, [10, 11], 99, 0, "q", "r2")
 
 
+def test_answer_element_reply_span_scores_the_thinking_too():
+    prompt = [1, 2, 3]
+    generated = [10, F.THINK_END, 11, 12, F.THINK_END, 13, 14]
+    element = F.answer_element(prompt, generated, 99, 0, "q", "r1", "reply")
+    assert element.input_ids == prompt + generated + [99]
+    # every generated token and the stop token
+    assert element.target_positions == list(range(3, 11))
+    assert element.target_ids[:, 0].tolist() == generated + [99]
+    with pytest.raises(ValueError):
+        F.answer_element(prompt, generated, 99, 0, "q", "r1", "thinking")
+
+
 def test_answer_elements_use_the_first_correct_run():
     class Evaluator:
         @staticmethod
