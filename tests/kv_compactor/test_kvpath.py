@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MIT
+"""The prefix path on a tiny random Qwen3: continuing from a stored KV
+cache equals the full pass; logical and physical positions split
+correctly; RoPE round-trips; gradients reach the compactor; the
+schedule warms up from its first update."""
+
+import math
+
+import pytest
+import torch
+
+transformers = pytest.importorskip("transformers")
+
+from research.kv_compactor import kvpath as K
+from research.kv_compactor import train as T
+
+
+def _model():
+    torch.manual_seed(0)
+    cfg = transformers.Qwen3Config(
+        vocab_size=97,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+        rope_theta=10000.0,
+    )
+    m = transformers.Qwen3ForCausalLM(cfg).eval()
+    m.requires_grad_(False)
+    return m
+
+
+def test_full_prefix_continuation_matches_one_pass():
+    m = _model()
+    ids = list(range(3, 40))
+    with torch.no_grad():
+        whole, _ = K.forward(m, None, ids)
+        pre = K.full_prefix(m, ids[:25])
+        part, _ = K.forward(m, pre, ids[25:])
+    assert torch.allclose(whole[25:], part, atol=1e-4)
+    eos = {1}
+    assert K.greedy(m, None, ids, 6, eos) == K.greedy(m, pre, ids[25:], 6, eos)
+
+
+def test_selected_rows_keep_logical_positions():
+    m = _model()
+    ids = list(range(3, 40))
+    pre = K.full_prefix(m, ids[:25])
+    sub = K.select(pre, torch.tensor([0, 22, 23, 24]))
+    assert sub.rows == 4 and sub.start == 25
+    assert sub.positions.tolist() == [0, 22, 23, 24]
+    with torch.no_grad():
+        logits, cache = K.forward(m, sub, ids[25:])
+    assert torch.isfinite(logits).all()
+    assert cache.get_seq_length() == 4 + len(ids[25:])
+
+
+def test_rope_round_trip_at_offsets():
+    still = K.still_module()
+    x = torch.randn(2, 7, 16)
+    pos = torch.arange(300, 307)
+    back = still.apply_rope(still.apply_rope(x, pos, 1e6), pos, 1e6, inverse=True)
+    assert (back - x).abs().max() < 1e-4
+
+
+def test_compactor_shapes_gradients_and_reload(tmp_path):
+    m = _model()
+    ids = list(range(3, 40))
+    src = K.full_prefix(m, ids[:30])
+    comp = K.Compactor(m.config, slots=8)
+    out = comp(src)
+    assert out.rows == 8 and out.start == 30 and out.positions[0] == 0
+    assert out.positions[1] == 1 and out.positions[-1] == 29
+    # the sink row is copied exactly
+    assert torch.equal(out.layers[0][0][:, :, :1], src.layers[0][0][:, :, :1])
+    logits, _ = K.forward(m, out, ids[30:])
+    logits.float().pow(2).mean().backward()
+    grads = [p.grad for p in comp.parameters() if p.grad is not None]
+    assert grads and all(torch.isfinite(g).all() for g in grads)
+    assert sum(float(g.abs().sum()) for g in grads) > 0
+    torch.save(comp.state_dict(), tmp_path / "c.pt")
+    again = K.Compactor(m.config, slots=8)
+    again.load_state_dict(torch.load(tmp_path / "c.pt"))
+    with torch.no_grad():
+        a, b = comp(src), again(src)
+    assert all(torch.equal(x[0], y[0]) for x, y in zip(a.layers, b.layers))
+
+
+def test_fixed_prefix_ignores_the_source_but_follows_its_length():
+    m = _model()
+    src = K.full_prefix(m, list(range(3, 33)))
+    other = K.full_prefix(m, list(range(50, 70)))
+    fixed = K.FixedPrefix(K.Compactor(m.config, slots=8)(src))
+    a, b = fixed(src), fixed(other)
+    assert all(torch.equal(x[0], y[0]) for x, y in zip(a.layers, b.layers))
+    assert a.start == 30 and b.start == 20
+
+
+def test_schedule_sets_each_update_rate_from_its_own_index():
+    peak, n = 4e-5, 2000
+    assert T.lr_at(0, n, peak) == pytest.approx(peak / 100)
+    assert T.lr_at(99, n, peak) == pytest.approx(peak)
+    assert T.lr_at(100, n, peak) == pytest.approx(peak)
+    assert T.lr_at(1049, n, peak) == pytest.approx(
+        peak * 0.5 * (1 + math.cos(math.pi * 949 / 1900))
+    )
+    assert T.lr_at(1999, n, peak) < peak * 1e-4
