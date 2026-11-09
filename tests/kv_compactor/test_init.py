@@ -179,3 +179,24 @@ def test_fact_index_finds_the_answer_token():
     reply = [ord(c) for c in "It is Bergen."]
     assert T.fact_index(tok, reply, "Bergen") == 6
     assert T.fact_index(tok, reply, "Oslo") == 0
+
+
+def test_direct_prefix_keeps_the_sink_and_learns(monkeypatch):
+    from research.kv_compactor import direct as DR
+
+    m = _reader()
+    monkeypatch.setattr(DR, "system_block", lambda tok, record: list(range(3, 33)))
+    monkeypatch.setattr(
+        DR, "kl_loss", lambda model, arm, tok, rec, q, r: _toy_loss(model, arm)
+    )
+    prefix, source, losses, sink_kept = DR.fit_one(
+        m, None, "rec", [("q", [1, 2])], 20, 0.02, "cpu"
+    )
+    assert sink_kept and losses[-1] < losses[0]
+    assert all(torch.isfinite(torch.tensor(losses)))
+
+
+def _toy_loss(model, arm):
+    src = K.full_prefix(model, list(range(3, 33)))
+    logits, _ = K.forward(model, arm(src), [40, 41, 42])
+    return logits.float().pow(2).mean(), 3, None
