@@ -26,6 +26,12 @@ Env:
                 to LR*ALPHA_F)
   WARMUP_STEPS  warmup steps (default 200, the paper's value)
   WARMUP_MIN_LR warmup start LR (default 2e-3, the paper's value)
+  LR_SEMANTICS  legacy | intended (default legacy). The library sets
+                the rate after each update, so update 0 runs at the
+                peak LR and update n at the schedule's value for n-1
+                (legacy, every earlier result). intended sets update
+                n's rate to the schedule's value for n before it runs.
+                Every update logs LR_CSV,<n>,<rate used>.
   ALPHA_F       final-LR fraction of peak (default 0.02 -> 0.1*0.02=0.002 paper)
   EPOCHS        epochs (default 4)
   GLOBAL_BS     global batch size in conversations (default 16; paper 128)
@@ -201,6 +207,7 @@ SCHEDULE = os.environ.get("SCHEDULE", "linear").lower()
 WARMUP_STEPS = int(os.environ.get("WARMUP_STEPS", "200"))
 WARMUP_MIN_LR = float(os.environ.get("WARMUP_MIN_LR", "2e-3"))
 ALPHA_F = float(os.environ.get("ALPHA_F", "0.02"))
+LR_SEMANTICS = os.environ.get("LR_SEMANTICS", "legacy").lower()
 SEED = int(os.environ.get("SEED", "42"))
 CLIP_NORM = float(os.environ.get("CLIP_NORM", "0"))
 CLIP_REL = float(os.environ.get("CLIP_REL", "0"))
@@ -373,6 +380,15 @@ def _make_scheduler():
     return LinearWithWarmup.Config(**common)
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cas_lr_semantics import SEMANTICS as _LR_IDS
+from cas_lr_semantics import lr_for_update as _lr_for_update
+
+assert LR_SEMANTICS in _LR_IDS, f"LR_SEMANTICS must be one of {sorted(_LR_IDS)}"
+_SCHED_CONFIG = _make_scheduler()
+_SCHED = _SCHED_CONFIG.instantiate() if _SCHED_CONFIG is not None else None
+
+
 # The library calls save_cache at every micro-batch of a save step, so a
 # file would be rewritten GLOBAL_BS times and end up holding the state
 # after N+1 updates. Write each step once, at the first call, which is
@@ -447,6 +463,18 @@ class _ClippedAdam(torch.optim.Adam):
         super().__init__(params, **kw)
 
     def step(self, closure=None):
+        # the library assigns the scheduled rate after each update; under
+        # intended semantics this update's rate is set here, before it
+        if LR_SEMANTICS == "intended":
+            rate = _lr_for_update(
+                _SCHED.get_lr if _SCHED else None, LR, _ClippedAdam._n_steps, "intended"
+            )
+            for g in self.param_groups:
+                g["lr"] = rate
+        print(
+            f"LR_CSV,{_ClippedAdam._n_steps},{self.param_groups[0]['lr']:.9g}",
+            flush=True,
+        )
         if CLIP_NORM > 0 or CLIP_REL > 0 or LOG_GRADNORM:
             params = [p for g in self.param_groups for p in g["params"]]
             grads = [p.grad for p in params if p.grad is not None]
@@ -672,6 +700,7 @@ if __name__ == "__main__":
         f"clip_norm={CLIP_NORM or None} clip_rel={CLIP_REL or None}/"
         f"{CLIP_WINDOW} adam_beta2={ADAM_BETA2} "
         f"micro_seqs={MICRO_SEQS} "
+        f"lr_semantics={LR_SEMANTICS} ({_LR_IDS[LR_SEMANTICS]}) "
         f"decay={f'{DECAY_LAMBDA} to {DECAY_TO}' if DECAY_LAMBDA > 0 else None}",
         flush=True,
     )
