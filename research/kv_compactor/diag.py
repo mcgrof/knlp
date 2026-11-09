@@ -18,9 +18,17 @@ gold token minus that of the other version's gold token, under the
 correct and swapped sources. A source-blind reader cannot be positive
 under both. ``full_text`` is the uncompressed reference arm.
 
+Each margin row also carries ``oriented``: the same log odds with a
+fixed sign, log p(version 0 token) - log p(version 1 token). When the
+two versions ask the same question, ``pair_odds`` reads one pair as the
+oriented odds under the version 0 source (A) and the version 1 source
+(B); a prefix that carries the source has A > 0 > B.
+
 usage: python -m research.kv_compactor.diag --manifest m.json
            --arm old=a.pt --arm new=b.pt --split train
            --families train-0000,train-0001 --out diag.json
+       add --builtin recent,uniform,untrained_v2,untrained_v2_nonorm
+       for the arms that need no checkpoint
 """
 
 from __future__ import annotations
@@ -121,6 +129,10 @@ def run_arm(reader, fams):
                         )
                         if div is not None:
                             row["margin"] = reader.margin(prefix, ids, div)
+                            holds = vi if which == "correct" else 1 - vi
+                            row["oriented"] = (
+                                row["margin"] if holds == 0 else -row["margin"]
+                            )
                     rows.append(row)
     return rows
 
@@ -163,6 +175,53 @@ def summarize(rows):
     return out
 
 
+def pair_odds(rows, same_question=None):
+    """Fixed-orientation log odds of every pair under both sources.
+
+    Uses only the version 0 rows: its correct source is version 0 (A)
+    and its swapped source is version 1 (B). ``same_question`` is the
+    set of probes whose two versions ask the same text; other probes
+    are left out, since their version 1 rows are a different prompt."""
+    a, b = {}, {}
+    for r in rows:
+        if r["version"] != 0 or "margin" not in r:
+            continue
+        if same_question is not None and r["probe"] not in same_question:
+            continue
+        if r["source"] == "correct":
+            a[r["probe"]] = r["margin"]
+        elif r["source"] == "swapped":
+            b[r["probe"]] = -r["margin"]
+    items = [
+        {"probe": p, "a": a[p], "b": b[p], "difference": a[p] - b[p]}
+        for p in sorted(set(a) & set(b))
+    ]
+    d = sorted(i["difference"] for i in items)
+    n = len(d)
+    return {
+        "pairs": n,
+        "difference_positive": sum(x > 0 for x in d),
+        "both_signs_right": sum(i["a"] > 0 > i["b"] for i in items),
+        "difference_mean": sum(d) / n if n else None,
+        "difference_median": ((d[(n - 1) // 2] + d[n // 2]) / 2 if n else None),
+        "items": items,
+    }
+
+
+def same_questions(fams):
+    """Probes whose two versions ask the same question text."""
+    out = set()
+    for fam in fams:
+        v0, v1 = fam["versions"]
+        other = {p["probe_id"]: p["question"] for p in v1["probes"]}
+        out |= {
+            p["probe_id"]
+            for p in v0["probes"]
+            if other.get(p["probe_id"]) == p["question"]
+        }
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--manifest", required=True)
@@ -173,6 +232,9 @@ def main():
     ap.add_argument("--split", default="train")
     ap.add_argument("--families", default="")
     ap.add_argument("--arm", action="append", default=[], help="name=checkpoint")
+    ap.add_argument(
+        "--builtin", default="", help="comma list of " + ", ".join(K.BUILTIN)
+    )
     ap.add_argument("--full-text", action="store_true")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -199,19 +261,33 @@ def main():
         arm.load_state_dict(state["state"])
         arm.eval()
         arms.append((name, arm))
+    if args.builtin:
+        built = K.builtin_arms(
+            model.config, args.slots, args.device, args.builtin.split(",")
+        )
+        arms += list(built.items())
+    same = same_questions(fams)
     result = {"manifest_digest": manifest["digest"], "split": args.split}
     result["families"] = [f["family_id"] for f in fams]
+    result["same_question_probes"] = len(same)
     result["arms"] = {}
     for name, arm in arms:
         t0 = time.time()
         rows = run_arm(Reader(model, tok, eos, arm), fams)
+        odds = pair_odds(rows, same)
         result["arms"][name] = {
             "summary": summarize(rows),
+            "pair_odds": odds,
             "seconds": time.time() - t0,
             "rows": rows,
         }
         print(name, json.dumps(result["arms"][name]["summary"]))
-    Path(args.out).write_text(json.dumps(result, indent=1))
+        print(
+            name,
+            "pair_odds",
+            json.dumps({k: v for k, v in odds.items() if k != "items"}),
+        )
+        Path(args.out).write_text(json.dumps(result, indent=1))
 
 
 if __name__ == "__main__":

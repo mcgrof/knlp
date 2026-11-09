@@ -57,3 +57,48 @@ def test_summary_counts_pairs_and_margins():
     assert s["margin_positive_under_both_sources"] == 1 and s["margin_items"] == 2
     with pytest.raises(RuntimeError):
         D.summarize(rows[:-1])
+
+
+def test_pair_odds_use_one_orientation():
+    rows = [
+        # reads the source: prefers a under A and b under B
+        _row("p", 0, "correct", True, 2.0),
+        _row("p", 0, "swapped", True, 1.5),
+        # ignores the source: prefers a under both
+        _row("q", 0, "correct", True, 3.0),
+        _row("q", 0, "swapped", False, -3.0),
+        # version 1 rows and other sources are not used
+        _row("p", 1, "correct", True, 9.0),
+        _row("p", 0, "wrong", False, 9.0),
+        # a different question text in the two versions
+        _row("r", 0, "correct", True, 1.0),
+        _row("r", 0, "swapped", True, 1.0),
+    ]
+    o = D.pair_odds(rows, same_question={"p", "q"})
+    assert o["pairs"] == 2 and o["difference_positive"] == 1
+    assert o["both_signs_right"] == 1
+    assert o["items"] == [
+        {"probe": "p", "a": 2.0, "b": -1.5, "difference": 3.5},
+        {"probe": "q", "a": 3.0, "b": 3.0, "difference": 0.0},
+    ]
+    assert o["difference_mean"] == 1.75 and o["difference_median"] == 1.75
+    assert D.pair_odds(rows)["pairs"] == 3
+    assert D.pair_odds([])["difference_mean"] is None
+
+
+def test_same_questions():
+    fams = [
+        {
+            "versions": [
+                {"probes": [{"probe_id": "a", "question": "x"}]},
+                {"probes": [{"probe_id": "a", "question": "x"}]},
+            ]
+        },
+        {
+            "versions": [
+                {"probes": [{"probe_id": "b", "question": "x"}]},
+                {"probes": [{"probe_id": "b", "question": "y"}]},
+            ]
+        },
+    ]
+    assert D.same_questions(fams) == {"a"}
