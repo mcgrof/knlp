@@ -239,11 +239,23 @@ def cmd_train(args):
     arm = build_arm(
         args.arm, model, tok, manifest, args.slots, args.device, args.init_version
     )
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    if args.init_only:
+        # the state every later checkpoint of this seed started from
+        torch.save(
+            {
+                "arm": args.arm,
+                "init_version": args.init_version,
+                "state": arm.state_dict(),
+                "update": 0,
+            },
+            out / f"{args.arm}_u0.pt",
+        )
+        return
     params = [p for p in arm.parameters() if p.requires_grad]
     stats = UpdateStats(arm)
     opt = torch.optim.AdamW(params, lr=args.lr, betas=(0.9, 0.95), weight_decay=0.0)
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
     updates = args.profile_warmup + args.profile_timed if args.profile else args.updates
     log = open(out / "train_log.jsonl", "a")
     stats_log = open(out / f"train_stats_{args.arm}.jsonl", "a")
@@ -382,20 +394,22 @@ def condition_prefix(cond, model, tok, arms, record, other_record):
         return None, None
     if cond == "full_kv":
         return K.full_prefix(model, block), record
-    if cond == "sink_recent":
+    if cond in ("sink_recent", "sink_uniform"):
+        rule = K.recent_rows if cond == "sink_recent" else K.uniform_rows
         source = K.full_prefix(model, block)
-        rows = torch.cat(
-            [
-                torch.zeros(1, dtype=torch.long),
-                torch.arange(source.rows - (arms["slots"] - 1), source.rows),
-            ]
-        )
-        return K.select(source, rows), record
-    name, _, which = cond.partition("@")
+        return K.select(source, rule(source.rows, arms["slots"])), record
+    # name@flag+flag: "wrong" reads another family's record, "nonorm"
+    # skips the compactor's last normalization
+    name, _, flags = cond.partition("@")
+    flags = set(flags.split("+")) - {""}
+    if flags - {"wrong", "nonorm"}:
+        raise ValueError(f"unknown condition flags in {cond!r}")
     arm = arms[name]
-    src_record = other_record if which == "wrong" else record
+    src_record = other_record if "wrong" in flags else record
     source = K.full_prefix(model, system_block(tok, src_record))
     with torch.no_grad():
+        if "nonorm" in flags:
+            return arm(source, final_norm=False), src_record
         return arm(source), src_record
 
 
@@ -422,8 +436,11 @@ def cmd_evaluate(args):
     arms = {"slots": args.slots}
     for spec in args.arm:
         name, path = spec.split("=", 1)
-        if path == "untrained":
-            arm = K.Compactor(model.config, args.slots).to(args.device, torch.float32)
+        if path in ("untrained", "untrained-v2"):
+            version = "v2" if path == "untrained-v2" else "v1"
+            arm = K.Compactor(model.config, args.slots, version).to(
+                args.device, torch.float32
+            )
         else:
             state = torch.load(path, map_location="cpu")
             arm = build_arm(
@@ -545,6 +562,11 @@ def main():
         type=lambda s: {int(x) for x in s.split(",")},
         default={500, 1000, 2000},
     )
+    p.add_argument(
+        "--init-only",
+        action="store_true",
+        help="save the seeded initial state as <arm>_u0.pt and stop",
+    )
     p.add_argument("--profile", action="store_true")
     p.add_argument("--profile-warmup", type=int, default=10)
     p.add_argument("--profile-timed", type=int, default=40)
@@ -554,7 +576,11 @@ def main():
     p.add_argument("--split", default="dev")
     p.add_argument("--families", default="")
     p.add_argument(
-        "--arm", action="append", default=[], help="name=checkpoint or name=untrained"
+        "--arm",
+        action="append",
+        default=[],
+        help="name=checkpoint, name=untrained (first initializer) or "
+        "name=untrained-v2",
     )
     p.add_argument("--conditions", required=True)
     p.add_argument("--out", required=True)

@@ -70,8 +70,31 @@ def _layer(cache, i):
     return cache.key_cache[i], cache.value_cache[i]
 
 
+def recent_rows(n: int, slots: int = 64) -> torch.Tensor:
+    """Row 0 (the sink) and the last ``slots - 1`` rows of ``n``."""
+    assert n >= slots, (n, slots)
+    return torch.cat(
+        [torch.zeros(1, dtype=torch.long), torch.arange(n - (slots - 1), n)]
+    )
+
+
+def uniform_rows(n: int, slots: int = 64) -> torch.Tensor:
+    """Row 0 and ``slots - 1`` evenly spaced rows of ``n``.
+
+    Non-sink row j of m = slots - 1 is 1 + floor(j (n - 2) / (m - 1) + 1/2),
+    so the first is row 1 and the last is row n - 1. The rule reads only
+    the source length."""
+    m = slots - 1
+    assert n >= slots and m >= 2, (n, slots)
+    rows = [0] + [1 + (2 * j * (n - 2) + (m - 1)) // (2 * (m - 1)) for j in range(m)]
+    assert len(set(rows)) == slots and rows == sorted(rows), rows
+    assert rows[0] == 0 and rows[-1] == n - 1, rows
+    return torch.tensor(rows, dtype=torch.long)
+
+
 def select(prefix: Prefix, rows: torch.Tensor) -> Prefix:
-    """Exact rows of a prefix (for sink-plus-recent), same continuation."""
+    """Exact rows of a prefix at their own logical positions, same
+    continuation start."""
     idx = rows.to(prefix.layers[0][0].device)
     return Prefix(
         [(k[:, :, idx], v[:, :, idx]) for k, v in prefix.layers],
@@ -169,7 +192,9 @@ class Compactor(torch.nn.Module):
         self.slots = slots
         self.init_version = init_version
 
-    def forward(self, source: Prefix) -> Prefix:
+    def forward(self, source: Prefix, final_norm: bool = True) -> Prefix:
+        """``final_norm=False`` skips the last normalization in every
+        layer and changes nothing else (a scale diagnostic)."""
         n = source.rows
         pos = torch.arange(1, n, device=source.layers[0][0].device)
         out = []
@@ -179,7 +204,9 @@ class Compactor(torch.nn.Module):
             k_src = self._still.apply_rope(
                 k[0, :, 1:].to(dtype), pos, self.theta, inverse=True
             )
-            ck, cv, out_pos = layer(k_src, v[0, :, 1:].to(dtype), pos)
+            ck, cv, out_pos = layer(
+                k_src, v[0, :, 1:].to(dtype), pos, final_norm=final_norm
+            )
             ck = torch.cat([k[0, :, :1].to(dtype), ck], 1).to(k.dtype)[None]
             cv = torch.cat([v[0, :, :1].to(dtype), cv], 1).to(v.dtype)[None]
             out.append((ck, cv))
@@ -209,3 +236,53 @@ class FixedPrefix(torch.nn.Module):
             self.positions,
             source.start,
         )
+
+
+class ExactRows(torch.nn.Module):
+    """The sink and exact source rows chosen from the source length
+    alone: keys and values are copied unchanged in every layer and keep
+    their logical positions."""
+
+    def __init__(self, rule, slots: int = 64):
+        super().__init__()
+        self.rule, self.slots = rule, slots
+
+    def forward(self, source: Prefix) -> Prefix:
+        return select(source, self.rule(source.rows, self.slots))
+
+
+class WithoutFinalNorm(torch.nn.Module):
+    """A compactor read without its last normalization; the weights are
+    the wrapped compactor's own."""
+
+    def __init__(self, compactor: Compactor):
+        super().__init__()
+        self.compactor = compactor
+
+    def forward(self, source: Prefix) -> Prefix:
+        return self.compactor(source, final_norm=False)
+
+
+BUILTIN = ("recent", "uniform", "untrained_v2", "untrained_v2_nonorm")
+
+
+def builtin_arms(config, slots: int, device, names) -> dict:
+    """Arms that need no checkpoint. The two untrained arms share one
+    module, so they differ only in the last normalization."""
+    unknown = set(names) - set(BUILTIN)
+    if unknown:
+        raise ValueError(f"unknown built-in arms: {sorted(unknown)}")
+    arms, compactor = {}, None
+    for name in names:
+        if name == "recent":
+            arms[name] = ExactRows(recent_rows, slots)
+        elif name == "uniform":
+            arms[name] = ExactRows(uniform_rows, slots)
+        else:
+            if compactor is None:
+                compactor = Compactor(config, slots, "v2").to(device, torch.float32)
+                compactor.eval()
+            arms[name] = (
+                compactor if name == "untrained_v2" else WithoutFinalNorm(compactor)
+            )
+    return arms

@@ -197,7 +197,9 @@ class STILLCompactorLayer(nn.Module):
         return torch.softmax(self.d_latent
                              * torch.einsum("htl,hTl->htT", q, k).float(), dim=-1)
 
-    def forward(self, k_unrot, v, src_pos):
+    def forward(self, k_unrot, v, src_pos, final_norm=True):
+        # final_norm=False skips only the last normalization of the
+        # latent, for measuring what that step does to the output scale.
         H, T, d = k_unrot.shape
         dev, dt = k_unrot.device, k_unrot.dtype
         lat_pos = torch.linspace(float(src_pos[0]), float(src_pos[-1]), self.t,
@@ -206,7 +208,7 @@ class STILLCompactorLayer(nn.Module):
         for blk in self.blocks:
             Z = Z + self._cross(blk, rmsnorm(Z), k_unrot, v, src_pos, lat_pos)
             Z = Z + self._self(blk, rmsnorm(Z))
-        Zo = rmsnorm(Z)
+        Zo = rmsnorm(Z) if final_norm else Z
         c_k, c_v = self.W_key(Zo), self.W_val(Zo)
         out_pos = lat_pos.round().long()
         c_k = apply_rope(c_k, out_pos, self.base_theta)
