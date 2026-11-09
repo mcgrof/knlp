@@ -12,6 +12,13 @@ text, never the record, and answers every probe of every artifact.
 compare: every consumer must answer every exported probe once, with
 token-identical replies, from distinct processes other than the
 exporter's; empty or partial consumers fail.
+
+An artifact whose manifest carries the expected answers (the directly
+fitted prefixes of ``direct.py --save``) is also scored by the
+consumer: right answers and right pairs, the exact first row, the log
+odds between the two versions' answers, and the saved reference logits
+against the consumer's own. Logit differences are reported as measured;
+only the tokens have to match.
 """
 
 from __future__ import annotations
@@ -26,6 +33,8 @@ import torch
 from safetensors.torch import load_file, save_file
 
 from . import kvpath as K
+from . import synth as S
+from .diag import divergence
 from .qualify import chat, system_block
 from .train import MAX_NEW, build_arm, load_reader
 
@@ -37,6 +46,57 @@ def _digest(path: Path) -> str:
 def _question_ids(tok, question):
     block = system_block(tok, "x")
     return chat(tok, "x", question)[len(block) :]
+
+
+def _raw(t: torch.Tensor) -> bytes:
+    return t.contiguous().cpu().view(torch.uint8).numpy().tobytes()
+
+
+def sink_digest(layers) -> str:
+    """SHA-256 of the first row of every layer's keys and values."""
+    h = hashlib.sha256()
+    for k, v in layers:
+        h.update(_raw(k[0, :, 0]))
+        h.update(_raw(v[0, :, 0]))
+    return h.hexdigest()
+
+
+def write_prefix(d: Path, prefix: K.Prefix) -> str:
+    """Save the tensors the reader consumes; returns the file digest."""
+    tensors = {}
+    for i, (k, v) in enumerate(prefix.layers):
+        tensors[f"key.{i}"] = k[0].contiguous().cpu()
+        tensors[f"value.{i}"] = v[0].contiguous().cpu()
+    save_file(tensors, str(d / "payload.safetensors"))
+    return _digest(d / "payload.safetensors")
+
+
+def read_prefix(d: Path, meta: dict, layers: int, device) -> K.Prefix:
+    t = load_file(str(d / "payload.safetensors"), device=device)
+    pairs = [(t[f"key.{i}"][None], t[f"value.{i}"][None]) for i in range(layers)]
+    prefix = K.Prefix(pairs, torch.tensor(meta["positions"]), meta["start"])
+    if prefix.rows != meta["rows"] or len(meta["positions"]) != prefix.rows:
+        raise RuntimeError(f"{d.name}: row count mismatch")
+    return prefix
+
+
+@torch.no_grad()
+def reference_logits(model, prefix, ids, reply):
+    """Teacher-forced logits at every reply position and the stop."""
+    logits, _ = K.forward(model, prefix, ids + reply)
+    return logits[len(ids) - 1 :]
+
+
+@torch.no_grad()
+def log_odds(model, tok, prefix, ids, gold, other_gold):
+    """log p(gold) - log p(other gold) at their first different token."""
+    div = divergence(tok, gold, other_gold)
+    if div is None:
+        return None
+    common, own, other = div
+    logits, _ = K.forward(model, prefix, ids + common)
+    logp = torch.log_softmax(logits[-1].float(), -1)
+    return float(logp[own] - logp[other])
 
 
 def identity(model, tok, revision):
@@ -73,13 +133,9 @@ def cmd_export(args):
             name = f"{fam['family_id']}_v{vi}"
             block = system_block(tok, version["record"])
             prefix = arm(K.full_prefix(model, block))
-            tensors = {}
-            for i, (k, v) in enumerate(prefix.layers):
-                tensors[f"key.{i}"] = k[0].contiguous().cpu()
-                tensors[f"value.{i}"] = v[0].contiguous().cpu()
             d = out / name
             d.mkdir(exist_ok=True)
-            save_file(tensors, str(d / "payload.safetensors"))
+            payload = write_prefix(d, prefix)
             meta = {
                 "identity": ident,
                 "positions": prefix.positions.tolist(),
@@ -90,7 +146,7 @@ def cmd_export(args):
                 "checkpoint_sha256": _digest(Path(args.checkpoint)),
                 "arm": state["arm"],
                 "update": state.get("update"),
-                "payload_sha256": _digest(d / "payload.safetensors"),
+                "payload_sha256": payload,
                 "questions": [
                     {"probe": p["probe_id"], "question": p["question"]}
                     for p in version["probes"]
@@ -116,41 +172,90 @@ def cmd_consume(args):
     tok, model, eos = load_reader(args.model, args.revision, args.device)
     ident = identity(model, tok, args.revision)
     root = Path(args.artifacts)
-    rows = []
+    rows, sinks = [], {}
     for d in sorted(p for p in root.iterdir() if (p / "manifest.json").exists()):
         meta = json.loads((d / "manifest.json").read_text())
         if meta["identity"] != ident:
             raise RuntimeError(f"{d.name}: reader identity mismatch")
         if _digest(d / "payload.safetensors") != meta["payload_sha256"]:
             raise RuntimeError(f"{d.name}: payload digest mismatch")
-        t = load_file(str(d / "payload.safetensors"), device=args.device)
-        layers = [
-            (t[f"key.{i}"][None], t[f"value.{i}"][None]) for i in range(ident["layers"])
-        ]
-        prefix = K.Prefix(layers, torch.tensor(meta["positions"]), meta["start"])
-        if prefix.rows != meta["rows"] or len(meta["positions"]) != prefix.rows:
-            raise RuntimeError(f"{d.name}: row count mismatch")
-        for q in meta["questions"]:
-            reply = K.greedy(
-                model, prefix, _question_ids(tok, q["question"]), MAX_NEW, eos
-            )
-            rows.append(
-                {
-                    "artifact": d.name,
-                    "probe": q["probe"],
-                    "reply_ids": reply,
-                    "source_tokens_processed": 0,
-                    "cache_rows": prefix.rows,
-                    "continuation_start": prefix.start,
+        prefix = read_prefix(d, meta, ident["layers"], args.device)
+        if "sink_sha256" in meta:
+            sinks[d.name] = sink_digest(prefix.layers) == meta["sink_sha256"]
+        saved = None
+        if "logits_sha256" in meta:
+            if _digest(d / "logits.safetensors") != meta["logits_sha256"]:
+                raise RuntimeError(f"{d.name}: reference logits digest mismatch")
+            saved = load_file(str(d / "logits.safetensors"), device=args.device)
+        for j, q in enumerate(meta["questions"]):
+            ids = _question_ids(tok, q["question"])
+            reply = K.greedy(model, prefix, ids, MAX_NEW, eos)
+            row = {
+                "artifact": d.name,
+                "probe": q["probe"],
+                "reply_ids": reply,
+                "source_tokens_processed": 0,
+                "cache_rows": prefix.rows,
+                "continuation_start": prefix.start,
+            }
+            if "gold" in q:
+                row["answer"] = tok.decode(reply, skip_special_tokens=True)
+                row["correct"] = S.score(row["answer"], q)
+                row["margin"] = log_odds(
+                    model, tok, prefix, ids, q["gold"], q["other_gold"]
+                )
+            if saved is not None:
+                ref = saved[f"logits.{j}"]
+                mine = reference_logits(model, prefix, ids, q["reference_reply_ids"])
+                row["logits"] = {
+                    "positions": int(ref.shape[0]),
+                    "bit_identical": bool(torch.equal(ref, mine)),
+                    "max_abs_difference": float(
+                        (ref.float() - mine.float()).abs().max()
+                    ),
+                    "argmax_same": bool(torch.equal(ref.argmax(-1), mine.argmax(-1))),
                 }
-            )
+            rows.append(row)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "answers.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    (out / "consumer.json").write_text(
-        json.dumps({"process_id": os.getpid(), "answers": len(rows)}, indent=1)
-    )
+    record = {"process_id": os.getpid(), "answers": len(rows)}
+    if sinks:
+        record["first_row_exact"] = sinks
+    (out / "consumer.json").write_text(json.dumps(record, indent=1))
     print(len(rows), "answers")
+
+
+def _scored(rows, live):
+    """Scores of one consumer's rows, next to the producer's own."""
+    pairs = {}
+    for r in rows:
+        family = r["artifact"].rsplit("_v", 1)[0]
+        pairs.setdefault((family, r["probe"]), []).append(r["correct"])
+    out = {
+        "correct": sum(r["correct"] for r in rows),
+        "pairs_correct": sum(len(v) == 2 and all(v) for v in pairs.values()),
+        "pairs": len(pairs),
+    }
+    both = [(r, live.get((r["artifact"], r["probe"]), {})) for r in rows]
+    out["correct_same_as_producer"] = sum(
+        r["correct"] == p.get("correct") for r, p in both
+    )
+    gaps = [
+        abs(r["margin"] - p["margin"])
+        for r, p in both
+        if r.get("margin") is not None and p.get("margin") is not None
+    ]
+    if gaps:
+        out["log_odds_compared"] = len(gaps)
+        out["log_odds_max_abs_difference"] = max(gaps)
+    logits = [r["logits"] for r in rows if "logits" in r]
+    if logits:
+        out["logits_compared"] = len(logits)
+        out["logits_bit_identical"] = sum(x["bit_identical"] for x in logits)
+        out["logits_argmax_same"] = sum(x["argmax_same"] for x in logits)
+        out["logits_max_abs_difference"] = max(x["max_abs_difference"] for x in logits)
+    return out
 
 
 def cmd_compare(args):
@@ -158,7 +263,7 @@ def cmd_compare(args):
     index = json.loads((root / "index.json").read_text())
     expected = {tuple(k) for k in index["expected"]}
     live = {
-        (r["artifact"], r["probe"]): r["reply_ids"]
+        (r["artifact"], r["probe"]): r
         for r in map(json.loads, (root / "live.jsonl").read_text().splitlines())
     }
     problems, consumers, pids = [], [], []
@@ -179,17 +284,26 @@ def cmd_compare(args):
                 f"{c.name} answered {len(set(keys) & expected)} of {len(expected)}"
             )
         same = sum(
-            r["reply_ids"] == live.get((r["artifact"], r["probe"])) for r in rows
+            r["reply_ids"] == live.get((r["artifact"], r["probe"]), {}).get("reply_ids")
+            for r in rows
         )
         dirty = sum(r["source_tokens_processed"] != 0 for r in rows)
         if dirty:
             problems.append(f"{c.name} processed source tokens")
-        consumers.append({"dir": str(c), "answers": len(rows), "token_identical": same})
+        if not all(rec.get("first_row_exact", {}).values()):
+            problems.append(f"{c.name} loaded a changed first row")
+        entry = {"dir": str(c), "answers": len(rows), "token_identical": same}
+        if rows and all("correct" in r for r in rows):
+            entry.update(_scored(rows, live))
+        consumers.append(entry)
     if len(set(pids)) != len(pids) or index["process_id"] in pids or len(pids) < 2:
         problems.append("consumers are not two distinct fresh processes")
     ok = not problems and all(c["token_identical"] == len(expected) for c in consumers)
     verdict = {
         "expected": len(expected),
+        "producer": {
+            k: index[k] for k in ("answers", "pairs_correct", "pairs") if k in index
+        },
         "consumers": consumers,
         "problems": problems,
         "pass": ok,

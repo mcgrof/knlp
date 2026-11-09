@@ -189,10 +189,18 @@ def test_direct_prefix_keeps_the_sink_and_learns(monkeypatch):
     monkeypatch.setattr(
         DR, "kl_loss", lambda model, arm, tok, rec, q, r: _toy_loss(model, arm)
     )
-    prefix, source, losses, sink_kept = DR.fit_one(
+    prefix, source, losses, sink = DR.fit_one(
         m, None, "rec", [("q", [1, 2])], 20, 0.02, "cpu"
     )
-    assert sink_kept and losses[-1] < losses[0]
+    assert len(sink) == 4 and all(sink.values()) and losses[-1] < losses[0]
+    # a changed first value row must be seen, not only a changed key row
+    with torch.no_grad():
+        prefix.values[1][:, :, 0] += 1.0
+    start = K.Compactor(m.config, 64, "v2")(source)
+    after = DR.first_row(prefix, start, source)
+    assert after["parameter_keys_equal_start"] and after["keys_equal_source"]
+    assert not after["parameter_values_equal_start"]
+    assert not after["values_equal_source"]
     assert all(torch.isfinite(torch.tensor(losses)))
 
 
