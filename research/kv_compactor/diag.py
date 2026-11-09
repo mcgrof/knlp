@@ -1,0 +1,218 @@
+# SPDX-License-Identifier: MIT
+"""Source interventions and answer margins for compact prefixes.
+
+For each family version and probe the question stays fixed while the
+source changes:
+
+- correct: the version's own record; scored against that version;
+- swapped: the other version of the same family; scored against the
+  other version's gold, since the source now holds those facts;
+- wrong: another family's record (same version); a dependence control,
+  reported as how often the answer still names the question version's
+  gold or its swapped value;
+- constant: one fixed text with no staff facts; the same control.
+
+Margins: at the first token where the two versions' gold answers
+diverge, after their common prefix, the log-probability of the source's
+gold token minus that of the other version's gold token, under the
+correct and swapped sources. A source-blind reader cannot be positive
+under both. ``full_text`` is the uncompressed reference arm.
+
+usage: python -m research.kv_compactor.diag --manifest m.json
+           --arm old=a.pt --arm new=b.pt --split train
+           --families train-0000,train-0001 --out diag.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import torch
+
+from . import kvpath as K
+from . import synth as S
+from .qualify import chat, system_block
+from .train import MAX_NEW, build_arm, load_reader
+
+CONSTANT = "No staff records are available."
+SOURCES = ("correct", "swapped", "wrong", "constant")
+
+
+def source_record(which, fams, fi, vi):
+    fam = fams[fi]
+    if which == "correct":
+        return fam["versions"][vi]["record"]
+    if which == "swapped":
+        return fam["versions"][1 - vi]["record"]
+    if which == "wrong":
+        return fams[(fi + 1) % len(fams)]["versions"][vi]["record"]
+    return CONSTANT
+
+
+def divergence(tok, own, other):
+    """Common token prefix and the two diverging tokens of two answers."""
+    a = tok(own, add_special_tokens=False).input_ids
+    b = tok(other, add_special_tokens=False).input_ids
+    j = 0
+    while j < min(len(a), len(b)) and a[j] == b[j]:
+        j += 1
+    if j == min(len(a), len(b)):
+        return None
+    return a[:j], a[j], b[j]
+
+
+class Reader:
+    def __init__(self, model, tok, eos, arm):
+        self.model, self.tok, self.eos, self.arm = model, tok, eos, arm
+
+    def source(self, record):
+        """The compact prefix of ``record`` (None for the full-text arm)
+        and the length of the record's system block."""
+        block = system_block(self.tok, record)
+        if self.arm is None:
+            return None, 0
+        return self.arm(K.full_prefix(self.model, block)), len(block)
+
+    def answer(self, prefix, ids):
+        reply = K.greedy(self.model, prefix, ids, MAX_NEW, self.eos)
+        return self.tok.decode(reply, skip_special_tokens=True)
+
+    def margin(self, prefix, ids, div):
+        common, own, other = div
+        logits, _ = K.forward(self.model, prefix, ids + common)
+        logp = torch.log_softmax(logits[-1].float(), -1)
+        return float(logp[own] - logp[other])
+
+
+@torch.no_grad()
+def run_arm(reader, fams):
+    rows = []
+    for fi, fam in enumerate(fams):
+        for vi, version in enumerate(fam["versions"]):
+            other = fam["versions"][1 - vi]
+            others = {p["probe_id"]: p for p in other["probes"]}
+            for which in SOURCES:
+                record = source_record(which, fams, fi, vi)
+                prefix, skip = reader.source(record)
+                for probe in version["probes"]:
+                    swap = others[probe["probe_id"]]
+                    ids = chat(reader.tok, record, probe["question"])[skip:]
+                    text = reader.answer(prefix, ids)
+                    row = {
+                        "family": fam["family_id"],
+                        "version": vi,
+                        "probe": probe["probe_id"],
+                        "kind": probe["kind"],
+                        "source": which,
+                        "answer": text,
+                        "names_question_gold": S.score(text, probe),
+                        "names_swapped_gold": S.score(text, swap),
+                    }
+                    if which in ("correct", "swapped"):
+                        target = probe if which == "correct" else swap
+                        row["correct"] = S.score(text, target)
+                        div = divergence(
+                            reader.tok,
+                            target["gold"],
+                            (swap if which == "correct" else probe)["gold"],
+                        )
+                        if div is not None:
+                            row["margin"] = reader.margin(prefix, ids, div)
+                    rows.append(row)
+    return rows
+
+
+def summarize(rows):
+    out = {}
+    for which in SOURCES:
+        rs = [r for r in rows if r["source"] == which]
+        s = {
+            "answers": len(rs),
+            "names_question_gold": sum(r["names_question_gold"] for r in rs),
+            "names_swapped_gold": sum(r["names_swapped_gold"] for r in rs),
+        }
+        if which in ("correct", "swapped"):
+            pairs = {}
+            for r in rs:
+                pairs.setdefault(r["probe"], {})[r["version"]] = r["correct"]
+            if any(sorted(v) != [0, 1] for v in pairs.values()):
+                raise RuntimeError(f"{which}: incomplete pairs")
+            m = [r["margin"] for r in rs if "margin" in r]
+            s |= {
+                "correct": sum(r["correct"] for r in rs),
+                "pairs": len(pairs),
+                "pairs_correct": sum(all(v.values()) for v in pairs.values()),
+                "margins": len(m),
+                "margin_mean": sum(m) / len(m) if m else None,
+                "margin_positive": sum(x > 0 for x in m),
+            }
+        out[which] = s
+    # a source-reading arm answers the source; a question-only arm
+    # keeps the question version's answer when the source is swapped
+    both = {}
+    for r in rows:
+        if r["source"] in ("correct", "swapped") and "margin" in r:
+            both.setdefault((r["probe"], r["version"]), {})[r["source"]] = r["margin"]
+    out["margin_positive_under_both_sources"] = sum(
+        len(v) == 2 and v["correct"] > 0 and v["swapped"] > 0 for v in both.values()
+    )
+    out["margin_items"] = len(both)
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--manifest", required=True)
+    ap.add_argument("--model", default="Qwen/Qwen3-1.7B")
+    ap.add_argument("--revision", default="70d244cc86ccca08cf5af4e1e306ecf908b1ad5e")
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--slots", type=int, default=64)
+    ap.add_argument("--split", default="train")
+    ap.add_argument("--families", default="")
+    ap.add_argument("--arm", action="append", default=[], help="name=checkpoint")
+    ap.add_argument("--full-text", action="store_true")
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    manifest = json.loads(Path(args.manifest).read_text())
+    tok, model, eos = load_reader(args.model, args.revision, args.device)
+    fams = manifest["splits"][args.split]
+    if args.families:
+        keep = args.families.split(",")
+        fams = [f for f in fams if f["family_id"] in set(keep)]
+        assert [f["family_id"] for f in fams] == keep, "families not in split order"
+    arms = [("full_text", None)] if args.full_text else []
+    for spec in args.arm:
+        name, path = spec.split("=", 1)
+        state = torch.load(path, map_location="cpu")
+        arm = build_arm(
+            state["arm"],
+            model,
+            tok,
+            manifest,
+            args.slots,
+            args.device,
+            state.get("init_version", "v1"),
+        )
+        arm.load_state_dict(state["state"])
+        arm.eval()
+        arms.append((name, arm))
+    result = {"manifest_digest": manifest["digest"], "split": args.split}
+    result["families"] = [f["family_id"] for f in fams]
+    result["arms"] = {}
+    for name, arm in arms:
+        t0 = time.time()
+        rows = run_arm(Reader(model, tok, eos, arm), fams)
+        result["arms"][name] = {
+            "summary": summarize(rows),
+            "seconds": time.time() - t0,
+            "rows": rows,
+        }
+        print(name, json.dumps(result["arms"][name]["summary"]))
+    Path(args.out).write_text(json.dumps(result, indent=1))
+
+
+if __name__ == "__main__":
+    main()
