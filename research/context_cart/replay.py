@@ -269,17 +269,44 @@ def check_consumer_questions(rows: list[dict[str, Any]]) -> None:
             )
 
 
+def _question_slice(
+    questions: list[dict[str, Any]],
+    question_range: tuple[int, int] | None,
+    world_id: str,
+) -> list[dict[str, Any]]:
+    """The questions one world contributes; all of them without a range.
+    A range that selects nothing or runs past the end fails rather than
+    silently answering fewer questions."""
+    if question_range is None:
+        chosen = list(questions)
+    else:
+        lo, hi = question_range
+        if not 0 <= lo < hi <= len(questions):
+            raise RuntimeError(
+                f"{world_id}: range {lo}:{hi} does not fit {len(questions)} questions"
+            )
+        chosen = questions[lo:hi]
+    if not chosen:
+        raise RuntimeError(f"{world_id}: no questions to answer")
+    qids = [q["qid"] for q in chosen]
+    if len(set(qids)) != len(qids):
+        raise RuntimeError(f"{world_id}: duplicate question ids")
+    return chosen
+
+
 def consume(
     artifacts_dir: Path,
     questions_path: Path,
     out_dir: Path,
     spec: M.ModelSpec,
-    question_range: tuple[int, int],
+    question_range: tuple[int, int] | None,
     max_new_tokens: int,
     device: str,
     style: str = "ledger",
 ) -> dict[str, Any]:
-    """Reader-only consumer. Receives artifacts and question text only."""
+    """Reader-only consumer. Receives artifacts and question text only.
+    Answers every question of each artifact world unless ``question_range``
+    selects a per-world slice."""
     t_start = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
     R.configure_threads()
@@ -321,13 +348,12 @@ def consume(
     missing = [w for w in artifact_worlds if w not in by_world]
     if missing:
         raise RuntimeError(f"no questions for artifact worlds: {missing[:4]}")
-    lo, hi = question_range
     rows: list[dict[str, Any]] = []
     artifact_records: dict[str, Any] = {}
     totals = {"read": 0.0, "validate": 0.0, "copy": 0.0, "prefill": 0.0, "decode": 0.0}
     tokens_expected = 0
     for world_id in artifact_worlds:
-        qs = by_world[world_id]
+        qs = _question_slice(by_world[world_id], question_range, world_id)
         loaded = A.load_prefix(artifacts_dir / world_id, identity, device)
         totals["read"] += loaded.read_seconds
         totals["validate"] += loaded.validate_seconds
@@ -341,7 +367,7 @@ def consume(
             "positions": [loaded.positions[0], loaded.positions[-1]],
         }
         assert loaded.rows == int(loaded.prefix[0][0].shape[2])
-        for q in qs[lo:hi]:
+        for q in qs:
             answer = _answer_one(
                 reader,
                 tokenizer,
@@ -392,7 +418,7 @@ def consume(
     record = {
         "process_id": os.getpid(),
         "parent_process_id": os.getppid(),
-        "question_range": [lo, hi],
+        "question_range": list(question_range) if question_range else None,
         "answers": len(rows),
         "keys": [[r["world_id"], r["qid"]] for r in rows],
         "identity": identity,
@@ -450,20 +476,25 @@ def compare(
     consumer_dirs: list[Path],
     out_path: Path,
     tolerance_factor: float = 1.0,
+    min_consumers: int = 2,
 ) -> dict[str, Any]:
     """Score restored answers against the live-prefix reference.
 
-    Acceptance needs the consumers to cover exactly the producer's expected
-    (world, question) keys once each, from distinct processes other than the
-    producer's, with clean traces, the same logit step counts, equal token
-    sequences, equal reader identity and artifact digests, and logits within
-    the unmodified-reader envelope.
+    Acceptance needs at least ``min_consumers`` distinct processes, other
+    than the producer's, that each answer exactly the producer's expected
+    (world, question) keys, a nonempty set, once each; with clean traces
+    and the reference prompt ids, the same logit step counts, equal token
+    sequences, equal reader identity and artifact digests, and logits
+    within the unmodified-reader envelope. Consumers that split the keys
+    between them are one replay, not several, and fail.
     """
     live = _load_rows(producer_dir / "live")
     repeat = _load_rows(producer_dir / "live_repeat")
     index = R.load_json(producer_dir / "index.json")
     expected = {tuple(k) for k in index.get("expected_keys", [])} or set(live)
     problems: list[str] = []
+    if not expected:
+        problems.append("the producer expects no answers")
     if set(live) != expected or set(repeat) != expected:
         problems.append("reference answers do not cover the expected keys")
     envelope = 0.0
@@ -482,7 +513,6 @@ def compare(
     worst_first = 0.0
     worst_all = 0.0
     consumers = []
-    seen_keys: dict[tuple[str, str], str] = {}
     process_ids: list[int] = []
     seen_dirs: set[str] = set()
     steps_mismatch = 0
@@ -514,11 +544,18 @@ def compare(
         rows = _load_rows(consumer_dir)
         if len(rows) != record["answers"]:
             problems.append(f"consumer {consumer_dir} answer count disagrees")
+        if not rows:
+            problems.append(f"consumer {consumer_dir} answered nothing")
+        absent = expected - set(rows)
+        if absent:
+            problems.append(
+                f"consumer {consumer_dir} misses {len(absent)} expected keys"
+            )
+        consumers[-1]["missing"] = len(absent)
         for key, row in rows.items():
-            if key in seen_keys:
-                problems.append(f"{key} answered by two consumers")
+            if key not in expected:
+                problems.append(f"{key} from {consumer_dir} is not expected")
                 continue
-            seen_keys[key] = str(consumer_dir)
             if key not in live:
                 problems.append(f"{key} has no live reference")
                 continue
@@ -569,7 +606,12 @@ def compare(
                     **diff,
                 }
             )
-    missing = sorted(expected - set(seen_keys))
+    if len(seen_dirs) < min_consumers:
+        problems.append(f"{len(seen_dirs)} consumers; acceptance needs {min_consumers}")
+    answered: set[tuple[str, str]] = set()
+    for d in seen_dirs:
+        answered |= set(_load_rows(Path(d)))
+    missing = sorted(expected - answered)
     if missing:
         problems.append(f"{len(missing)} expected keys were not restored")
     if len(set(process_ids)) != len(process_ids):
@@ -607,7 +649,7 @@ def compare(
             not problems
             and token_mismatch == 0
             and steps_mismatch == 0
-            and restored_total == len(expected) > 0
+            and restored_total == len(expected) * len(seen_dirs) > 0
             and identity_equal
             and digests_equal
             and traces_clean

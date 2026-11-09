@@ -30,9 +30,9 @@ CK=$RUN/train_s61031/ckpt_$SEL.pt
 $CLI export --dataset "$DS" --pool calibration --checkpoint "$CK" --out "$RUN/replay/producer" \
   --namespace smoke --worlds 2 --replay-reference $MODEL
 $CLI replay --artifacts "$RUN/replay/producer/cartridges" --questions "$DS/questions_calibration.jsonl" \
-  --out "$RUN/replay/consumer_a" --range 0:4 $MODEL
+  --out "$RUN/replay/consumer_a" $MODEL
 $CLI replay --artifacts "$RUN/replay/producer/cartridges" --questions "$DS/questions_calibration.jsonl" \
-  --out "$RUN/replay/consumer_b" --range 4:8 $MODEL
+  --out "$RUN/replay/consumer_b" $MODEL
 $CLI compare-replay --producer "$RUN/replay/producer" --consumers "$RUN/replay/consumer_a" "$RUN/replay/consumer_b" \
   --out "$RUN/replay/replay_acceptance.json"
 for pool in validation test_ordinary; do

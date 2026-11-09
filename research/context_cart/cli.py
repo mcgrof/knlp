@@ -450,13 +450,13 @@ def cmd_export(args: argparse.Namespace) -> None:
 def cmd_replay(args: argparse.Namespace) -> None:
     from . import replay as RP
 
-    lo, hi = (int(x) for x in args.range.split(":"))
+    span = None if args.range == "all" else tuple(int(x) for x in args.range.split(":"))
     record = RP.consume(
         Path(args.artifacts),
         Path(args.questions),
         Path(args.out),
         _spec(args),
-        (lo, hi),
+        span,
         args.max_new,
         args.device,
         style=args.style,
@@ -1129,7 +1129,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--artifacts", required=True)
     p.add_argument("--questions", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--range", default="0:8")
+    p.add_argument(
+        "--range",
+        default="all",
+        help="all, or lo:hi to answer only that slice of each world's questions",
+    )
     p.add_argument("--max-new", type=int, default=16)
     p.add_argument("--style", default="ledger", help="ledger or longhealth")
     _model_args(p)

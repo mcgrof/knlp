@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from research.context_cart import replay as RP
 from research.context_cart import runs as R
@@ -55,7 +56,10 @@ def _write_rows(directory: Path, answers: list[dict]) -> None:
             stream.write(json.dumps(a) + "\n")
 
 
-def _fixture(tmp_path: Path) -> tuple[Path, list[Path]]:
+FULL = ((0, 4, 2001), (0, 4, 2002))
+
+
+def _fixture(tmp_path: Path, spans=FULL) -> tuple[Path, list[Path]]:
     producer = tmp_path / "producer"
     answers = [_answer(q, i) for i, q in enumerate(QIDS)]
     _write_rows(producer / "live", answers)
@@ -79,7 +83,7 @@ def _fixture(tmp_path: Path) -> tuple[Path, list[Path]]:
         },
     )
     consumers = []
-    for n, (lo, hi, pid) in enumerate(((0, 2, 2001), (2, 4, 2002))):
+    for n, (lo, hi, pid) in enumerate(spans):
         directory = tmp_path / f"consumer_{n}"
         rows = [_answer(q, i) for i, q in enumerate(QIDS) if lo <= i < hi]
         _write_rows(directory, rows)
@@ -112,25 +116,99 @@ def test_complete_clean_replay_passes(tmp_path: Path):
     producer, consumers = _fixture(tmp_path)
     verdict = RP.compare(producer, consumers, tmp_path / "out.json")
     assert verdict["pass"], verdict
-    assert verdict["restored_answers"] == 4 and verdict["token_mismatches"] == 0
+    # every consumer answers every expected key
+    assert verdict["restored_answers"] == 8 and verdict["token_mismatches"] == 0
     assert verdict["traces_clean"] and verdict["consumer_processes_distinct"]
 
 
-def test_duplicate_consumer_cannot_stand_in_for_coverage(tmp_path: Path):
+def test_split_consumers_are_one_replay_not_two(tmp_path: Path):
+    producer, consumers = _fixture(tmp_path, ((0, 2, 2001), (2, 4, 2002)))
+    verdict = RP.compare(producer, consumers, tmp_path / "o.json")
+    assert not verdict["pass"]
+    assert sum("misses 2 expected keys" in p for p in verdict["problems"]) == 2
+
+
+def test_empty_consumer_fails_even_when_another_covers_everything(tmp_path: Path):
+    # the November writer receipt: one consumer answered all, one nothing
+    producer, consumers = _fixture(tmp_path, ((0, 4, 2001), (4, 4, 2002)))
+    verdict = RP.compare(producer, consumers, tmp_path / "o.json")
+    assert not verdict["pass"]
+    assert any("answered nothing" in p for p in verdict["problems"])
+
+
+def test_one_consumer_is_not_enough(tmp_path: Path):
+    producer, consumers = _fixture(tmp_path)
+    verdict = RP.compare(producer, consumers[:1], tmp_path / "o.json")
+    assert not verdict["pass"]
+    assert any("needs 2" in p for p in verdict["problems"])
+
+
+def test_empty_expected_set_fails(tmp_path: Path):
+    producer, consumers = _fixture(tmp_path, ((0, 0, 2001), (0, 0, 2002)))
+    for name in ("live", "live_repeat"):
+        (producer / name / "predictions.jsonl").write_text("")
+    index = R.load_json(producer / "index.json")
+    index["expected_keys"] = []
+    R.dump_json(producer / "index.json", index)
+    verdict = RP.compare(producer, consumers, tmp_path / "o.json")
+    assert not verdict["pass"]
+    assert any("expects no answers" in p for p in verdict["problems"])
+
+
+def test_duplicate_and_unexpected_keys_fail(tmp_path: Path):
+    producer, consumers = _fixture(tmp_path)
+    path = consumers[1] / "predictions.jsonl"
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join(lines + lines[:1]) + "\n")
+    with pytest.raises(RuntimeError, match="duplicate answer"):
+        RP.compare(producer, consumers, tmp_path / "o.json")
+    producer, consumers = _fixture(tmp_path / "b")
+    path = consumers[1] / "predictions.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[0]["qid"] = "q9"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    verdict = RP.compare(producer, consumers, tmp_path / "b" / "o.json")
+    assert not verdict["pass"]
+    assert any("is not expected" in p for p in verdict["problems"])
+
+
+def test_unequal_prompt_ids_fail(tmp_path: Path):
+    producer, consumers = _fixture(tmp_path)
+    path = consumers[0] / "predictions.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[2]["prompt_ids"] = [5, 6, 8]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    verdict = RP.compare(producer, consumers, tmp_path / "o.json")
+    assert verdict["token_mismatches"] == 0
+    assert not verdict["traces_clean"] and not verdict["pass"]
+
+
+def test_question_slice_refuses_empty_or_truncated_ranges():
+    qs = [{"qid": f"q{i}"} for i in range(3)]
+    assert RP._question_slice(qs, None, "w") == qs
+    assert RP._question_slice(qs, (1, 3), "w") == qs[1:]
+    for bad in ((20, 40), (0, 4), (2, 2)):
+        with pytest.raises(RuntimeError):
+            RP._question_slice(qs, bad, "w")
+    with pytest.raises(RuntimeError, match="no questions"):
+        RP._question_slice([], None, "w")
+    with pytest.raises(RuntimeError, match="duplicate"):
+        RP._question_slice(qs + qs[:1], None, "w")
+
+
+def test_duplicate_consumer_cannot_stand_in_for_a_second_replay(tmp_path: Path):
     producer, consumers = _fixture(tmp_path)
     verdict = RP.compare(producer, [consumers[0], consumers[0]], tmp_path / "o.json")
     assert not verdict["pass"]
     assert any("listed twice" in p for p in verdict["problems"])
-    assert any("not restored" in p for p in verdict["problems"])
-    # a copy under another name is still the same keys twice and leaves two
-    # expected keys unanswered
+    # a copy under another name carries the same process id
     import shutil
 
     copy = tmp_path / "consumer_copy"
     shutil.copytree(consumers[0], copy)
     verdict = RP.compare(producer, [consumers[0], copy], tmp_path / "o2.json")
     assert not verdict["pass"]
-    assert any("answered by two consumers" in p for p in verdict["problems"])
+    assert any("same process id" in p for p in verdict["problems"])
 
 
 def test_dirty_trace_fails_even_with_equal_tokens(tmp_path: Path):

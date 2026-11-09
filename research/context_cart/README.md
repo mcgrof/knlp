@@ -85,7 +85,8 @@ python -m research.context_cart.cli export --dataset /path/dataset --pool calibr
     --checkpoint /path/run/train_s61031/ckpt_1000.pt --out /path/run/replay/producer \
     --namespace run --worlds 8 --replay-reference
 python -m research.context_cart.cli replay --artifacts /path/run/replay/producer/cartridges \
-    --questions /path/dataset/questions_calibration.jsonl --out /path/run/replay/consumer_a --range 0:4
+    --questions /path/dataset/questions_calibration.jsonl --out /path/run/replay/consumer_a
+# repeat with --out .../consumer_b: each fresh process answers every question
 python -m research.context_cart.cli compare-replay --producer /path/run/replay/producer \
     --consumers /path/run/replay/consumer_a /path/run/replay/consumer_b \
     --out /path/run/replay/replay_acceptance.json
