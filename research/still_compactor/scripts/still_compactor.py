@@ -14,6 +14,16 @@ inverse-RoPE'd, values never rotated; compactor-internal RoPE base 10 on
 L2-normalized (cosine) q,k; logits = d_latent*(q.k); 2 blocks, cross-attn each +
 1-head latent self-attn, no FFN; output K/V heads; base-model RoPE reapplied to
 output keys; beta=0; d_latent=2*head_dim=256.
+
+Initializer versions (``init_version``):
+  * "v1" (historical, the default): block 2+ zero BOTH the cross-attention
+    value and output projections. With Y = W_o A W_v X, both factors then
+    get zero gradient and so do the branch's query and key projections, so
+    the branch can never learn. Kept so recorded runs reproduce.
+  * "v2": block 2+ start the value projection as the identity on [K;V]
+    and keep the output projection zero. The branch still adds nothing at
+    initialization (same function, same random-number use as "v1"), and
+    its output projection gets a gradient on the first backward.
 """
 import math
 import torch
@@ -106,13 +116,19 @@ class _Block(nn.Module):
 
 class STILLCompactorLayer(nn.Module):
     def __init__(self, n_kv_heads, head_dim, t=128, d_latent=None, n_blocks=2,
-                 compactor_theta=10.0, base_theta=1e6, identity_init=True):
+                 compactor_theta=10.0, base_theta=1e6, identity_init=True,
+                 init_version="v1"):
         super().__init__()
+        if init_version not in ("v1", "v2"):
+            raise ValueError(f"unknown init_version {init_version!r}")
+        self.init_version = init_version
         self.H, self.d, self.t = n_kv_heads, head_dim, t
         self.d_latent = d_latent or 2 * head_dim
         self.n_blocks, self.compactor_theta, self.base_theta = (
             n_blocks, compactor_theta, base_theta)
         d, dl = head_dim, self.d_latent
+        if init_version == "v2" and dl < 2 * d:
+            raise ValueError("init_version v2 needs d_latent >= 2 * head_dim")
         self.Z = nn.Parameter(torch.zeros(n_kv_heads, t, dl))
         self.blocks = nn.ModuleList(_Block(d, dl) for _ in range(n_blocks))
         self.W_key = nn.Linear(dl, d, bias=False)
@@ -138,8 +154,11 @@ class STILLCompactorLayer(nn.Module):
                     blk.W_v.weight[:2 * d, :2 * d] = torch.eye(2 * d)
                     blk.W_o.weight.copy_(torch.eye(dl))
                 else:
-                    # block 2+ start as no-ops (zero cross-attn output)
+                    # block 2+ start as no-ops (zero cross-attn output);
+                    # v2 keeps the value path open so the branch can learn
                     blk.W_v.weight.zero_()
+                    if self.init_version == "v2":
+                        blk.W_v.weight[:2 * d, :2 * d] = torch.eye(2 * d)
                     blk.W_o.weight.zero_()
             self.W_key.weight.zero_(); self.W_key.weight[:, :d] = torch.eye(d)
             self.W_val.weight.zero_(); self.W_val.weight[:, d:2 * d] = torch.eye(d)

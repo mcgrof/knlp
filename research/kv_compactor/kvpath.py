@@ -141,9 +141,13 @@ def greedy(model, prefix: Prefix | None, ids: list[int], max_new: int, eos: set[
 class Compactor(torch.nn.Module):
     """One Still layer per reader layer. Keeps the first source row (the
     attention sink) exactly and writes ``slots - 1`` learned rows whose
-    logical positions spread over the rest of the source."""
+    logical positions spread over the rest of the source.
 
-    def __init__(self, config, slots: int = 64):
+    ``init_version`` names the Still initializer: "v1" reproduces the
+    November 2026 screen, whose second cross-attention branch cannot
+    learn; "v2" keeps that branch's value path open."""
+
+    def __init__(self, config, slots: int = 64, init_version: str = "v1"):
         super().__init__()
         still = still_module()
         self._still = still
@@ -153,10 +157,17 @@ class Compactor(torch.nn.Module):
             config, "head_dim", config.hidden_size // config.num_attention_heads
         )
         self.layers = torch.nn.ModuleList(
-            still.STILLCompactorLayer(heads, dim, t=slots - 1, base_theta=self.theta)
+            still.STILLCompactorLayer(
+                heads,
+                dim,
+                t=slots - 1,
+                base_theta=self.theta,
+                init_version=init_version,
+            )
             for _ in range(config.num_hidden_layers)
         )
         self.slots = slots
+        self.init_version = init_version
 
     def forward(self, source: Prefix) -> Prefix:
         n = source.rows

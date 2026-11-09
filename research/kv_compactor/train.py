@@ -16,6 +16,14 @@ Subcommands:
   for update n is set before update n: linear warmup over the first 5%
   from rate/warmup, then cosine decay to zero. Checkpoints at the
   requested updates; ``--profile`` times warmup and timed updates only.
+  ``--init-version`` names the Still initializer (see kvpath.Compactor).
+  Every update also writes, without touching any random-number stream,
+  per-parameter-group gradient norms before clipping, the clipping
+  multiplier, the actual parameter change and parameter norms, nonfinite
+  gradient counts, the number of reader layers whose second-block
+  cross-attention projections receive a gradient, and the KL split into
+  the first answer-bearing token, the other reply tokens and the
+  end-of-turn token (train_stats.jsonl). The objective is unchanged.
 - evaluate: greedy answers on a split's probes under the requested
   conditions; per-probe rows plus accuracy and paired correctness.
 
@@ -116,9 +124,9 @@ def lr_at(update, updates, peak, warmup_frac=0.05):
     return peak * 0.5 * (1 + math.cos(math.pi * min(progress, 1.0)))
 
 
-def build_arm(arm, model, tok, manifest, slots, device):
+def build_arm(arm, model, tok, manifest, slots, device, init_version="v1"):
     if arm == "compactor":
-        return K.Compactor(model.config, slots).to(device, torch.float32)
+        return K.Compactor(model.config, slots, init_version).to(device, torch.float32)
     # the shared prefix starts as the untrained compactor's output on the
     # first training record, so both arms start from the same kind of rows
     record = manifest["splits"]["train"][0]["versions"][0]["record"]
@@ -149,7 +157,69 @@ def kl_loss(model, arm, tok, record, question, reply_ids):
     t_logp = F.log_softmax(t_logits, -1)
     s_logp = F.log_softmax(s_logits, -1)
     kl = (t_logp.exp() * (t_logp - s_logp)).sum(-1)
-    return kl.mean(), len(reply)
+    return kl.mean(), len(reply), kl.detach()
+
+
+def fact_index(tok, reply_ids, gold):
+    """Index of the reply token where the gold answer starts (0 if the
+    gold text is not found)."""
+    text = tok.decode(reply_ids, skip_special_tokens=True)
+    at = text.find(gold)
+    if at <= 0:
+        return 0
+    for i in range(len(reply_ids)):
+        if len(tok.decode(reply_ids[: i + 1], skip_special_tokens=True)) > at:
+            return i
+    return 0
+
+
+def group_of(name):
+    """Parameter group: the parameter name without its reader-layer index."""
+    name = re.sub(r"^layers\.\d+\.", "", name)
+    return re.sub(r"^(keys|values)\.\d+$", r"\1", name)
+
+
+class UpdateStats:
+    """Per-group optimizer statistics; reads tensors only, no RNG."""
+
+    LIVE = ("blocks.1.W_v.weight", "blocks.1.W_o.weight")
+
+    def __init__(self, arm):
+        self.named = [(n, p) for n, p in arm.named_parameters() if p.requires_grad]
+        self.groups = sorted({group_of(n) for n, _ in self.named})
+
+    @torch.no_grad()
+    def before_clip(self):
+        sq, bad, live = {}, {}, {}
+        for n, p in self.named:
+            g = group_of(n)
+            grad = p.grad
+            if grad is None:
+                sq[g] = sq.get(g, 0.0)
+                continue
+            sq[g] = sq.get(g, 0.0) + float(grad.float().pow(2).sum())
+            bad[g] = bad.get(g, 0) + int((~torch.isfinite(grad)).sum())
+            if g in self.LIVE:
+                live[g] = live.get(g, 0) + int(bool(grad.abs().max() > 0))
+        self.snapshot = [p.detach().clone() for _, p in self.named]
+        return {
+            "grad": {g: math.sqrt(v) for g, v in sq.items()},
+            "nonfinite": bad,
+            "live_layers": live,
+        }
+
+    @torch.no_grad()
+    def after_step(self):
+        delta, norm = {}, {}
+        for (n, p), old in zip(self.named, self.snapshot):
+            g = group_of(n)
+            delta[g] = delta.get(g, 0.0) + float((p - old).float().pow(2).sum())
+            norm[g] = norm.get(g, 0.0) + float(p.float().pow(2).sum())
+        self.snapshot = None
+        return {
+            "change": {g: math.sqrt(v) for g, v in delta.items()},
+            "param": {g: math.sqrt(v) for g, v in norm.items()},
+        }
 
 
 def cmd_train(args):
@@ -161,18 +231,22 @@ def cmd_train(args):
         json.loads(l) for l in Path(args.replies).read_text().splitlines() if l.strip()
     ]
     by_probe = {
-        (f["family_id"], vi, p["probe_id"]): (v["record"], p["question"])
+        (f["family_id"], vi, p["probe_id"]): (v["record"], p["question"], p["gold"])
         for f in manifest["splits"]["train"]
         for vi, v in enumerate(f["versions"])
         for p in v["probes"]
     }
-    arm = build_arm(args.arm, model, tok, manifest, args.slots, args.device)
+    arm = build_arm(
+        args.arm, model, tok, manifest, args.slots, args.device, args.init_version
+    )
     params = [p for p in arm.parameters() if p.requires_grad]
+    stats = UpdateStats(arm)
     opt = torch.optim.AdamW(params, lr=args.lr, betas=(0.9, 0.95), weight_decay=0.0)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     updates = args.profile_warmup + args.profile_timed if args.profile else args.updates
     log = open(out / "train_log.jsonl", "a")
+    stats_log = open(out / f"train_stats_{args.arm}.jsonl", "a")
     presented, tokens, seen = 0, 0, set()
     times = []
     torch.cuda.reset_peak_memory_stats()
@@ -183,21 +257,41 @@ def cmd_train(args):
             g["lr"] = rate
         opt.zero_grad(set_to_none=True)
         total = 0.0
+        split = {"first": [], "rest": [], "end": []}
         for _ in range(args.accum):
             r = replies[rng.randrange(len(replies))]
-            record, question = by_probe[(r["family"], r["version"], r["probe"])]
-            loss, n = kl_loss(model, arm, tok, record, question, r["reply_ids"])
+            record, question, gold = by_probe[(r["family"], r["version"], r["probe"])]
+            loss, n, kl = kl_loss(model, arm, tok, record, question, r["reply_ids"])
             (loss / args.accum).backward()
+            at = fact_index(tok, r["reply_ids"][:-1], gold)
+            split["first"].append(float(kl[at]))
+            split["rest"] += [float(x) for i, x in enumerate(kl[:-1]) if i != at]
+            split["end"].append(float(kl[-1]))
             total += float(loss) / args.accum
             presented += 1
             tokens += n
             seen.add((r["family"], r["version"], r["probe"]))
+        pre = stats.before_clip()
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
         finite = bool(torch.isfinite(norm)) and math.isfinite(total)
         if not finite:
             raise RuntimeError(f"update {update}: non-finite loss or gradient")
         opt.step()
+        post = stats.after_step()
         torch.cuda.synchronize()
+        stats_log.write(
+            json.dumps(
+                {
+                    "update": update,
+                    "clip_multiplier": min(1.0, 1.0 / (float(norm) + 1e-6)),
+                    "kl": {k: sum(v) / len(v) if v else None for k, v in split.items()},
+                    **pre,
+                    **post,
+                }
+            )
+            + "\n"
+        )
+        stats_log.flush()
         times.append(time.time() - t0)
         log.write(
             json.dumps(
@@ -214,11 +308,17 @@ def cmd_train(args):
         log.flush()
         if not args.profile and (update + 1) in args.save_at:
             torch.save(
-                {"arm": args.arm, "state": arm.state_dict(), "update": update + 1},
+                {
+                    "arm": args.arm,
+                    "init_version": args.init_version,
+                    "state": arm.state_dict(),
+                    "update": update + 1,
+                },
                 out / f"{args.arm}_u{update + 1}.pt",
             )
     receipt = {
         "arm": args.arm,
+        "init_version": args.init_version,
         "seed": args.seed,
         "model": args.model,
         "revision": args.revision,
@@ -299,6 +399,22 @@ def condition_prefix(cond, model, tok, arms, record, other_record):
         return arm(source), src_record
 
 
+def check_pairs(rows, expected):
+    """Every expected probe has exactly one row for version 0 and one
+    for version 1, and no other probe appears."""
+    seen = {}
+    for r in rows:
+        seen.setdefault(r["probe"], []).append(r["version"])
+    if set(seen) != set(expected):
+        raise RuntimeError(
+            f"pair rows cover {len(set(seen) & set(expected))} of "
+            f"{len(expected)} expected probes, {len(set(seen) - set(expected))} extra"
+        )
+    bad = [p for p, v in seen.items() if sorted(v) != [0, 1]]
+    if bad:
+        raise RuntimeError(f"{len(bad)} probes lack exactly one row per version")
+
+
 @torch.no_grad()
 def cmd_evaluate(args):
     manifest = json.loads(Path(args.manifest).read_text())
@@ -310,7 +426,15 @@ def cmd_evaluate(args):
             arm = K.Compactor(model.config, args.slots).to(args.device, torch.float32)
         else:
             state = torch.load(path, map_location="cpu")
-            arm = build_arm(state["arm"], model, tok, manifest, args.slots, args.device)
+            arm = build_arm(
+                state["arm"],
+                model,
+                tok,
+                manifest,
+                args.slots,
+                args.device,
+                state.get("init_version", "v1"),
+            )
             arm.load_state_dict(state["state"])
         arm.eval()
         arms[name] = arm
@@ -356,9 +480,11 @@ def cmd_evaluate(args):
                             "correct": S.score(text, probe),
                         }
                     )
+    expected = {p["probe_id"] for f in fams for v in f["versions"] for p in v["probes"]}
     summary = {}
     for cond in args.conditions.split(","):
         rs = [r for r in rows if r["condition"] == cond]
+        check_pairs(rs, expected)
         pairs = {}
         for r in rs:
             pairs.setdefault(r["probe"], []).append(r["correct"])
@@ -369,6 +495,7 @@ def cmd_evaluate(args):
             "answers": len(rs),
             "accuracy": sum(r["correct"] for r in rs) / max(1, len(rs)),
             "paired": sum(all(v) for v in pairs.values()) / max(1, len(pairs)),
+            "pairs": len(pairs),
             "by_kind": {k: sum(v) / len(v) for k, v in kinds.items()},
         }
     result = {
@@ -407,6 +534,12 @@ def main():
     p.add_argument("--updates", type=int, default=2000)
     p.add_argument("--accum", type=int, default=8)
     p.add_argument("--lr", type=float, default=4e-5)
+    p.add_argument(
+        "--init-version",
+        choices=["v1", "v2"],
+        default="v2",
+        help="Still initializer; v1 reproduces the November 2026 screen",
+    )
     p.add_argument(
         "--save-at",
         type=lambda s: {int(x) for x in s.split(",")},
