@@ -12,6 +12,10 @@ source changes:
   gold or its swapped value;
 - constant: one fixed text with no staff facts; the same control.
 
+``--sources`` limits the run to some of these. The constant text is
+shorter than a 64-row prefix, so an arm that copies exact rows cannot
+take it: leave it out for those arms.
+
 Margins: at the first token where the two versions' gold answers
 diverge, after their common prefix, the log-probability of the source's
 gold token minus that of the other version's gold token, under the
@@ -96,13 +100,13 @@ class Reader:
 
 
 @torch.no_grad()
-def run_arm(reader, fams):
+def run_arm(reader, fams, sources=SOURCES):
     rows = []
     for fi, fam in enumerate(fams):
         for vi, version in enumerate(fam["versions"]):
             other = fam["versions"][1 - vi]
             others = {p["probe_id"]: p for p in other["probes"]}
-            for which in SOURCES:
+            for which in sources:
                 record = source_record(which, fams, fi, vi)
                 prefix, skip = reader.source(record)
                 for probe in version["probes"]:
@@ -137,9 +141,9 @@ def run_arm(reader, fams):
     return rows
 
 
-def summarize(rows):
+def summarize(rows, sources=SOURCES):
     out = {}
-    for which in SOURCES:
+    for which in sources:
         rs = [r for r in rows if r["source"] == which]
         s = {
             "answers": len(rs),
@@ -236,8 +240,14 @@ def main():
         "--builtin", default="", help="comma list of " + ", ".join(K.BUILTIN)
     )
     ap.add_argument("--full-text", action="store_true")
+    ap.add_argument(
+        "--sources", default=",".join(SOURCES), help="comma list of the sources"
+    )
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
+    sources = tuple(args.sources.split(","))
+    unknown = set(sources) - set(SOURCES)
+    assert not unknown, f"unknown sources: {sorted(unknown)}"
     manifest = json.loads(Path(args.manifest).read_text())
     tok, model, eos = load_reader(args.model, args.revision, args.device)
     fams = manifest["splits"][args.split]
@@ -270,13 +280,14 @@ def main():
     result = {"manifest_digest": manifest["digest"], "split": args.split}
     result["families"] = [f["family_id"] for f in fams]
     result["same_question_probes"] = len(same)
+    result["sources"] = list(sources)
     result["arms"] = {}
     for name, arm in arms:
         t0 = time.time()
-        rows = run_arm(Reader(model, tok, eos, arm), fams)
+        rows = run_arm(Reader(model, tok, eos, arm), fams, sources)
         odds = pair_odds(rows, same)
         result["arms"][name] = {
-            "summary": summarize(rows),
+            "summary": summarize(rows, sources),
             "pair_odds": odds,
             "seconds": time.time() - t0,
             "rows": rows,

@@ -102,3 +102,49 @@ def test_same_questions():
         },
     ]
     assert D.same_questions(fams) == {"a"}
+
+
+class _ExactRows:
+    """A reader whose arm copies 64 exact rows: it cannot take a source
+    shorter than that, such as the constant text."""
+
+    tok = None
+
+    def source(self, record):
+        assert len(record) >= 64, len(record)
+        return record, 0
+
+    def answer(self, prefix, ids):
+        return "Bergen" if "Bergen" in prefix else "Odense"
+
+    def margin(self, prefix, ids, div):
+        return 1.0
+
+
+def test_sources_can_leave_out_the_constant_text(monkeypatch):
+    monkeypatch.setattr(D, "chat", lambda tok, record, question: [0])
+    monkeypatch.setattr(D, "divergence", lambda tok, own, other: ([], 1, 2))
+    monkeypatch.setattr(D.S, "score", lambda text, probe: text == probe["gold"])
+    fams = []
+    for name in ("f0", "f1"):
+        versions = [
+            {
+                "record": f"{name} {gold} " + "x" * 64,
+                "probes": [
+                    {"probe_id": name, "kind": "lookup", "question": "q", "gold": gold}
+                ],
+            }
+            for gold in ("Bergen", "Odense")
+        ]
+        fams.append({"family_id": name, "versions": versions})
+    with pytest.raises(AssertionError):
+        D.run_arm(_ExactRows(), fams)
+    sources = ("correct", "swapped", "wrong")
+    rows = D.run_arm(_ExactRows(), fams, sources)
+    assert len(rows) == 12 and {r["source"] for r in rows} == set(sources)
+    s = D.summarize(rows, sources)
+    assert sorted(s) == sorted(
+        sources + ("margin_items",) + ("margin_positive_under_both_sources",)
+    )
+    assert s["correct"]["pairs_correct"] == 2 and s["swapped"]["pairs_correct"] == 2
+    assert s["wrong"]["answers"] == 4
