@@ -7,9 +7,10 @@ before any compactor is trained. ``score``: answer the subset with no
 context and after each requested prefix built from a few development
 records; report accuracy per condition. With ``--artifacts`` the
 prefixes are saved artifacts read from disk, the first ``--per-arm`` of
-each arm, next to the exact full cache of the same records. Greedy, no
-thinking, 64 new tokens; the panel's own frozen scorer decides
-correctness.
+each arm, next to the exact full cache of the same records, and the
+output lists every reply so that a reader can score a part of the
+panel. Greedy, no thinking, 64 new tokens; the panel's own frozen
+scorer decides correctness.
 
 usage:
   python -m research.kv_compactor.offctx select --panel p.json \
@@ -80,9 +81,10 @@ def built(args, S, tok, model, eos, panel, manifest, out):
                 )
 
 
-def saved(args, S, tok, model, eos, panel, manifest, out):
+def saved(args, S, tok, model, eos, panel, manifest, out, answers):
     """Prefixes read from saved artifacts, and the exact full cache of
-    each record they were made from."""
+    each record they were made from. Every reply is added to
+    ``answers`` with its artifact, condition and question."""
     records = {
         hashlib.sha256(v["record"].encode()).hexdigest(): v["record"]
         for fam in manifest["splits"][args.split]
@@ -109,10 +111,20 @@ def saved(args, S, tok, model, eos, panel, manifest, out):
             record = records[meta["source_sha256"]]
             prefixes["full_kv"] = K.full_prefix(model, system_block(tok, record))
         for cond, prefix in prefixes.items():
-            got = [
-                S.correct(row, answer(model, tok, eos, prefix, row["question"]))
-                for row in panel
-            ]
+            got = []
+            for row in panel:
+                text = answer(model, tok, eos, prefix, row["question"])
+                got.append(bool(S.correct(row, text)))
+                answers.append(
+                    {
+                        "artifact": name,
+                        "source_sha256": meta["source_sha256"],
+                        "condition": cond,
+                        "id": row["id"],
+                        "correct": got[-1],
+                        "answer": text,
+                    }
+                )
             out.setdefault(cond, []).extend(got)
             print(name, cond, f"{sum(got)}/{len(got)}", flush=True)
 
@@ -153,12 +165,22 @@ def main():
         return
     manifest = json.loads(Path(args.manifest).read_text())
     out = {"empty": []}
+    answers = []
     for row in panel:
-        out["empty"].append(
-            S.correct(row, answer(model, tok, eos, None, row["question"]))
+        text = answer(model, tok, eos, None, row["question"])
+        out["empty"].append(bool(S.correct(row, text)))
+        answers.append(
+            {
+                "artifact": None,
+                "source_sha256": None,
+                "condition": "empty",
+                "id": row["id"],
+                "correct": out["empty"][-1],
+                "answer": text,
+            }
         )
     if args.artifacts:
-        saved(args, S, tok, model, eos, panel, manifest, out)
+        saved(args, S, tok, model, eos, panel, manifest, out, answers)
     else:
         built(args, S, tok, model, eos, panel, manifest, out)
     summary = {
@@ -167,7 +189,12 @@ def main():
     }
     Path(args.out).write_text(
         json.dumps(
-            {"args": vars(args), "records": args.records, "summary": summary},
+            {
+                "args": vars(args),
+                "records": args.records,
+                "summary": summary,
+                "answers": answers,
+            },
             indent=1,
         )
     )
