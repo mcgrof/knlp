@@ -39,6 +39,16 @@ practice material (``--tasks``):
           question with more cues is used only when no attempt gives
           a one-cue question. A ``--pairs`` count above the number of
           ordered pairs uses every pair.
+  off     the reader, with the whole record, writes ``--offs`` short
+          questions or instructions that have nothing to do with the
+          record and then answers each one greedily, also with the
+          whole record. The prompts come from sampled lists of
+          sixteen, so that the reader sees its earlier lines and
+          writes different ones. A prompt that names a marked run of
+          the record is not kept. This practice teaches the rows what
+          the full-record reader does when the record is not asked
+          about, so the rows do not change answers that the record
+          itself leaves alone.
 
 ``--one-line`` drops a target or pair question that names a marked
 run (a capital or a digit) of another line of the record, so a
@@ -47,8 +57,8 @@ two marked runs, such as a title, does not count. ``--batch N`` writes the
 target and pair questions and their answers N at a time; 0 writes
 them one at a time.
 
-``--holdout N`` sets aside every Nth quote, ask, target and pair
-example of a record. The fit never reads them; their KL after the fit measures
+``--holdout N`` sets aside every Nth quote, ask, target, pair and
+off example of a record. The fit never reads them; their KL after the fit measures
 how well the prefix carries over to practice it did not see, with no
 evaluation question involved. ``--marks`` records that KL and the
 answers at the listed update counts. ``--anchor`` adds a pull toward
@@ -88,6 +98,7 @@ import json
 import math
 import os
 import random
+import re
 import time
 from pathlib import Path
 
@@ -101,7 +112,7 @@ from . import synth as S
 from .qualify import chat
 from .train import MAX_NEW, load_reader, lr_at
 
-TASKS = ("repeat", "quote", "ask", "target", "pair")
+TASKS = ("repeat", "quote", "ask", "target", "pair", "off")
 ASK = (
     "Write one short question that the context above answers. Write the question only."
 )
@@ -110,6 +121,24 @@ TARGET = (
     "Write one short question about the context above whose answer is "
     '"{}". Write the question only.'
 )
+OFF_LIST = 16
+OFF = (
+    f"Write {OFF_LIST} different short questions or instructions that have "
+    "nothing to do with the context above, one per line. Use a different "
+    "everyday subject for each line, such as arithmetic, spelling, words, "
+    "science, geography or logic. One word or one number must be enough to "
+    "answer each line. Write the lines only."
+)
+
+
+def list_lines(text: str):
+    """The lines of a written list without their numbers or bullets."""
+    out = []
+    for line in text.split("\n"):
+        line = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s*", "", line).strip()
+        if 8 <= len(line) <= 160:
+            out.append(line)
+    return out
 
 
 class Rows(torch.nn.Module):
@@ -433,10 +462,11 @@ def study(
     pair_single=False,
     one_line=False,
     batch=0,
+    offs=0,
 ):
     """The practice examples of one record, each with the full-record
     reader's logits at every reply position. Every ``holdout``-th
-    quote, ask, target and pair example is marked ``held``."""
+    quote, ask, target, pair and off example is marked ``held``."""
     stop = tok.convert_tokens_to_ids("<|im_end|>")
     digest = hashlib.sha256(record.encode()).hexdigest()
     rng = random.Random(f"{seed}:{digest}")
@@ -573,6 +603,32 @@ def study(
                 continue
             seen.add(item[1])
             todo.append(item)
+    if "off" in tasks:
+        # after every other task, so their sampled text does not change
+        seen, request = set(), chat(tok, record, OFF)[skip:]
+        for _ in range(3):
+            if len(seen) >= offs:
+                break
+            lists = generate(
+                model,
+                source,
+                [request] * (1 + -(-(offs - len(seen)) // OFF_LIST)),
+                24 * OFF_LIST,
+                eos,
+                gen,
+                batch=batch or 1,
+            )
+            cand = []
+            for q in sum((list_lines(tok.decode(l)) for l in lists), []):
+                if len(seen) + len(cand) == offs:
+                    break
+                if q in seen or q in [c[0] for c in cand] or mixes(q, None):
+                    continue
+                cand.append((q, chat(tok, record, q)[skip:]))
+            replies, _ = write([c[1] for c in cand], False)
+            for (q, prompt), reply in zip(cand, replies):
+                seen.add(q)
+                todo.append(("off", q, prompt, closed(reply)))
     examples, count = [], {}
     for task, text, prompt, reply in todo:
         logits, _ = K.forward(model, source, prompt + reply)
@@ -779,6 +835,7 @@ def main():
     ap.add_argument("--pair-tries", type=int, default=2)
     ap.add_argument("--pair-single", action="store_true")
     ap.add_argument("--one-line", action="store_true")
+    ap.add_argument("--offs", type=int, default=48)
     ap.add_argument("--batch", type=int, default=0)
     ap.add_argument("--holdout", type=int, default=0)
     ap.add_argument("--anchor", type=float, default=0.0)
@@ -870,6 +927,7 @@ def main():
                 args.pair_single,
                 args.one_line,
                 args.batch,
+                args.offs,
             )
             trace = []
 
