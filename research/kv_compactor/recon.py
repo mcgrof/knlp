@@ -439,7 +439,7 @@ def cmd_intervene(args):
     out = {"families": [f["family_id"] for f in fams], "sources": SOURCES, "arms": {}}
     build, K.full_prefix = K.full_prefix, R._no_source
     try:
-        for arm in ARMS:
+        for arm in filter(None, args.arms.split(",")) if args.arms else ARMS:
             reader = Stored(
                 model, tok, eos, ident, Path(args.artifacts) / arm, args.device
             )
@@ -776,6 +776,7 @@ def main():
     p = sub.add_parser("intervene")
     reader(p)
     p.add_argument("--artifacts", required=True)
+    p.add_argument("--arms", default="", help="comma list; empty: the built arms")
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_intervene)
 
