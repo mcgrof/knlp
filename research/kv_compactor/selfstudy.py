@@ -7,7 +7,7 @@ reader, holding only those rows, gives the same next-token
 distributions on that material. Nothing about an evaluation question,
 its answer or the other version of a record enters the fit: ``study``
 and ``fit`` take the record text and the reader only. The evaluation
-questions are read after the fit, to score it.
+questions only score the rows, before and after the fit.
 
 practice material (``--tasks``):
   repeat  the request to repeat the context; the forced reply is the
@@ -20,7 +20,12 @@ practice material (``--tasks``):
           the record is given as a wanted answer; the reader writes a
           question for it and then answers that question, both
           greedily and with the whole record. An example is kept only
-          when the answer contains the wanted words.
+          when the answer contains the wanted words. With
+          ``--target-samples N`` the reader also writes N sampled
+          questions for the same wanted answer, so one fact is asked
+          for in more than one way. With ``--target-strict`` a
+          question that already contains the wanted words is not
+          kept, so the kept question asks for them.
   pair    two short runs of rare words from one line of the record:
           the reader writes a question that mentions the first and
           has the second as its answer, then answers it, both with
@@ -28,7 +33,19 @@ practice material (``--tasks``):
           a quarter of the lines. An example is kept only when the
           question has the first run and not the second, and the
           answer has the second. A greedy question that fails is
-          retried with sampled ones (``--pair-tries``).
+          retried with sampled ones (``--pair-tries``). With
+          ``--pair-single`` a question that names no other marked
+          run of that line, so that it has one cue, is preferred; a
+          question with more cues is used only when no attempt gives
+          a one-cue question. A ``--pairs`` count above the number of
+          ordered pairs uses every pair.
+
+``--one-line`` drops a target or pair question that names a marked
+run (a capital or a digit) of another line of the record, so a
+practice question never joins two entries. A line with fewer than
+two marked runs, such as a title, does not count. ``--batch N`` writes the
+target and pair questions and their answers N at a time; 0 writes
+them one at a time.
 
 ``--holdout N`` sets aside every Nth quote, ask, target and pair
 example of a record. The fit never reads them; their KL after the fit measures
@@ -46,6 +63,13 @@ start (``--init``):
   scored  template rows and the best rows of the reconstruction score
   recent  template rows and the last document rows
   random  template rows and document rows drawn at random
+
+``--blind`` builds without the evaluation questions: they are never
+loaded and nothing is scored. ``replay.py attach`` then writes the
+questions next to the saved rows without a model, and fresh readers
+score them (``replay.py consume``, ``replay.py agree``). On a device
+with repeatable arithmetic the saved rows of a blind build and a
+scored build of the same record are the same bytes.
 
 ``--save DIR`` writes each fitted prefix in the layout of
 ``recon.py export`` (``DIR/<name>/<family>_v<i>``), so ``replay.py
@@ -135,23 +159,39 @@ def quote_cues(record: str, count: int, rng: random.Random):
     return out
 
 
+# A list here collects why each pair question was refused (diagnosis).
+TRACE = None
+
 PAIR = (
     'Write one short question about the context above that mentions "{}" '
     'and whose answer is "{}". Write the question only.'
 )
 
 
-def content_spans(record: str):
+def marked(word: str, after: str = "", first: bool = False) -> bool:
+    """True for a word with a digit or a capital. The first word of a
+    sentence has a capital in any case, so there it counts only when
+    the word ``after`` it is marked too."""
+    if any(ch.isdigit() for ch in word):
+        return True
+    if not word[:1].isupper():
+        return False
+    return not first or marked(after)
+
+
+def content_spans(record: str, with_marks: bool = False):
     """Per line of the record, its runs of rare words. A word is rare
-    when it occurs in at most a quarter of the lines. A run ends at
-    punctuation, has at most three words and is kept only when it
-    occurs in exactly one line."""
+    when it occurs, in any case, in at most a quarter of the lines. A
+    run ends at punctuation and where a marked word (``marked``) meets
+    one that is not. It has at most three words and is kept only when
+    it occurs in exactly one line. ``with_marks`` returns
+    ``(span, is_marked)`` pairs."""
     lines = [l for l in record.split("\n") if l.strip()]
     edge = ".,;:!?()\"'"
     words = [l.split() for l in lines]
     seen = {}
     for ws in words:
-        for w in {x.strip(edge) for x in ws}:
+        for w in {x.strip(edge).lower() for x in ws}:
             seen[w] = seen.get(w, 0) + 1
     limit = max(1, len(lines) // 4)
     out = []
@@ -159,25 +199,58 @@ def content_spans(record: str):
         spans, run = [], []
 
         def flush():
-            span = " ".join(run)
+            span = " ".join(w for w, _ in run)
             if run and len(run) <= 3 and sum(span in l for l in lines) == 1:
-                if span not in spans:
-                    spans.append(span)
+                if span not in [x for x, _ in spans]:
+                    spans.append((span, run[0][1]))
             run.clear()
 
-        for w in ws:
+        for i, w in enumerate(ws):
             c = w.strip(edge)
-            if c and seen[c] <= limit:
-                if w[:1] in edge:
+            if c and seen[c.lower()] <= limit:
+                first = i == 0 or ws[i - 1][-1:] in ".!?"
+                after = ws[i + 1].strip(edge) if i + 1 < len(ws) else ""
+                if w[-1:] in edge:
+                    after = ""
+                m = marked(c, after, first)
+                if w[:1] in edge or (run and run[-1][1] != m):
                     flush()
-                run.append(c)
+                run.append((c, m))
                 if w[-1:] in edge:
                     flush()
             else:
                 flush()
         flush()
-        out.append(spans)
+        out.append(spans if with_marks else [x for x, _ in spans])
     return out
+
+
+def other_lines(record: str):
+    """The test "does a question name an entry other than line ``i``":
+    returns ``(line_of, mixes)``. ``line_of(text)`` is the index of the
+    one record line that holds ``text`` (None when there is no such
+    single line). ``mixes(question, i)`` is true when the question
+    holds, as whole words, a marked run of another line. A line with
+    fewer than two marked runs is a title, not an entry, and does not
+    count."""
+    lines = [l for l in record.split("\n") if l.strip()]
+    per = [
+        [S.normalize(x) for x, m in spans if m]
+        for spans in content_spans(record, with_marks=True)
+    ]
+    per = [spans if len(spans) > 1 else [] for spans in per]
+
+    def line_of(text):
+        hits = [i for i, l in enumerate(lines) if text in l]
+        return hits[0] if len(hits) == 1 else None
+
+    def mixes(question, i):
+        q = f" {S.normalize(question)} "
+        return any(
+            f" {x} " in q for j, spans in enumerate(per) if j != i for x in spans
+        )
+
+    return line_of, mixes
 
 
 def span_pairs(record: str, count: int, rng: random.Random):
@@ -233,6 +306,82 @@ def target_spans(record: str, count: int, rng: random.Random):
 
 
 @torch.no_grad()
+def generate(model, prefix, prompts, max_new, eos, gen=None, top_p=0.95, batch=32):
+    """Continuations of several prompts after one prefix, ``batch`` at
+    a time: greedy when ``gen`` is None, else nucleus sampling at
+    temperature 1 with the draw made on the CPU from ``gen``. Prompts
+    of one batch are padded on the left. A padded place is masked and
+    every real token keeps its own position, so a prompt reads the
+    same context as when it runs alone."""
+    from transformers import DynamicCache
+
+    dev = model.device
+    out = [None] * len(prompts)
+    order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
+    for at in range(0, len(order), batch):
+        index = order[at : at + batch]
+        chunk = [prompts[i] for i in index]
+        b, width = len(chunk), max(len(p) for p in chunk)
+        cache = DynamicCache()
+        for i, (k, v) in enumerate(prefix.layers):
+            cache.update(
+                k.expand(b, -1, -1, -1).contiguous(),
+                v.expand(b, -1, -1, -1).contiguous(),
+                i,
+            )
+        rows, start = prefix.rows, prefix.start
+        x = torch.zeros(b, width, dtype=torch.long, device=dev)
+        pos = torch.zeros(b, width, dtype=torch.long, device=dev)
+        mask = torch.ones(b, rows + width, dtype=torch.long, device=dev)
+        for j, p in enumerate(chunk):
+            pad = width - len(p)
+            x[j, pad:] = torch.tensor(p, device=dev)
+            pos[j, pad:] = torch.arange(start, start + len(p), device=dev)
+            mask[j, rows : rows + pad] = 0
+        nxt = torch.tensor([start + len(p) for p in chunk], device=dev)
+        phys, done, got = rows, [False] * b, [[] for _ in chunk]
+        for _ in range(max_new):
+            n = x.shape[1]
+            logits = model(
+                input_ids=x,
+                attention_mask=mask,
+                past_key_values=cache,
+                position_ids=pos,
+                cache_position=torch.arange(phys, phys + n, device=dev),
+                use_cache=True,
+            ).logits[:, -1]
+            phys += n
+            if gen is None:
+                picks = logits.argmax(-1).tolist()
+            else:
+                p, ordered = torch.softmax(logits.float(), -1).sort(descending=True)
+                keep = (p.cumsum(-1) - p) < top_p
+                most = int(keep.sum(-1).max())
+                p = (p * keep)[:, :most].cpu()
+                ordered = ordered[:, :most].cpu()
+                picks = [
+                    int(ordered[j, torch.multinomial(p[j], 1, generator=gen)])
+                    for j in range(b)
+                ]
+            for j, t in enumerate(picks):
+                if done[j]:
+                    continue
+                if t in eos:
+                    done[j] = True
+                else:
+                    got[j].append(t)
+            if all(done):
+                break
+            x = torch.tensor(picks, device=dev)[:, None]
+            pos = nxt[:, None].clone()
+            nxt = nxt + 1
+            mask = torch.cat([mask, mask.new_ones(b, 1)], 1)
+        for i, g in zip(index, got):
+            out[i] = g
+    return out
+
+
+@torch.no_grad()
 def sample(model, prefix, ids, max_new, eos, gen, top_p=0.95):
     """Nucleus sampling at temperature 1 continuing ``prefix``; the
     draw is made on the CPU from ``gen``."""
@@ -279,6 +428,11 @@ def study(
     holdout=0,
     pairs=0,
     pair_tries=2,
+    target_samples=0,
+    target_strict=False,
+    pair_single=False,
+    one_line=False,
+    batch=0,
 ):
     """The practice examples of one record, each with the full-record
     reader's logits at every reply position. Every ``holdout``-th
@@ -315,53 +469,110 @@ def study(
                 reply = reply + [stop]
             todo.append(("ask", q, prompt, reply))
     dropped = 0
+
+    def write(prompts, sampled):
+        """Continuations with the whole record, as text."""
+        if batch:
+            outs = generate(
+                model,
+                source,
+                prompts,
+                MAX_NEW,
+                eos,
+                gen if sampled else None,
+                batch=batch,
+            )
+        elif sampled:
+            outs = [sample(model, source, p, MAX_NEW, eos, gen) for p in prompts]
+        else:
+            outs = [K.greedy(model, source, p, MAX_NEW, eos) for p in prompts]
+        return outs, [tok.decode(o, skip_special_tokens=True) for o in outs]
+
+    def closed(reply):
+        return reply + [stop] if len(reply) < MAX_NEW else reply
+
+    line_of, mixes = other_lines(record)
     if "target" in tasks:
         seen = set()
-        for span in target_spans(record, targets, rng):
-            ids = chat(tok, record, TARGET.format(span))[skip:]
-            q = tok.decode(
-                K.greedy(model, source, ids, MAX_NEW, eos), skip_special_tokens=True
-            ).strip()
-            if not q or q in seen:
-                dropped += 1
-                continue
-            prompt = chat(tok, record, q)[skip:]
-            reply = K.greedy(model, source, prompt, MAX_NEW, eos)
-            said = tok.decode(reply, skip_special_tokens=True)
-            if S.normalize(span) not in S.normalize(said):
-                dropped += 1
-                continue
-            seen.add(q)
-            if len(reply) < MAX_NEW:
-                reply = reply + [stop]
-            todo.append(("target", q, prompt, reply))
-    if "pair" in tasks:
-        seen = set()
-        for a, b in span_pairs(record, pairs, rng):
-            ids = chat(tok, record, PAIR.format(a, b))[skip:]
-            na, nb = S.normalize(a), S.normalize(b)
-            kept = False
-            for attempt in range(1 + pair_tries):
-                if attempt == 0:
-                    out = K.greedy(model, source, ids, MAX_NEW, eos)
-                else:
-                    out = sample(model, source, ids, MAX_NEW, eos, gen)
-                q = tok.decode(out, skip_special_tokens=True).strip()
-                nq = S.normalize(q)
-                if not q or q in seen or na not in nq or nb in nq:
+        spans = target_spans(record, targets, rng)
+        asks_for = [chat(tok, record, TARGET.format(x))[skip:] for x in spans]
+        kept = [False] * len(spans)
+        for attempt in range(1 + target_samples):
+            _, texts = write(asks_for, attempt > 0)
+            cand = []
+            for i, (span, q) in enumerate(zip(spans, texts)):
+                q = q.strip()
+                if not q or q in seen or q in [c[1] for c in cand]:
                     continue
-                prompt = chat(tok, record, q)[skip:]
-                reply = K.greedy(model, source, prompt, MAX_NEW, eos)
-                said = tok.decode(reply, skip_special_tokens=True)
-                if nb not in S.normalize(said):
+                if target_strict and S.normalize(span) in S.normalize(q):
+                    continue
+                if one_line and mixes(q, line_of(span)):
+                    continue
+                cand.append((i, q, chat(tok, record, q)[skip:]))
+            replies, said = write([c[2] for c in cand], False)
+            for (i, q, prompt), reply, text in zip(cand, replies, said):
+                if S.normalize(spans[i]) not in S.normalize(text):
                     continue
                 seen.add(q)
-                if len(reply) < MAX_NEW:
-                    reply = reply + [stop]
-                todo.append(("pair", q, prompt, reply))
-                kept = True
+                todo.append(("target", q, prompt, closed(reply)))
+                kept[i] = True
+        dropped += kept.count(False)
+    if "pair" in tasks:
+        seen, rest = set(), {}
+        if pair_single:
+            for spans in content_spans(record, with_marks=True):
+                for span, _ in spans:
+                    rest[span] = [
+                        f" {S.normalize(o)} " for o, m in spans if m and o != span
+                    ]
+        wanted = span_pairs(record, pairs, rng)
+        asks_for = [chat(tok, record, PAIR.format(a, b))[skip:] for a, b in wanted]
+        kept, spare = [None] * len(wanted), [None] * len(wanted)
+        for attempt in range(1 + pair_tries):
+            open_ = [i for i, k in enumerate(kept) if k is None]
+            if not open_:
                 break
-            dropped += not kept
+            _, texts = write([asks_for[i] for i in open_], attempt > 0)
+            cand = []
+            for i, q in zip(open_, texts):
+                a, b = wanted[i]
+                q = q.strip()
+                nq = S.normalize(q)
+                why = None
+                if not q or q in seen or q in [c[1] for c in cand]:
+                    why = "empty or repeated"
+                elif S.normalize(a) not in nq:
+                    why = "first span missing"
+                elif S.normalize(b) in nq:
+                    why = "answer in question"
+                elif one_line and mixes(q, line_of(a)):
+                    why = "names another line"
+                if TRACE is not None:
+                    TRACE.append((a, b, attempt, q, why or "asked"))
+                if why:
+                    continue
+                single = not any(o in f" {nq} " for o in rest.get(a, ()))
+                if single or spare[i] is None:
+                    cand.append((i, q, chat(tok, record, q)[skip:], single))
+            replies, said = write([c[2] for c in cand], False)
+            for (i, q, prompt, single), reply, text in zip(cand, replies, said):
+                if S.normalize(wanted[i][1]) not in S.normalize(text):
+                    if TRACE is not None:
+                        TRACE.append((*wanted[i], attempt, q, "reply: " + text))
+                    continue
+                item = ("pair", q, prompt, closed(reply))
+                if single:
+                    seen.add(q)
+                    kept[i] = item
+                else:
+                    spare[i] = item
+        for i, item in enumerate(kept):
+            item = item or spare[i]
+            if item is None or (kept[i] is None and item[1] in seen):
+                dropped += 1
+                continue
+            seen.add(item[1])
+            todo.append(item)
     examples, count = [], {}
     for task, text, prompt, reply in todo:
         logits, _ = K.forward(model, source, prompt + reply)
@@ -542,6 +753,12 @@ def totals(rows):
     return out
 
 
+def _replace(path: Path, text: str):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--manifest", required=True)
@@ -556,8 +773,13 @@ def main():
     ap.add_argument("--quotes", type=int, default=24)
     ap.add_argument("--asks", type=int, default=24)
     ap.add_argument("--targets", type=int, default=64)
+    ap.add_argument("--target-samples", type=int, default=0)
+    ap.add_argument("--target-strict", action="store_true")
     ap.add_argument("--pairs", type=int, default=128)
     ap.add_argument("--pair-tries", type=int, default=2)
+    ap.add_argument("--pair-single", action="store_true")
+    ap.add_argument("--one-line", action="store_true")
+    ap.add_argument("--batch", type=int, default=0)
     ap.add_argument("--holdout", type=int, default=0)
     ap.add_argument("--anchor", type=float, default=0.0)
     ap.add_argument("--marks", default="", help="comma list of update counts")
@@ -572,10 +794,16 @@ def main():
     ap.add_argument(
         "--save-start", action="store_true", help="also save the starting rows"
     )
+    ap.add_argument(
+        "--blind",
+        action="store_true",
+        help="never read an evaluation question; nothing is scored",
+    )
     args = ap.parse_args()
     tasks = args.tasks.split(",")
     assert all(t in TASKS for t in tasks), tasks
     marks = [int(m) for m in args.marks.split(",") if m]
+    assert not (args.blind and marks), "--marks scores evaluation questions"
     torch.manual_seed(args.seed)
     manifest = json.loads(Path(args.manifest).read_text())
     tok, model, eos = load_reader(args.model, args.revision, args.device)
@@ -589,10 +817,36 @@ def main():
         "records": [],
     }
     fitted, started, live = [], [], []
+
+    def flush():
+        """Write the results so far, so that a stopped run keeps every
+        finished record. Each file is replaced in one rename."""
+        out["summary"] = {"start": totals(started), args.name: totals(fitted)}
+        out["rows"] = started + fitted
+        _replace(Path(args.out), json.dumps(out, indent=1))
+        if args.save:
+            root = Path(args.save)
+            scored = R._scored(live, {})
+            index = {
+                "process_id": os.getpid(),
+                "expected": [[r["artifact"], r["probe"]] for r in live],
+                "identity": ident,
+                "manifest_digest": manifest["digest"],
+                "split": args.split,
+                "answers": len(live),
+                "correct": scored["correct"],
+                "pairs_correct": scored["pairs_correct"],
+                "pairs": scored["pairs"],
+            }
+            _replace(root / "index.json", json.dumps(index, indent=1))
+            _replace(root / "live.jsonl", "".join(json.dumps(r) + "\n" for r in live))
+
     for fam in fams:
         for vi, version in enumerate(fam["versions"]):
             record, name = version["record"], f"{fam['family_id']}_v{vi}"
-            questions = C._questions(version, fam["versions"][1 - vi])
+            questions = (
+                [] if args.blind else C._questions(version, fam["versions"][1 - vi])
+            )
             t0 = time.perf_counter()
             block, _, _, _ = C.template_rows(tok, record)
             source = K.full_prefix(model, block)
@@ -611,6 +865,11 @@ def main():
                 args.holdout,
                 args.pairs,
                 args.pair_tries,
+                args.target_samples,
+                args.target_strict,
+                args.pair_single,
+                args.one_line,
+                args.batch,
             )
             trace = []
 
@@ -699,7 +958,7 @@ def main():
                 }
             )
             if args.save:
-                keep = fam["family_id"] in keep_logits
+                keep = fam["family_id"] in keep_logits and not args.blind
                 saved = [(args.name, prefix, rows, fit_meta)]
                 if args.save_start:
                     saved.append(("start", start, before, {"init": args.init}))
@@ -743,25 +1002,8 @@ def main():
                 flush=True,
             )
             del examples, arm, source
-    out["summary"] = {"start": totals(started), args.name: totals(fitted)}
-    out["rows"] = started + fitted
-    Path(args.out).write_text(json.dumps(out, indent=1))
-    if args.save:
-        root = Path(args.save)
-        scored = R._scored(live, {})
-        index = {
-            "process_id": os.getpid(),
-            "expected": [[r["artifact"], r["probe"]] for r in live],
-            "identity": ident,
-            "manifest_digest": manifest["digest"],
-            "split": args.split,
-            "answers": len(live),
-            "correct": scored["correct"],
-            "pairs_correct": scored["pairs_correct"],
-            "pairs": scored["pairs"],
-        }
-        (root / "index.json").write_text(json.dumps(index, indent=1))
-        (root / "live.jsonl").write_text("".join(json.dumps(r) + "\n" for r in live))
+            flush()
+    flush()
     print(json.dumps(out["summary"]))
 
 
