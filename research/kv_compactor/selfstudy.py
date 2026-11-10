@@ -282,6 +282,22 @@ def other_lines(record: str):
     return line_of, mixes
 
 
+def withheld_lines(record: str, count: int, seed: int):
+    """``count`` entry lines of the record whose practice is left out
+    (a control). An entry is a line with two or more marked runs. The
+    draw is its own, so the other draws of the study do not change."""
+    if not count:
+        return []
+    entries = [
+        i
+        for i, spans in enumerate(content_spans(record, with_marks=True))
+        if sum(m for _, m in spans) > 1
+    ]
+    digest = hashlib.sha256(record.encode()).hexdigest()
+    rng = random.Random(f"withhold:{seed}:{digest}")
+    return sorted(rng.sample(entries, min(count, len(entries))))
+
+
 def span_pairs(record: str, count: int, rng: random.Random):
     """``count`` ordered pairs of content spans of the same line; the
     lines take turns."""
@@ -463,22 +479,35 @@ def study(
     one_line=False,
     batch=0,
     offs=0,
+    withhold=0,
+    withhold_tasks=(),
 ):
     """The practice examples of one record, each with the full-record
     reader's logits at every reply position. Every ``holdout``-th
-    quote, ask, target, pair and off example is marked ``held``."""
+    quote, ask, target, pair and off example is marked ``held``.
+    With ``withhold``, the examples of ``withhold_tasks`` that come
+    from the withheld lines are written as usual and then left out, so
+    the examples of the other lines stay the same."""
     stop = tok.convert_tokens_to_ids("<|im_end|>")
     digest = hashlib.sha256(record.encode()).hexdigest()
     rng = random.Random(f"{seed}:{digest}")
     gen = torch.Generator().manual_seed(rng.getrandbits(63))
     skip = len(block)
     todo = []
+    line_of, mixes = other_lines(record)
+    hidden = set(withheld_lines(record, withhold, seed))
+
+    def hide(task, text):
+        return task in withhold_tasks and line_of(text) in hidden
+
     if "repeat" in tasks:
         _, protected, _, _ = C.template_rows(tok, record)
         request, document = C.recon_ids(tok, record, block, protected)
         todo.append(("repeat", C.REQUEST, request, document + [stop]))
     if "quote" in tasks:
         for cue, line in quote_cues(record, quotes, rng):
+            if hide("quote", line):
+                continue
             q = QUOTE.format(cue)
             reply = tok.encode(line, add_special_tokens=False) + [stop]
             todo.append(("quote", q, chat(tok, record, q)[skip:], reply))
@@ -521,7 +550,6 @@ def study(
     def closed(reply):
         return reply + [stop] if len(reply) < MAX_NEW else reply
 
-    line_of, mixes = other_lines(record)
     if "target" in tasks:
         seen = set()
         spans = target_spans(record, targets, rng)
@@ -544,8 +572,9 @@ def study(
                 if S.normalize(spans[i]) not in S.normalize(text):
                     continue
                 seen.add(q)
-                todo.append(("target", q, prompt, closed(reply)))
                 kept[i] = True
+                if not hide("target", spans[i]):
+                    todo.append(("target", q, prompt, closed(reply)))
         dropped += kept.count(False)
     if "pair" in tasks:
         seen, rest = set(), {}
@@ -602,7 +631,8 @@ def study(
                 dropped += 1
                 continue
             seen.add(item[1])
-            todo.append(item)
+            if not hide("pair", wanted[i][0]):
+                todo.append(item)
     if "off" in tasks:
         # after every other task, so their sampled text does not change
         seen, request = set(), chat(tok, record, OFF)[skip:]
@@ -643,7 +673,7 @@ def study(
                 "held": bool(holdout) and task != "repeat" and n % holdout == 0,
             }
         )
-    return examples, dropped
+    return examples, dropped, sorted(hidden)
 
 
 def kl(model, prefix, ex):
@@ -836,6 +866,13 @@ def main():
     ap.add_argument("--pair-single", action="store_true")
     ap.add_argument("--one-line", action="store_true")
     ap.add_argument("--offs", type=int, default=48)
+    ap.add_argument(
+        "--withhold",
+        type=int,
+        default=0,
+        help="entry lines per record whose practice is left out",
+    )
+    ap.add_argument("--withhold-tasks", default="target,pair")
     ap.add_argument("--batch", type=int, default=0)
     ap.add_argument("--holdout", type=int, default=0)
     ap.add_argument("--anchor", type=float, default=0.0)
@@ -907,7 +944,7 @@ def main():
             t0 = time.perf_counter()
             block, _, _, _ = C.template_rows(tok, record)
             source = K.full_prefix(model, block)
-            examples, dropped = study(
+            examples, dropped, hidden = study(
                 model,
                 tok,
                 eos,
@@ -928,6 +965,8 @@ def main():
                 args.one_line,
                 args.batch,
                 args.offs,
+                args.withhold,
+                tuple(args.withhold_tasks.split(",")),
             )
             trace = []
 
@@ -1010,6 +1049,7 @@ def main():
                         for e in examples
                         if e["task"] != "repeat"
                     ],
+                    "withheld_lines": hidden,
                     "trace": trace,
                     "start_correct": sum(r["correct"] for r in before),
                     "correct": sum(r["correct"] for r in rows),
