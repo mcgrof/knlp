@@ -26,6 +26,12 @@ field of the schema must be present, and the tokens, right or wrong
 marks, pair counts, log odds, reference logits, first rows and token
 counts all have to agree before the verdict passes.
 
+A build that loads no question answers nothing, so it has no marks
+of its own to compare with. ``attach`` then writes the questions into
+the saved manifests without a model, and ``agree`` is the gate: two
+fresh readers must give the same tokens, marks and log odds as each
+other, from the saved rows alone.
+
 The consumer counts the tokens the reader actually processes. Every
 artifact's count must equal the question, reply and scoring tokens, so
 a consumer that prefilled a source is seen. The function that builds a
@@ -490,6 +496,141 @@ def cmd_compare(args):
     print(json.dumps(verdict, indent=1))
 
 
+def cmd_attach(args):
+    """Write the questions into the manifests of a build that loaded
+    none. Loads no model and leaves every payload as it is."""
+    from .recon import _questions  # recon imports this module
+
+    manifest = json.loads(Path(args.manifest).read_text())
+    versions = {
+        f"{fam['family_id']}_v{vi}": (version, fam["versions"][1 - vi])
+        for fam in manifest["splits"][args.split]
+        for vi, version in enumerate(fam["versions"])
+    }
+    root = Path(args.artifacts)
+    index = json.loads((root / "index.json").read_text())
+    if index.get("expected") or index.get("answers"):
+        raise RuntimeError("the build answered questions; nothing to attach")
+    keys, metas = [], []
+    for name, d in artifact_dirs(root):
+        meta = json.loads((d / "manifest.json").read_text())
+        version, other = versions[d.name]
+        record = hashlib.sha256(version["record"].encode()).hexdigest()
+        if meta["source_sha256"] != record:
+            raise RuntimeError(f"{name}: not built from this record")
+        if meta["questions"]:
+            raise RuntimeError(f"{name}: already holds questions")
+        if _digest(d / "payload.safetensors") != meta["payload_sha256"]:
+            raise RuntimeError(f"{name}: payload digest mismatch")
+        meta["questions"] = _questions(version, other)
+        keys += [[name, q["probe"]] for q in meta["questions"]]
+        metas.append((d / "manifest.json", meta))
+    for path, meta in metas:
+        path.write_text(json.dumps(meta, indent=1, sort_keys=True))
+    attached = {
+        "process_id": os.getpid(),
+        "builder_process_id": index["process_id"],
+        "manifest_digest": manifest["digest"],
+        "split": args.split,
+        "artifacts": len(metas),
+        "expected": keys,
+    }
+    (root / "attached.json").write_text(json.dumps(attached, indent=1))
+    print(len(keys), "questions attached to", len(metas), "artifacts")
+
+
+def cmd_agree(args):
+    """Gate for a build that answered nothing: every fresh reader
+    answers every attached question once from the saved rows alone,
+    and the readers agree on every token, mark and log odds."""
+    root = Path(args.artifacts)
+    index = json.loads((root / "index.json").read_text())
+    attached = json.loads((root / "attached.json").read_text())
+    expected = {tuple(k) for k in attached["expected"]}
+    artifacts = {k[0] for k in expected}
+    problems, consumers, pids, answers = [], [], [], []
+    if index.get("expected") or index.get("answers"):
+        problems.append("the build answered questions")
+    if not expected:
+        problems.append("no questions were attached")
+    for c in args.consumers:
+        c = Path(c)
+        rec = json.loads((c / "consumer.json").read_text())
+        rows = [json.loads(l) for l in (c / "answers.jsonl").read_text().splitlines()]
+        by = {(r["artifact"], r["probe"]): r for r in rows}
+        pids.append(rec.get("process_id"))
+        answers.append(by)
+        entry = {"dir": str(c), "answers": len(rows)}
+        if len(by) != len(rows):
+            problems.append(f"{c.name} answered a probe twice")
+        if set(by) != expected:
+            problems.append(
+                f"{c.name} answered {len(set(by) & expected)} of {len(expected)}"
+            )
+        if any(f not in r for r in rows for f in ROW_FIELDS):
+            problems.append(f"{c.name}: an answer row lacks a required field")
+        else:
+            entry.update(_scored(rows, {}))
+            del entry["correct_same_as_producer"]
+            if any(r["source_tokens_processed"] != 0 for r in rows):
+                problems.append(f"{c.name} processed source tokens")
+        if rec.get("reader_tokens") is None or rec.get("reader_tokens") != rec.get(
+            "reader_tokens_in_rows"
+        ):
+            problems.append(f"{c.name} processed tokens outside its answers")
+        sinks = rec.get("first_row_exact", {})
+        if set(sinks) != artifacts or not all(sinks.values()):
+            problems.append(f"{c.name} did not load every exact first row")
+        consumers.append(entry)
+    if len(set(pids)) != len(pids) or len(pids) < 2:
+        problems.append("readers are not two distinct fresh processes")
+    if {index["process_id"], attached["process_id"]} & set(pids):
+        problems.append("a reader shares a process with the build")
+    first, agreement = answers[0], []
+    for c, other in zip(args.consumers[1:], answers[1:]):
+        both = [(first[k], other[k]) for k in sorted(set(first) & set(other))]
+        gaps = [
+            abs(a["margin"] - b["margin"])
+            for a, b in both
+            if a.get("margin") is not None and b.get("margin") is not None
+        ]
+        entry = {
+            "dir": str(c),
+            "compared": len(both),
+            "token_identical": sum(a["reply_ids"] == b["reply_ids"] for a, b in both),
+            "marks_identical": sum(
+                bool(a.get("correct")) == bool(b.get("correct")) for a, b in both
+            ),
+            "log_odds_on_one_side_only": sum(
+                (a.get("margin") is None) != (b.get("margin") is None) for a, b in both
+            ),
+            "log_odds_max_abs_difference": max(gaps) if gaps else None,
+        }
+        agreement.append(entry)
+        if entry["compared"] != len(expected):
+            problems.append(f"{Path(c).name}: not every answer has a partner")
+        if entry["token_identical"] != entry["compared"]:
+            problems.append(f"{Path(c).name}: replies differ between readers")
+        if entry["marks_identical"] != entry["compared"]:
+            problems.append(f"{Path(c).name}: marks differ between readers")
+        if entry["log_odds_on_one_side_only"] or (
+            gaps and not max(gaps) <= args.tolerance
+        ):
+            problems.append(f"{Path(c).name}: log odds differ between readers")
+    verdict = {
+        "expected": len(expected),
+        "build_answers": index.get("answers", 0),
+        "consumers": consumers,
+        "agreement": agreement,
+        "problems": problems,
+        "pass": not problems,
+    }
+    Path(args.out).write_text(json.dumps(verdict, indent=1))
+    print(json.dumps(verdict, indent=1))
+    if problems:
+        raise SystemExit(1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(required=True)
@@ -527,6 +668,22 @@ def main():
     )
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_compare)
+    p = sub.add_parser("attach")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--split", default="dev")
+    p.add_argument("--artifacts", required=True)
+    p.set_defaults(func=cmd_attach)
+    p = sub.add_parser("agree")
+    p.add_argument("--artifacts", required=True)
+    p.add_argument("--consumers", nargs="+", required=True)
+    p.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.0,
+        help="largest allowed log-odds difference between readers",
+    )
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_agree)
     args = ap.parse_args()
     args.func(args)
 
