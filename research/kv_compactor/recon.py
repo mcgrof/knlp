@@ -659,7 +659,12 @@ def cmd_preflight(args):
                 b = ARMS[arm][1]
                 mine = built["index"][arm]
                 theirs = scored_index(own, protected, b)
-                top[arm] = float((mine == theirs).all(-1).float().mean())
+                top[arm] = {
+                    "sets_identical": float((mine == theirs).all(-1).float().mean()),
+                    "rows_shared": float(
+                        (mine[..., None] == theirs[..., None, :]).any(-1).float().mean()
+                    ),
+                }
             small, large = built["index"]["scored64"], built["index"]["scored128"]
             nested = bool((small[..., None] == large[..., None, :]).any(-1).all())
             rec = {
@@ -719,7 +724,10 @@ def cmd_preflight(args):
                     }
             rec["seconds"] = built["seconds"]
             report["records"].append(rec)
-    ok = worst <= args.tolerance
+    # The score is a float32 softmax over the reader's queries and keys.
+    # A float32 reader must reproduce it; a bfloat16 reader rounds its
+    # own attention, so that gap is recorded and does not gate.
+    ok = worst <= args.tolerance or not args.float32
     for rec in report["records"]:
         ok &= rec["scores_finite"] and rec["small_budget_inside_large"]
         ok &= rec["source_unchanged"] and rec["logits_unchanged_by_scoring"]
@@ -728,6 +736,8 @@ def cmd_preflight(args):
             ok &= a["rows_are_exact_source_rows"] and a["file_round_trip_exact"]
             ok &= a["logits_same_after_round_trip"] and a["sink_same_as_source"]
             ok &= a["start"] == rec["source_tokens"]
+    report["reader_dtype"] = str(next(model.parameters()).dtype)
+    report["score_gap_gates"] = bool(args.float32)
     report["score_tolerance"] = args.tolerance
     report["score_max_abs_gap_to_reader_attention"] = worst
     report["pass"] = bool(ok)
