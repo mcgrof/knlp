@@ -1,0 +1,791 @@
+# SPDX-License-Identifier: MIT
+"""Exact key-value rows chosen from the source alone.
+
+A source record is prefilled once. A second pass, in a cache that is
+thrown away, asks the reader to repeat the record and teacher-forces
+the record's own tokens. Every source row is scored by the largest
+attention it receives during that pass, separately for every layer and
+key-value head. A fixed budget of rows is kept per layer and head: the
+chat template rows, then the best scored document rows. This is the
+scoring of KVzip (Kim et al., NeurIPS 2025) at a fixed row budget; it
+is not a reproduction of that paper's benchmark.
+
+Kept rows are the reader's own keys and values, unchanged. Keys stay
+rotated at their source positions and the reader continues at the
+source length, so a stored row needs no position of its own. Nothing
+about a question, an answer or the other version of a record enters
+the selection; ``build`` takes the record text and the reader only.
+
+The score is computed here from the query and key vectors the reader
+itself produced, in float32, with the reader's attention code left as
+it is. ``attention_scores`` is the whole calculation: scaled dot
+product, the causal mask, a softmax over every visible key and then
+the slice of source columns, with no renormalisation.
+
+arms:
+  template_recent64  template rows and the last document rows, 64 rows
+  scored64           template rows and the best scored rows, 64 rows
+  scored128          the same scores, 128 rows
+
+commands:
+  preflight  checks on a few families: score against the reader's own
+             attention weights, row contents, nesting, unchanged
+             source, the file round trip and every source swap
+  export     build and save every arm of every record, answer every
+             question from the in-memory rows
+  intervene  answers and log odds under the correct, swapped and
+             wrong-family stored rows
+  table      a consumer's answers as evaluation rows for ``boot.py``
+  audit      which document rows each arm keeps (tokenizer only)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+import torch
+from safetensors import safe_open
+from safetensors.torch import save_file
+
+from . import diag as D
+from . import kvpath as K
+from . import replay as R
+from . import synth as S
+from .qualify import chat, system_block
+from .train import MAX_NEW, check_pairs, load_reader
+
+REQUEST = "Repeat the previous context exactly."
+ARMS = {
+    "template_recent64": ("recent", 64),
+    "scored64": ("scored", 64),
+    "scored128": ("scored", 128),
+}
+SOURCES = ("correct", "swapped", "wrong")
+
+
+def template_rows(tok, record: str):
+    """The record's system block and the rows that hold the chat
+    template rather than the document.
+
+    A token is document content when any of its characters lie inside
+    the record text. The first row is always a template row."""
+    text = tok.apply_chat_template(
+        [{"role": "system", "content": record}],
+        tokenize=False,
+        add_generation_prompt=False,
+    )
+    assert text.count(record) == 1, "record not rendered exactly once"
+    lo = text.index(record)
+    hi = lo + len(record)
+    enc = tok(text, add_special_tokens=False, return_offsets_mapping=True)
+    block = list(enc["input_ids"])
+    assert block == system_block(tok, record), "offsets are of another rendering"
+    spans = [tuple(s) for s in enc["offset_mapping"]]
+    protected = [i for i, (a, b) in enumerate(spans) if not (a < hi and b > lo)]
+    assert protected and protected[0] == 0, "first row is not a template row"
+    return block, protected, spans, lo
+
+
+def recon_ids(tok, record: str, block, protected):
+    """Tokens of the scoring pass: the request turn up to the start of
+    the reply, then the document tokens as the forced reply."""
+    request = chat(tok, record, REQUEST)[len(block) :]
+    keep = set(protected)
+    document = [t for i, t in enumerate(block) if i not in keep]
+    return request, document
+
+
+def rotate_half(x):
+    a, b = x[..., : x.shape[-1] // 2], x[..., x.shape[-1] // 2 :]
+    return torch.cat((-b, a), dim=-1)
+
+
+def attention_scores(q, keys, n: int, scaling: float):
+    """Largest attention every source row receives.
+
+    q: [query heads, t, d], the queries of the t appended tokens;
+    keys: [kv heads, n + t, d], the n source rows then the appended
+    rows. Query heads 2k and 2k+1 read key-value head k (and so on for
+    other group sizes). Appended token i sees the source and appended
+    rows 0..i. Returns [kv heads, n]."""
+    heads, total, d = keys.shape
+    t = q.shape[1]
+    assert total == n + t and q.shape[0] % heads == 0
+    q = q.reshape(heads, -1, t, d).float()
+    logits = torch.einsum("hgtd,hkd->hgtk", q, keys.float()) * scaling
+    col = torch.arange(total, device=q.device)
+    row = torch.arange(t, device=q.device)
+    visible = col[None, :] <= n + row[:, None]
+    logits = logits.masked_fill(~visible, float("-inf"))
+    return torch.softmax(logits, dim=-1)[..., :n].amax(dim=(1, 2))
+
+
+@torch.no_grad()
+def recon_queries(model, source: K.Prefix, ids):
+    """Run the scoring pass in a cache of its own. Returns, per layer,
+    the rotated queries of the appended tokens [query heads, t, d] and
+    the keys of the source and appended rows [kv heads, n + t, d]."""
+    seen = {}
+
+    def capture(i):
+        def hook(module, args, kwargs):
+            h = kwargs["hidden_states"] if "hidden_states" in kwargs else args[0]
+            if "position_embeddings" in kwargs:
+                pe = kwargs["position_embeddings"]
+            else:
+                pe = args[1]
+            seen[i] = (h, pe)
+
+        return hook
+
+    hooks = [
+        layer.self_attn.register_forward_pre_hook(capture(i), with_kwargs=True)
+        for i, layer in enumerate(model.model.layers)
+    ]
+    try:
+        _, cache = K.forward(model, source, ids)
+    finally:
+        for h in hooks:
+            h.remove()
+    out = []
+    for i, layer in enumerate(model.model.layers):
+        a = layer.self_attn
+        h, (cos, sin) = seen[i]
+        q = a.q_proj(h).view(1, len(ids), -1, a.head_dim)
+        q = a.q_norm(q).transpose(1, 2)
+        q = q * cos.unsqueeze(1) + rotate_half(q) * sin.unsqueeze(1)
+        out.append((q[0], K._layer(cache, i)[0][0]))
+    return out
+
+
+@torch.no_grad()
+def recon_scores(model, source: K.Prefix, ids) -> torch.Tensor:
+    """[layers, kv heads, source rows] float32 scores of the source."""
+    n = source.rows
+    out = []
+    for i, (q, keys) in enumerate(recon_queries(model, source, ids)):
+        scaling = model.model.layers[i].self_attn.scaling
+        out.append(attention_scores(q, keys, n, scaling))
+    return torch.stack(out).cpu()
+
+
+def scored_index(scores, protected, budget: int) -> torch.Tensor:
+    """[layers, heads, budget] rows: the template rows and the best
+    scored other rows, in source order. Equal scores keep the earlier
+    row."""
+    layers, heads, n = scores.shape
+    p = torch.tensor(sorted(protected))
+    assert len(p) < budget <= n, (len(p), budget, n)
+    assert bool(torch.isfinite(scores).all()), "a score is not finite"
+    s = scores.clone()
+    s[..., p] = float("-inf")
+    best = torch.argsort(s, dim=-1, descending=True, stable=True)
+    best = best[..., : budget - len(p)]
+    index = torch.cat([p.expand(layers, heads, -1), best], dim=-1)
+    return index.sort(dim=-1).values
+
+
+def recent_index(n: int, protected, budget: int, layers: int, heads: int):
+    """The template rows and the last document rows, the same for
+    every layer and head."""
+    keep = set(protected)
+    assert len(keep) < budget <= n, (len(keep), budget, n)
+    document = [i for i in range(n) if i not in keep]
+    rows = sorted(keep | set(document[len(document) - (budget - len(keep)) :]))
+    return torch.tensor(rows).expand(layers, heads, -1).clone()
+
+
+def _sync(model):
+    if model.device.type == "cuda":
+        torch.cuda.synchronize()
+    return time.perf_counter()
+
+
+@torch.no_grad()
+def build(model, tok, record: str):
+    """Every arm's rows for one record, from the record text and the
+    reader alone."""
+    block, protected, _, _ = template_rows(tok, record)
+    request, document = recon_ids(tok, record, block, protected)
+    t0 = _sync(model)
+    source = K.full_prefix(model, block)
+    before = [(k.clone(), v.clone()) for k, v in source.layers]
+    t1 = _sync(model)
+    scores = recon_scores(model, source, request + document)
+    t2 = _sync(model)
+    unchanged = all(
+        torch.equal(k, k0) and torch.equal(v, v0)
+        for (k, v), (k0, v0) in zip(source.layers, before)
+    )
+    layers, heads, n = scores.shape
+    index = {}
+    for arm, (kind, budget) in ARMS.items():
+        if kind == "scored":
+            index[arm] = scored_index(scores, protected, budget)
+        else:
+            index[arm] = recent_index(n, protected, budget, layers, heads)
+    t3 = time.perf_counter()
+    return {
+        "block": block,
+        "protected": protected,
+        "source": source,
+        "scores": scores,
+        "index": index,
+        "source_unchanged": unchanged,
+        "request": {
+            "text": REQUEST,
+            "request_tokens": len(request),
+            "reply_tokens": len(document),
+            "ids_sha256": hashlib.sha256(
+                json.dumps(request + document).encode()
+            ).hexdigest(),
+        },
+        "seconds": {"prefill": t1 - t0, "score": t2 - t1, "select": t3 - t2},
+    }
+
+
+def check_rows(built, arm):
+    """The invariants of one arm's rows; raises on a failure."""
+    index, n = built["index"][arm], built["source"].rows
+    budget = ARMS[arm][1]
+    assert tuple(index.shape[2:]) == (budget,), index.shape
+    assert bool((index[..., 1:] > index[..., :-1]).all()), "rows repeat"
+    assert int(index.min()) >= 0 and int(index.max()) < n
+    p = torch.tensor(built["protected"])
+    kept = (index[..., None] == p).any(-2)
+    assert bool(kept.all()), "a template row is missing"
+
+
+def _questions(version, other):
+    others = {p["probe_id"]: p for p in other["probes"]}
+    return [
+        {
+            "probe": p["probe_id"],
+            "question": p["question"],
+            "kind": p["kind"],
+            "gold": p["gold"],
+            "distractors": p["distractors"],
+            "other_gold": others[p["probe_id"]]["gold"],
+        }
+        for p in version["probes"]
+    ]
+
+
+@torch.no_grad()
+def export_record(model, tok, eos, ident, root, name, record, questions, logits):
+    """Build and save every arm of one record, then answer its
+    questions from the in-memory rows. Returns the live rows."""
+    built = build(model, tok, record)
+    if not built["source_unchanged"]:
+        raise RuntimeError(f"{name}: the scoring pass changed the source cache")
+    rows = []
+    for arm in ARMS:
+        check_rows(built, arm)
+        prefix = K.select_heads(built["source"], built["index"][arm])
+        d = root / arm / name
+        d.mkdir(parents=True, exist_ok=True)
+        t0 = time.perf_counter()
+        payload = R.write_prefix(d, prefix)
+        seconds = dict(built["seconds"], write=time.perf_counter() - t0)
+        meta = {
+            "identity": ident,
+            "arm": arm,
+            "budget": ARMS[arm][1],
+            "positions": None,
+            "row_layout": "index[layer, head, row] is the source position",
+            "start": prefix.start,
+            "rows": prefix.rows,
+            "protected_rows": built["protected"],
+            "source_sha256": hashlib.sha256(record.encode()).hexdigest(),
+            "source_tokens": len(built["block"]),
+            "request": built["request"],
+            "sink_sha256": R.sink_digest(prefix.layers),
+            "payload_sha256": payload,
+            "payload_bytes": (d / "payload.safetensors").stat().st_size,
+            "seconds": seconds,
+            "questions": [dict(q) for q in questions],
+        }
+        saved = {}
+        for j, q in enumerate(meta["questions"]):
+            ids = R._question_ids(tok, q["question"])
+            reply = K.greedy(model, prefix, ids, MAX_NEW, eos)
+            answer = tok.decode(reply, skip_special_tokens=True)
+            q["reference_reply_ids"] = reply
+            if logits:
+                saved[f"logits.{j}"] = R.reference_logits(model, prefix, ids, reply)
+                saved[f"logits.{j}"] = saved[f"logits.{j}"].contiguous().cpu()
+            rows.append(
+                {
+                    "artifact": f"{arm}/{name}",
+                    "probe": q["probe"],
+                    "kind": q["kind"],
+                    "reply_ids": reply,
+                    "answer": answer,
+                    "correct": S.score(answer, q),
+                    "margin": R.log_odds(
+                        model, tok, prefix, ids, q["gold"], q["other_gold"]
+                    ),
+                    "has_logits": bool(logits),
+                }
+            )
+        if logits:
+            save_file(saved, str(d / "logits.safetensors"))
+            meta["logits_sha256"] = R._digest(d / "logits.safetensors")
+        (d / "manifest.json").write_text(json.dumps(meta, indent=1, sort_keys=True))
+    return rows, built
+
+
+def _families(manifest, split, names):
+    fams = manifest["splits"][split]
+    if names:
+        keep = names.split(",")
+        fams = [f for f in fams if f["family_id"] in set(keep)]
+        assert [f["family_id"] for f in fams] == keep, "families not in split order"
+    return fams
+
+
+@torch.no_grad()
+def cmd_export(args):
+    manifest = json.loads(Path(args.manifest).read_text())
+    tok, model, eos = load_reader(args.model, args.revision, args.device)
+    ident = R.identity(model, tok, args.revision)
+    fams = _families(manifest, args.split, args.families)
+    with_logits = set(args.logits_families.split(",")) if args.logits_families else ()
+    root = Path(args.out)
+    root.mkdir(parents=True, exist_ok=True)
+    rows, seconds, t0 = [], {}, time.perf_counter()
+    for fam in fams:
+        for vi, version in enumerate(fam["versions"]):
+            got, built = export_record(
+                model,
+                tok,
+                eos,
+                ident,
+                root,
+                f"{fam['family_id']}_v{vi}",
+                version["record"],
+                _questions(version, fam["versions"][1 - vi]),
+                fam["family_id"] in with_logits,
+            )
+            rows += got
+            for k, v in built["seconds"].items():
+                seconds[k] = seconds.get(k, 0.0) + v
+    scored = R._scored(rows, {})
+    index = {
+        "process_id": os.getpid(),
+        "expected": [[r["artifact"], r["probe"]] for r in rows],
+        "identity": ident,
+        "manifest_digest": manifest["digest"],
+        "split": args.split,
+        "families": [f["family_id"] for f in fams],
+        "arms": {a: {"kind": k, "budget": b} for a, (k, b) in ARMS.items()},
+        "answers": len(rows),
+        "correct": scored["correct"],
+        "pairs_correct": scored["pairs_correct"],
+        "pairs": scored["pairs"],
+        "records": len(fams) * 2,
+        "build_seconds": seconds,
+        "seconds": time.perf_counter() - t0,
+    }
+    (root / "index.json").write_text(json.dumps(index, indent=1))
+    (root / "live.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    print(len(rows), "answers from", len(fams) * 2, "records,", len(ARMS), "arms")
+
+
+class Stored(D.Reader):
+    """A reader whose source rows come from saved files. The record
+    text only names the file; no source token reaches the reader."""
+
+    def __init__(self, model, tok, eos, ident, root: Path, device):
+        super().__init__(model, tok, eos, None)
+        self.ident, self.device, self.where = ident, device, {}
+        self.expected = 0
+        for name, d in R.artifact_dirs(root):
+            meta = json.loads((d / "manifest.json").read_text())
+            self.where[meta["source_sha256"]] = (name, d, meta)
+
+    def source(self, record):
+        name, d, meta = self.where[hashlib.sha256(record.encode()).hexdigest()]
+        if meta["identity"] != self.ident:
+            raise RuntimeError(f"{name}: reader identity mismatch")
+        if R._digest(d / "payload.safetensors") != meta["payload_sha256"]:
+            raise RuntimeError(f"{name}: payload digest mismatch")
+        prefix = R.read_prefix(d, meta, self.ident["layers"], self.device)
+        return prefix, meta["source_tokens"]
+
+    def answer(self, prefix, ids):
+        reply = K.greedy(self.model, prefix, ids, MAX_NEW, self.eos)
+        self.expected += R.greedy_tokens(ids, reply)
+        return self.tok.decode(reply, skip_special_tokens=True)
+
+    def margin(self, prefix, ids, div):
+        self.expected += len(ids) + len(div[0])
+        return super().margin(prefix, ids, div)
+
+
+@torch.no_grad()
+def cmd_intervene(args):
+    manifest = json.loads(Path(args.manifest).read_text())
+    tok, model, eos = load_reader(args.model, args.revision, args.device)
+    ident = R.identity(model, tok, args.revision)
+    fams = _families(manifest, args.split, args.families)
+    same = D.same_questions(fams)
+    out = {"families": [f["family_id"] for f in fams], "sources": SOURCES, "arms": {}}
+    build, K.full_prefix = K.full_prefix, R._no_source
+    try:
+        for arm in ARMS:
+            reader = Stored(
+                model, tok, eos, ident, Path(args.artifacts) / arm, args.device
+            )
+            with R.TokenCount(model) as count:
+                rows = D.run_arm(reader, fams, SOURCES)
+            out["arms"][arm] = {
+                "summary": D.summarize(rows, SOURCES),
+                "pair_odds": D.pair_odds(rows, same),
+                "reader_tokens": count.tokens,
+                "source_tokens_processed": count.tokens - reader.expected,
+                "rows": rows,
+            }
+            s = out["arms"][arm]["summary"]
+            print(arm, {k: s[k].get("pairs_correct") for k in ("correct", "swapped")})
+    finally:
+        K.full_prefix = build
+    Path(args.out).write_text(json.dumps(out, indent=1))
+
+
+def cmd_table(args):
+    rows = []
+    path = Path(args.consumer) / "answers.jsonl"
+    for r in map(json.loads, path.read_text().splitlines()):
+        arm, name = r["artifact"].split("/")
+        family, version = name.rsplit("_v", 1)
+        rows.append(
+            {
+                "family": family,
+                "version": int(version),
+                "probe": r["probe"],
+                "kind": r["kind"],
+                "condition": arm,
+                "answer": r["answer"],
+                "reply_ids": r["reply_ids"],
+                "correct": r["correct"],
+            }
+        )
+    summary = {}
+    for arm in sorted({r["condition"] for r in rows}):
+        rs = [r for r in rows if r["condition"] == arm]
+        check_pairs(rs, {r["probe"] for r in rs})
+        pairs = {}
+        for r in rs:
+            pairs.setdefault((r["kind"], r["probe"]), []).append(r["correct"])
+        summary[arm] = {
+            "answers": len(rs),
+            "correct": sum(r["correct"] for r in rs),
+            "pairs": len(pairs),
+            "pairs_correct": sum(all(v) for v in pairs.values()),
+        }
+        for kind in sorted({k for k, _ in pairs}):
+            vs = [v for (k, _), v in pairs.items() if k == kind]
+            summary[arm][f"pairs_correct_{kind}"] = sum(all(v) for v in vs)
+            summary[arm][f"pairs_{kind}"] = len(vs)
+    Path(args.out).write_text(json.dumps({"summary": summary, "rows": rows}, indent=1))
+    print(json.dumps(summary))
+
+
+def entry_rows(record, spans, lo):
+    """Rows of every line of the record: [(first row, last row + 1)]."""
+    out, at = [], lo
+    for line in record.split("\n"):
+        a, b = at, at + len(line)
+        rows = [i for i, (x, y) in enumerate(spans) if x < b and y > a]
+        out.append((min(rows), max(rows) + 1))
+        at = b + 1
+    return out
+
+
+def gold_rows(record, spans, lo, gold):
+    """Rows of every place the gold answer is written in the record."""
+    rows, at = set(), record.find(gold)
+    while at >= 0:
+        a, b = lo + at, lo + at + len(gold)
+        rows |= {i for i, (x, y) in enumerate(spans) if x < b and y > a}
+        at = record.find(gold, at + 1)
+    return sorted(rows)
+
+
+def cmd_audit(args):
+    """Descriptive only: which document rows the saved arms keep."""
+    from transformers import AutoTokenizer
+
+    manifest = json.loads(Path(args.manifest).read_text())
+    tok = AutoTokenizer.from_pretrained(args.model, revision=args.revision)
+    records = {
+        hashlib.sha256(v["record"].encode()).hexdigest(): (f["family_id"], vi, v)
+        for f in manifest["splits"][args.split]
+        for vi, v in enumerate(f["versions"])
+    }
+    out = {}
+    for name, d in R.artifact_dirs(Path(args.artifacts)):
+        meta = json.loads((d / "manifest.json").read_text())
+        _, _, version = records[meta["source_sha256"]]
+        record = version["record"]
+        block, protected, spans, lo = template_rows(tok, record)
+        assert protected == meta["protected_rows"], name
+        with safe_open(str(d / "payload.safetensors"), "pt") as f:
+            index = f.get_tensor("index").long()
+        layers, heads, budget = index.shape
+        kept = torch.zeros(layers, heads, len(block), dtype=torch.bool)
+        kept.scatter_(2, index, True)
+        a = out.setdefault(
+            meta["arm"],
+            {
+                "records": 0,
+                "document_rows_kept_by_any_head": [],
+                "entry_rows_kept": [],
+                "gold": {"lookup": [], "binding": []},
+            },
+        )
+        a["records"] += 1
+        document = [i for i in range(len(block)) if i not in set(protected)]
+        union = kept.any(1)[:, document].float().mean(1)
+        a["document_rows_kept_by_any_head"].append(float(union.mean()))
+        entries = entry_rows(record, spans, lo)
+        a["entry_rows_kept"].append(
+            [float(kept[:, :, x:y].float().sum(-1).mean()) for x, y in entries]
+        )
+        for p in version["probes"]:
+            rows = gold_rows(record, spans, lo, p["gold"])
+            if not rows:
+                continue
+            g = kept[:, :, rows]
+            a["gold"][p["kind"]].append(
+                {
+                    "sets_with_every_gold_row": float(g.all(-1).float().mean()),
+                    "sets_with_a_gold_row": float(g.any(-1).float().mean()),
+                    "layers_where_some_head_has_every_gold_row": float(
+                        g.all(-1).any(-1).float().mean()
+                    ),
+                }
+            )
+    mean = lambda xs: sum(xs) / len(xs) if xs else None
+    report = {}
+    for arm, a in out.items():
+        lines = list(zip(*a["entry_rows_kept"]))
+        report[arm] = {
+            "records": a["records"],
+            "document_rows_kept_by_any_head": mean(a["document_rows_kept_by_any_head"]),
+            "mean_rows_kept_per_line": [mean(x) for x in lines],
+            "gold": {
+                kind: {
+                    k: mean([g[k] for g in gs])
+                    for k in (
+                        "sets_with_every_gold_row",
+                        "sets_with_a_gold_row",
+                        "layers_where_some_head_has_every_gold_row",
+                    )
+                }
+                | {"questions": len(gs)}
+                for kind, gs in a["gold"].items()
+            },
+        }
+    Path(args.out).write_text(json.dumps(report, indent=1))
+    print(json.dumps(report, indent=1))
+
+
+@torch.no_grad()
+def reader_attention(model, source: K.Prefix, ids):
+    """The reader's own attention weights of the scoring pass, as the
+    same scores: [layers, kv heads, source rows]. Uses the plain
+    attention code path, so it is a check and not the scorer."""
+    was = model.config._attn_implementation
+    model.config._attn_implementation = "eager"
+    try:
+        cache, n, t = K.to_cache(source), source.rows, len(ids)
+        out = model(
+            input_ids=torch.tensor([ids], device=model.device),
+            past_key_values=cache,
+            position_ids=torch.arange(n, n + t, device=model.device)[None],
+            cache_position=torch.arange(n, n + t, device=model.device),
+            use_cache=True,
+            output_attentions=True,
+        )
+    finally:
+        model.config._attn_implementation = was
+    heads = model.config.num_key_value_heads
+    scores = []
+    for a in out.attentions:
+        assert a.shape[-1] == n + t and a.shape[-2] == t, a.shape
+        a = a[0, :, :, :n].float().reshape(heads, -1, t, n)
+        scores.append(a.amax(dim=(1, 2)))
+    return torch.stack(scores).cpu()
+
+
+@torch.no_grad()
+def cmd_preflight(args):
+    """Checks that must hold before any development record is scored."""
+    import tempfile
+
+    manifest = json.loads(Path(args.manifest).read_text())
+    tok, model, eos = load_reader(args.model, args.revision, args.device)
+    if args.float32:
+        model.float()
+    ident = R.identity(model, tok, args.revision)
+    fams = _families(manifest, args.split, args.families)
+    report = {"families": [f["family_id"] for f in fams], "records": []}
+    worst = 0.0
+    for fam in fams:
+        for vi, version in enumerate(fam["versions"]):
+            record = version["record"]
+            block, protected, _, _ = template_rows(tok, record)
+            request, document = recon_ids(tok, record, block, protected)
+            probe = R._question_ids(tok, version["probes"][0]["question"])
+            first = K.full_prefix(model, block)
+            before, _ = K.forward(model, first, probe)
+            built = build(model, tok, record)
+            after, _ = K.forward(model, built["source"], probe)
+            own = reader_attention(model, built["source"], request + document)
+            last, _ = K.forward(model, K.full_prefix(model, block), probe)
+            gap = float((own - built["scores"]).abs().max())
+            worst = max(worst, gap)
+            top = {}
+            for arm in ("scored64", "scored128"):
+                check_rows(built, arm)
+                b = ARMS[arm][1]
+                mine = built["index"][arm]
+                theirs = scored_index(own, protected, b)
+                top[arm] = float((mine == theirs).all(-1).float().mean())
+            small, large = built["index"]["scored64"], built["index"]["scored128"]
+            nested = bool((small[..., None] == large[..., None, :]).any(-1).all())
+            rec = {
+                "record": f"{fam['family_id']}_v{vi}",
+                "source_tokens": len(block),
+                "protected_rows": protected,
+                "request_tokens": len(request),
+                "reply_tokens": len(document),
+                "scores_finite": bool(torch.isfinite(built["scores"]).all()),
+                "score_max_abs_gap_to_reader_attention": gap,
+                "row_sets_equal_to_reader_attention": top,
+                "small_budget_inside_large": nested,
+                "source_unchanged": built["source_unchanged"],
+                "logits_unchanged_by_scoring": bool(torch.equal(before, after)),
+                "logits_unchanged_by_attention_check": bool(torch.equal(before, last)),
+                "arms": {},
+            }
+            with tempfile.TemporaryDirectory() as tmp:
+                for arm in ARMS:
+                    check_rows(built, arm)
+                    index = built["index"][arm]
+                    prefix = K.select_heads(built["source"], index)
+                    exact = True
+                    for li, (k, v) in enumerate(built["source"].layers):
+                        for h in range(index.shape[1]):
+                            rows = index[li, h].to(k.device)
+                            exact &= torch.equal(
+                                prefix.layers[li][0][0, h], k[0, h, rows]
+                            )
+                            exact &= torch.equal(
+                                prefix.layers[li][1][0, h], v[0, h, rows]
+                            )
+                    d = Path(tmp) / arm
+                    d.mkdir()
+                    R.write_prefix(d, prefix)
+                    meta = {
+                        "positions": None,
+                        "start": prefix.start,
+                        "rows": prefix.rows,
+                    }
+                    back = R.read_prefix(d, meta, ident["layers"], args.device)
+                    same = bool(torch.equal(back.index, index)) and all(
+                        torch.equal(a, c) and torch.equal(b_, e)
+                        for (a, b_), (c, e) in zip(back.layers, prefix.layers)
+                    )
+                    live, _ = K.forward(model, prefix, probe)
+                    again, _ = K.forward(model, back, probe)
+                    rec["arms"][arm] = {
+                        "rows": prefix.rows,
+                        "start": prefix.start,
+                        "rows_are_exact_source_rows": bool(exact),
+                        "file_round_trip_exact": same,
+                        "logits_same_after_round_trip": bool(torch.equal(live, again)),
+                        "payload_bytes": (d / "payload.safetensors").stat().st_size,
+                        "sink_same_as_source": R.sink_digest(prefix.layers)
+                        == R.sink_digest(built["source"].layers),
+                    }
+            rec["seconds"] = built["seconds"]
+            report["records"].append(rec)
+    ok = worst <= args.tolerance
+    for rec in report["records"]:
+        ok &= rec["scores_finite"] and rec["small_budget_inside_large"]
+        ok &= rec["source_unchanged"] and rec["logits_unchanged_by_scoring"]
+        ok &= rec["logits_unchanged_by_attention_check"]
+        for a in rec["arms"].values():
+            ok &= a["rows_are_exact_source_rows"] and a["file_round_trip_exact"]
+            ok &= a["logits_same_after_round_trip"] and a["sink_same_as_source"]
+            ok &= a["start"] == rec["source_tokens"]
+    report["score_tolerance"] = args.tolerance
+    report["score_max_abs_gap_to_reader_attention"] = worst
+    report["pass"] = bool(ok)
+    Path(args.out).write_text(json.dumps(report, indent=1))
+    print("preflight", "PASS" if ok else "FAIL", "worst score gap", worst)
+    raise SystemExit(0 if ok else 1)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(required=True)
+
+    def reader(p):
+        p.add_argument("--manifest", required=True)
+        p.add_argument("--model", default="Qwen/Qwen3-1.7B")
+        p.add_argument("--revision", default="70d244cc86ccca08cf5af4e1e306ecf908b1ad5e")
+        p.add_argument("--device", default="cuda")
+        p.add_argument("--split", default="dev")
+        p.add_argument("--families", default="", help="comma list; default all")
+
+    p = sub.add_parser("preflight")
+    reader(p)
+    p.add_argument("--float32", action="store_true", help="run the reader in float32")
+    p.add_argument("--tolerance", type=float, default=1e-4)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_preflight)
+
+    p = sub.add_parser("export")
+    reader(p)
+    p.add_argument(
+        "--logits-families", default="", help="families that save reference logits"
+    )
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("intervene")
+    reader(p)
+    p.add_argument("--artifacts", required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_intervene)
+
+    p = sub.add_parser("table")
+    p.add_argument("--consumer", required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_table)
+
+    p = sub.add_parser("audit")
+    p.add_argument("--manifest", required=True)
+    p.add_argument("--model", default="Qwen/Qwen3-1.7B")
+    p.add_argument("--revision", default="70d244cc86ccca08cf5af4e1e306ecf908b1ad5e")
+    p.add_argument("--split", default="dev")
+    p.add_argument("--artifacts", required=True)
+    p.add_argument("--out", required=True)
+    p.set_defaults(func=cmd_audit)
+
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

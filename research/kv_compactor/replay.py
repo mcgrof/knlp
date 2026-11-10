@@ -14,11 +14,22 @@ token-identical replies, from distinct processes other than the
 exporter's; empty or partial consumers fail.
 
 An artifact whose manifest carries the expected answers (the directly
-fitted prefixes of ``direct.py --save``) is also scored by the
-consumer: right answers and right pairs, the exact first row, the log
-odds between the two versions' answers, and the saved reference logits
-against the consumer's own. Logit differences are reported as measured;
-only the tokens have to match.
+fitted prefixes of ``direct.py --save``, the selected rows of
+``recon.py export``) is also scored by the consumer: right answers and
+right pairs, the exact first row, the log odds between the two
+versions' answers, and the saved reference logits against the
+consumer's own. Without ``--strict`` logit differences are reported as
+measured and only the tokens have to match.
+
+``compare --strict`` is the gate for a scored artifact set: every
+field of the schema must be present, and the tokens, right or wrong
+marks, pair counts, log odds, reference logits, first rows and token
+counts all have to agree before the verdict passes.
+
+The consumer counts the tokens the reader actually processes. Every
+artifact's count must equal the question, reply and scoring tokens, so
+a consumer that prefilled a source is seen. The function that builds a
+full source cache is also disabled while a consumer runs.
 """
 
 from __future__ import annotations
@@ -62,11 +73,16 @@ def sink_digest(layers) -> str:
 
 
 def write_prefix(d: Path, prefix: K.Prefix) -> str:
-    """Save the tensors the reader consumes; returns the file digest."""
+    """Save the tensors the reader consumes; returns the file digest.
+
+    A prefix whose rows differ by layer and head also stores ``index``,
+    the [layers, heads, rows] logical position of every stored row."""
     tensors = {}
     for i, (k, v) in enumerate(prefix.layers):
         tensors[f"key.{i}"] = k[0].contiguous().cpu()
         tensors[f"value.{i}"] = v[0].contiguous().cpu()
+    if prefix.index is not None:
+        tensors["index"] = prefix.index.to(torch.int32).contiguous().cpu()
     save_file(tensors, str(d / "payload.safetensors"))
     return _digest(d / "payload.safetensors")
 
@@ -74,10 +90,119 @@ def write_prefix(d: Path, prefix: K.Prefix) -> str:
 def read_prefix(d: Path, meta: dict, layers: int, device) -> K.Prefix:
     t = load_file(str(d / "payload.safetensors"), device=device)
     pairs = [(t[f"key.{i}"][None], t[f"value.{i}"][None]) for i in range(layers)]
-    prefix = K.Prefix(pairs, torch.tensor(meta["positions"]), meta["start"])
-    if prefix.rows != meta["rows"] or len(meta["positions"]) != prefix.rows:
+    if meta["positions"] is None:
+        index = t["index"].long().cpu()
+        prefix = K.Prefix(pairs, None, meta["start"], index)
+        heads = pairs[0][0].shape[1]
+        if tuple(index.shape) != (layers, heads, meta["rows"]):
+            raise RuntimeError(f"{d.name}: row index shape mismatch")
+        if int(index.min()) < 0 or int(index.max()) >= meta["start"]:
+            raise RuntimeError(f"{d.name}: a stored row lies outside the source")
+        if not bool((index[..., 1:] > index[..., :-1]).all()):
+            raise RuntimeError(f"{d.name}: stored rows are not in source order")
+    else:
+        prefix = K.Prefix(pairs, torch.tensor(meta["positions"]), meta["start"])
+        if len(meta["positions"]) != prefix.rows:
+            raise RuntimeError(f"{d.name}: row count mismatch")
+    if prefix.rows != meta["rows"]:
         raise RuntimeError(f"{d.name}: row count mismatch")
     return prefix
+
+
+class TokenCount:
+    """Counts every token the reader processes while it is active."""
+
+    def __init__(self, model):
+        self.model, self.tokens = model, 0
+
+    def __enter__(self):
+        def hook(module, args, kwargs):
+            ids = kwargs.get("input_ids", args[0] if args else None)
+            self.tokens += int(ids.numel())
+
+        self._hook = self.model.register_forward_pre_hook(hook, with_kwargs=True)
+        return self
+
+    def __exit__(self, *exc):
+        self._hook.remove()
+
+
+def _no_source(*args, **kwargs):
+    raise RuntimeError("a consumer may not build a source cache")
+
+
+def greedy_tokens(ids, reply) -> int:
+    """Tokens ``kvpath.greedy`` processes: the question, then every
+    reply token it feeds back."""
+    return len(ids) + min(len(reply), MAX_NEW - 1)
+
+
+def artifact_dirs(root: Path):
+    """Every directory under ``root`` that holds a manifest, by its
+    path relative to ``root``."""
+    found = sorted(p.parent for p in root.rglob("manifest.json"))
+    return [(str(d.relative_to(root)), d) for d in found]
+
+
+@torch.no_grad()
+def consume_artifact(model, tok, eos, ident, name, d: Path, device):
+    """Answer and score every question of one saved artifact from its
+    files alone. Returns the rows, the first-row check (None when the
+    manifest holds no first-row digest) and the token counts."""
+    meta = json.loads((d / "manifest.json").read_text())
+    if meta["identity"] != ident:
+        raise RuntimeError(f"{name}: reader identity mismatch")
+    if _digest(d / "payload.safetensors") != meta["payload_sha256"]:
+        raise RuntimeError(f"{name}: payload digest mismatch")
+    prefix = read_prefix(d, meta, ident["layers"], device)
+    sink = None
+    if "sink_sha256" in meta:
+        sink = sink_digest(prefix.layers) == meta["sink_sha256"]
+    saved = None
+    if "logits_sha256" in meta:
+        if _digest(d / "logits.safetensors") != meta["logits_sha256"]:
+            raise RuntimeError(f"{name}: reference logits digest mismatch")
+        saved = load_file(str(d / "logits.safetensors"), device=device)
+    rows = []
+    for j, q in enumerate(meta["questions"]):
+        ids = _question_ids(tok, q["question"])
+        with TokenCount(model) as count:
+            reply = K.greedy(model, prefix, ids, MAX_NEW, eos)
+            expected = greedy_tokens(ids, reply)
+            row = {
+                "artifact": name,
+                "probe": q["probe"],
+                "reply_ids": reply,
+                "cache_rows": prefix.rows,
+                "continuation_start": prefix.start,
+            }
+            if "kind" in q:
+                row["kind"] = q["kind"]
+            if "gold" in q:
+                row["answer"] = tok.decode(reply, skip_special_tokens=True)
+                row["correct"] = S.score(row["answer"], q)
+                row["margin"] = log_odds(
+                    model, tok, prefix, ids, q["gold"], q["other_gold"]
+                )
+                div = divergence(tok, q["gold"], q["other_gold"])
+                if div is not None:
+                    expected += len(ids) + len(div[0])
+            if saved is not None:
+                ref = saved[f"logits.{j}"]
+                mine = reference_logits(model, prefix, ids, q["reference_reply_ids"])
+                expected += len(ids) + len(q["reference_reply_ids"])
+                row["logits"] = {
+                    "positions": int(ref.shape[0]),
+                    "bit_identical": bool(torch.equal(ref, mine)),
+                    "max_abs_difference": float(
+                        (ref.float() - mine.float()).abs().max()
+                    ),
+                    "argmax_same": bool(torch.equal(ref.argmax(-1), mine.argmax(-1))),
+                }
+        row["reader_tokens"] = count.tokens
+        row["source_tokens_processed"] = count.tokens - expected
+        rows.append(row)
+    return rows, sink
 
 
 @torch.no_grad()
@@ -173,53 +298,27 @@ def cmd_consume(args):
     ident = identity(model, tok, args.revision)
     root = Path(args.artifacts)
     rows, sinks = [], {}
-    for d in sorted(p for p in root.iterdir() if (p / "manifest.json").exists()):
-        meta = json.loads((d / "manifest.json").read_text())
-        if meta["identity"] != ident:
-            raise RuntimeError(f"{d.name}: reader identity mismatch")
-        if _digest(d / "payload.safetensors") != meta["payload_sha256"]:
-            raise RuntimeError(f"{d.name}: payload digest mismatch")
-        prefix = read_prefix(d, meta, ident["layers"], args.device)
-        if "sink_sha256" in meta:
-            sinks[d.name] = sink_digest(prefix.layers) == meta["sink_sha256"]
-        saved = None
-        if "logits_sha256" in meta:
-            if _digest(d / "logits.safetensors") != meta["logits_sha256"]:
-                raise RuntimeError(f"{d.name}: reference logits digest mismatch")
-            saved = load_file(str(d / "logits.safetensors"), device=args.device)
-        for j, q in enumerate(meta["questions"]):
-            ids = _question_ids(tok, q["question"])
-            reply = K.greedy(model, prefix, ids, MAX_NEW, eos)
-            row = {
-                "artifact": d.name,
-                "probe": q["probe"],
-                "reply_ids": reply,
-                "source_tokens_processed": 0,
-                "cache_rows": prefix.rows,
-                "continuation_start": prefix.start,
-            }
-            if "gold" in q:
-                row["answer"] = tok.decode(reply, skip_special_tokens=True)
-                row["correct"] = S.score(row["answer"], q)
-                row["margin"] = log_odds(
-                    model, tok, prefix, ids, q["gold"], q["other_gold"]
+    build, K.full_prefix = K.full_prefix, _no_source
+    try:
+        with TokenCount(model) as total:
+            for name, d in artifact_dirs(root):
+                got, sink = consume_artifact(
+                    model, tok, eos, ident, name, d, args.device
                 )
-            if saved is not None:
-                ref = saved[f"logits.{j}"]
-                mine = reference_logits(model, prefix, ids, q["reference_reply_ids"])
-                row["logits"] = {
-                    "positions": int(ref.shape[0]),
-                    "bit_identical": bool(torch.equal(ref, mine)),
-                    "max_abs_difference": float(
-                        (ref.float() - mine.float()).abs().max()
-                    ),
-                    "argmax_same": bool(torch.equal(ref.argmax(-1), mine.argmax(-1))),
-                }
-            rows.append(row)
+                rows += got
+                if sink is not None:
+                    sinks[name] = sink
+    finally:
+        K.full_prefix = build
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "answers.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    record = {"process_id": os.getpid(), "answers": len(rows)}
+    record = {
+        "process_id": os.getpid(),
+        "answers": len(rows),
+        "reader_tokens": total.tokens,
+        "reader_tokens_in_rows": sum(r["reader_tokens"] for r in rows),
+    }
     if sinks:
         record["first_row_exact"] = sinks
     (out / "consumer.json").write_text(json.dumps(record, indent=1))
@@ -256,6 +355,78 @@ def _scored(rows, live):
         out["logits_argmax_same"] = sum(x["argmax_same"] for x in logits)
         out["logits_max_abs_difference"] = max(x["max_abs_difference"] for x in logits)
     return out
+
+
+ROW_FIELDS = (
+    "artifact",
+    "probe",
+    "reply_ids",
+    "cache_rows",
+    "continuation_start",
+    "reader_tokens",
+    "source_tokens_processed",
+    "answer",
+    "correct",
+    "margin",
+)
+LOGIT_FIELDS = ("positions", "bit_identical", "max_abs_difference", "argmax_same")
+LIVE_FIELDS = ("artifact", "probe", "reply_ids", "correct", "margin", "has_logits")
+INDEX_FIELDS = ("process_id", "expected", "identity", "correct", "pairs_correct")
+
+
+def strict_problems(name, index, live, expected, rec, rows, tolerance=0.0):
+    """Everything a scored artifact set must show before a consumer
+    counts as a faithful replay. Returns the list of failures."""
+    bad = []
+    missing = [f for f in INDEX_FIELDS if f not in index]
+    if missing:
+        return [f"the producer's index lacks {missing}"]
+    if any(f not in r for r in live.values() for f in LIVE_FIELDS):
+        return ["a producer row lacks a required field"]
+    for f in ("process_id", "answers", "reader_tokens", "reader_tokens_in_rows"):
+        if f not in rec:
+            bad.append(f"{name} lacks {f}")
+    if any(f not in r for r in rows for f in ROW_FIELDS):
+        return bad + [f"{name}: an answer row lacks a required field"]
+    owed = {k for k, p in live.items() if p["has_logits"]}
+    if not owed:
+        bad.append("the producer saved no reference logits")
+    for r in rows:
+        if ((r["artifact"], r["probe"]) in owed) != ("logits" in r):
+            return bad + [f"{name}: reference logits missing or unexpected"]
+    checked = [r["logits"] for r in rows if "logits" in r]
+    if any(f not in x for x in checked for f in LOGIT_FIELDS):
+        return bad + [f"{name}: a logit record lacks a required field"]
+    if rec.get("reader_tokens") != rec.get("reader_tokens_in_rows"):
+        bad.append(f"{name} processed tokens outside its answers")
+    sinks = rec.get("first_row_exact", {})
+    artifacts = {k[0] for k in expected}
+    if set(sinks) != artifacts:
+        bad.append(f"{name} checked the first row of {len(sinks)} artifacts")
+    both = [(r, live.get((r["artifact"], r["probe"]))) for r in rows]
+    both = [(r, p) for r, p in both if p is not None]
+    if sum(bool(r["correct"]) == bool(p["correct"]) for r, p in both) != len(rows):
+        bad.append(f"{name}: a right or wrong mark differs from the producer's")
+    scored = _scored(rows, live)
+    if scored["correct"] != index["correct"]:
+        bad.append(f"{name}: {scored['correct']} right, producer {index['correct']}")
+    if scored["pairs_correct"] != index["pairs_correct"]:
+        bad.append(
+            f"{name}: {scored['pairs_correct']} right pairs, producer "
+            f"{index['pairs_correct']}"
+        )
+    for r, p in both:
+        if (r["margin"] is None) != (p["margin"] is None):
+            bad.append(f"{name}: log odds present on one side only")
+            break
+        if r["margin"] is not None and not abs(r["margin"] - p["margin"]) <= tolerance:
+            bad.append(f"{name}: log odds differ from the producer's")
+            break
+    if not all(x["argmax_same"] for x in checked):
+        bad.append(f"{name}: a reference logit argmax differs")
+    if any(not x["max_abs_difference"] <= tolerance for x in checked):
+        bad.append(f"{name}: reference logits differ by more than {tolerance}")
+    return bad
 
 
 def cmd_compare(args):
@@ -295,14 +466,21 @@ def cmd_compare(args):
         entry = {"dir": str(c), "answers": len(rows), "token_identical": same}
         if rows and all("correct" in r for r in rows):
             entry.update(_scored(rows, live))
+        if args.strict:
+            problems += strict_problems(
+                c.name, index, live, expected, rec, rows, args.tolerance
+            )
         consumers.append(entry)
     if len(set(pids)) != len(pids) or index["process_id"] in pids or len(pids) < 2:
         problems.append("consumers are not two distinct fresh processes")
     ok = not problems and all(c["token_identical"] == len(expected) for c in consumers)
     verdict = {
         "expected": len(expected),
+        "strict": bool(args.strict),
         "producer": {
-            k: index[k] for k in ("answers", "pairs_correct", "pairs") if k in index
+            k: index[k]
+            for k in ("answers", "correct", "pairs_correct", "pairs")
+            if k in index
         },
         "consumers": consumers,
         "problems": problems,
@@ -336,6 +514,17 @@ def main():
     p = sub.add_parser("compare")
     p.add_argument("--producer", required=True)
     p.add_argument("--consumers", nargs="+", required=True)
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="require the full scored schema and gate on every check",
+    )
+    p.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.0,
+        help="largest allowed logit or log-odds difference under --strict",
+    )
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_compare)
     args = ap.parse_args()

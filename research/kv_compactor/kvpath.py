@@ -35,8 +35,13 @@ def still_module():
 @dataclass
 class Prefix:
     layers: list[tuple[torch.Tensor, torch.Tensor]]
-    positions: torch.Tensor  # logical position of every physical row
+    # logical position of every physical row; None when the rows differ
+    # by layer and head, and ``index`` holds them instead
+    positions: torch.Tensor | None
     start: int  # logical position of the first continuation token
+    # [layers, heads, rows] logical positions, one row set per layer
+    # and key-value head
+    index: torch.Tensor | None = None
 
     @property
     def rows(self) -> int:
@@ -101,6 +106,23 @@ def select(prefix: Prefix, rows: torch.Tensor) -> Prefix:
         prefix.positions[rows.cpu()],
         prefix.start,
     )
+
+
+def select_heads(prefix: Prefix, index: torch.Tensor) -> Prefix:
+    """Exact rows of a prefix, a different set for every layer and
+    key-value head: ``index[layer, head]`` lists the kept rows in
+    increasing order. Keys stay rotated at their own positions and the
+    continuation start is unchanged, so the reader needs no position
+    for a stored row."""
+    layers, heads = len(prefix.layers), prefix.layers[0][0].shape[1]
+    assert index.dim() == 3 and tuple(index.shape[:2]) == (layers, heads), index.shape
+    assert int(index.min()) >= 0 and int(index.max()) < prefix.rows
+    assert bool((index[..., 1:] > index[..., :-1]).all()), "rows not increasing"
+    out = []
+    for (k, v), rows in zip(prefix.layers, index):
+        g = rows.to(k.device)[None, :, :, None].expand(-1, -1, -1, k.shape[-1])
+        out.append((k.gather(2, g), v.gather(2, g)))
+    return Prefix(out, None, prefix.start, index.cpu())
 
 
 def to_cache(prefix: Prefix):

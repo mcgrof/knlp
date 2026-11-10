@@ -114,7 +114,13 @@ def _consume(art, out):
 
 def _verdict(tmp, art, consumers):
     RP.cmd_compare(
-        SimpleNamespace(producer=art, consumers=consumers, out=tmp / "v.json")
+        SimpleNamespace(
+            producer=art,
+            consumers=consumers,
+            out=tmp / "v.json",
+            strict=False,
+            tolerance=0.0,
+        )
     )
     return json.loads((tmp / "v.json").read_text())
 

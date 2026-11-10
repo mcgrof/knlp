@@ -45,7 +45,13 @@ def _consumer(tmp, name, pid, keys, ids=None):
 
 def _compare(tmp, prod, consumers):
     RP.cmd_compare(
-        SimpleNamespace(producer=prod, consumers=consumers, out=tmp / "v.json")
+        SimpleNamespace(
+            producer=prod,
+            consumers=consumers,
+            out=tmp / "v.json",
+            strict=False,
+            tolerance=0.0,
+        )
     )
     return json.loads((tmp / "v.json").read_text())
 
