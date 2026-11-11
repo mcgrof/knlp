@@ -109,19 +109,19 @@ def rotate_half(x):
 def attention_scores(q, keys, n: int, scaling: float):
     """Largest attention every source row receives.
 
-    q: [query heads, t, d], the queries of the t appended tokens;
-    keys: [kv heads, n + t, d], the n source rows then the appended
-    rows. Query heads 2k and 2k+1 read key-value head k (and so on for
-    other group sizes). Appended token i sees the source and appended
-    rows 0..i. Returns [kv heads, n]."""
+    q: [query heads, t, d], the queries of the last t appended tokens;
+    keys: [kv heads, n + m, d], the n source rows then the m >= t
+    appended rows. Query heads 2k and 2k+1 read key-value head k (and
+    so on for other group sizes). Appended token i sees the source and
+    appended rows 0..i. Returns [kv heads, n]."""
     heads, total, d = keys.shape
     t = q.shape[1]
-    assert total == n + t and q.shape[0] % heads == 0
+    assert total >= n + t and q.shape[0] % heads == 0
     q = q.reshape(heads, -1, t, d).float()
     logits = torch.einsum("hgtd,hkd->hgtk", q, keys.float()) * scaling
     col = torch.arange(total, device=q.device)
-    row = torch.arange(t, device=q.device)
-    visible = col[None, :] <= n + row[:, None]
+    row = torch.arange(total - t, total, device=q.device)
+    visible = col[None, :] <= row[:, None]
     logits = logits.masked_fill(~visible, float("-inf"))
     return torch.softmax(logits, dim=-1)[..., :n].amax(dim=(1, 2))
 
@@ -165,8 +165,67 @@ def recon_queries(model, source: K.Prefix, ids):
 
 
 @torch.no_grad()
-def recon_scores(model, source: K.Prefix, ids) -> torch.Tensor:
-    """[layers, kv heads, source rows] float32 scores of the source."""
+def recon_scores_chunked(model, source: K.Prefix, ids, chunk: int) -> torch.Tensor:
+    """The scores of ``recon_scores`` with the appended tokens run
+    ``chunk`` at a time in one growing cache. The largest attention a
+    source row receives over all appended tokens is the largest of the
+    per-chunk values, so the result is the same up to rounding, and
+    the memory no longer grows with the square of the document."""
+    n, dev = source.rows, model.device
+    cache, seen, best = K.to_cache(source), {}, None
+
+    def capture(i):
+        def hook(module, args, kwargs):
+            h = kwargs["hidden_states"] if "hidden_states" in kwargs else args[0]
+            if "position_embeddings" in kwargs:
+                pe = kwargs["position_embeddings"]
+            else:
+                pe = args[1]
+            seen[i] = (h, pe)
+
+        return hook
+
+    hooks = [
+        layer.self_attn.register_forward_pre_hook(capture(i), with_kwargs=True)
+        for i, layer in enumerate(model.model.layers)
+    ]
+    try:
+        for at in range(0, len(ids), chunk):
+            part = ids[at : at + chunk]
+            t = len(part)
+            model(
+                input_ids=torch.tensor([part], device=dev),
+                past_key_values=cache,
+                position_ids=torch.arange(
+                    source.start + at, source.start + at + t, device=dev
+                )[None],
+                cache_position=torch.arange(n + at, n + at + t, device=dev),
+                use_cache=True,
+            )
+            now = []
+            for i, layer in enumerate(model.model.layers):
+                a = layer.self_attn
+                h, (cos, sin) = seen[i]
+                q = a.q_proj(h).view(1, t, -1, a.head_dim)
+                q = a.q_norm(q).transpose(1, 2)
+                q = q * cos.unsqueeze(1) + rotate_half(q) * sin.unsqueeze(1)
+                keys = K._layer(cache, i)[0][0]
+                now.append(attention_scores(q[0], keys, n, a.scaling))
+            now = torch.stack(now)
+            best = now if best is None else torch.maximum(best, now)
+    finally:
+        for h in hooks:
+            h.remove()
+    return best.cpu()
+
+
+@torch.no_grad()
+def recon_scores(model, source: K.Prefix, ids, chunk: int = 0) -> torch.Tensor:
+    """[layers, kv heads, source rows] float32 scores of the source.
+    With ``chunk`` and more appended tokens than that, the pass runs
+    ``chunk`` tokens at a time (``recon_scores_chunked``)."""
+    if chunk and len(ids) > chunk:
+        return recon_scores_chunked(model, source, ids, chunk)
     n = source.rows
     out = []
     for i, (q, keys) in enumerate(recon_queries(model, source, ids)):

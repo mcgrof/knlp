@@ -74,6 +74,9 @@ warmup then cosine. Row 0 stays the source's own first row.
 
 start (``--init``):
   scored  template rows and the best rows of the reconstruction score
+          (``--score-chunk N`` runs the scoring pass of a record with
+          more than N tokens N tokens at a time; a record of many
+          thousand tokens does not fit in memory in one pass)
   recent  template rows and the last document rows
   random  template rows and document rows drawn at random
 
@@ -708,14 +711,16 @@ def mean_kl(model, prefix, examples):
     return {t: sum(v) / len(v) for t, v in by.items()}
 
 
-def start_rows(model, tok, record, block, source, init, rows, seed):
+def start_rows(model, tok, record, block, source, init, rows, seed, chunk=0):
     """The starting prefix: exact source rows, one set per layer and
-    key-value head, the template rows always among them."""
+    key-value head, the template rows always among them. ``chunk``
+    runs the scoring pass of a long record that many tokens at a
+    time."""
     _, protected, _, _ = C.template_rows(tok, record)
     layers, heads = len(source.layers), source.layers[0][0].shape[1]
     if init == "scored":
         request, document = C.recon_ids(tok, record, block, protected)
-        scores = C.recon_scores(model, source, request + document)
+        scores = C.recon_scores(model, source, request + document, chunk)
         index = C.scored_index(scores, protected, rows)
     elif init == "recent":
         index = C.recent_index(source.rows, protected, rows, layers, heads)
@@ -871,6 +876,7 @@ def main():
     ap.add_argument("--families", default="", help="comma list; empty: all")
     ap.add_argument("--rows", type=int, default=64)
     ap.add_argument("--init", choices=("scored", "recent", "random"), default="scored")
+    ap.add_argument("--score-chunk", type=int, default=0)
     ap.add_argument("--tasks", default="repeat,quote,ask")
     ap.add_argument("--quotes", type=int, default=24)
     ap.add_argument("--asks", type=int, default=24)
@@ -1007,7 +1013,15 @@ def main():
                 )
 
             start = start_rows(
-                model, tok, record, block, source, args.init, args.rows, args.seed
+                model,
+                tok,
+                record,
+                block,
+                source,
+                args.init,
+                args.rows,
+                args.seed,
+                args.score_chunk,
             )
             t1 = time.perf_counter()
             first = mean_kl(model, start, examples)
