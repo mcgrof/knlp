@@ -39,6 +39,9 @@ practice material (``--tasks``):
           question with more cues is used only when no attempt gives
           a one-cue question. A ``--pairs`` count above the number of
           ordered pairs uses every pair.
+          ``--pair-rounds`` above one adds passes over the same
+          pairs after the off task; a later pass samples every
+          question and keeps at most one new wording per pair.
   off     the reader, with the whole record, writes ``--offs`` short
           questions or instructions that have nothing to do with the
           record and then answers each one greedily, also with the
@@ -481,6 +484,7 @@ def study(
     offs=0,
     withhold=0,
     withhold_tasks=(),
+    pair_rounds=1,
 ):
     """The practice examples of one record, each with the full-record
     reader's logits at every reply position. Every ``holdout``-th
@@ -576,8 +580,9 @@ def study(
                 if not hide("target", spans[i]):
                     todo.append(("target", q, prompt, closed(reply)))
         dropped += kept.count(False)
+    more_pairs = None
     if "pair" in tasks:
-        seen, rest = set(), {}
+        pair_seen, rest = set(), {}
         if pair_single:
             for spans in content_spans(record, with_marks=True):
                 for span, _ in spans:
@@ -586,53 +591,61 @@ def study(
                     ]
         wanted = span_pairs(record, pairs, rng)
         asks_for = [chat(tok, record, PAIR.format(a, b))[skip:] for a, b in wanted]
-        kept, spare = [None] * len(wanted), [None] * len(wanted)
-        for attempt in range(1 + pair_tries):
-            open_ = [i for i, k in enumerate(kept) if k is None]
-            if not open_:
-                break
-            _, texts = write([asks_for[i] for i in open_], attempt > 0)
-            cand = []
-            for i, q in zip(open_, texts):
-                a, b = wanted[i]
-                q = q.strip()
-                nq = S.normalize(q)
-                why = None
-                if not q or q in seen or q in [c[1] for c in cand]:
-                    why = "empty or repeated"
-                elif S.normalize(a) not in nq:
-                    why = "first span missing"
-                elif S.normalize(b) in nq:
-                    why = "answer in question"
-                elif one_line and mixes(q, line_of(a)):
-                    why = "names another line"
-                if TRACE is not None:
-                    TRACE.append((a, b, attempt, q, why or "asked"))
-                if why:
-                    continue
-                single = not any(o in f" {nq} " for o in rest.get(a, ()))
-                if single or spare[i] is None:
-                    cand.append((i, q, chat(tok, record, q)[skip:], single))
-            replies, said = write([c[2] for c in cand], False)
-            for (i, q, prompt, single), reply, text in zip(cand, replies, said):
-                if S.normalize(wanted[i][1]) not in S.normalize(text):
+
+        def more_pairs(again):
+            """One pass over the wanted pairs: at most one new kept
+            question per pair. Returns the number of pairs with none."""
+            kept, spare = [None] * len(wanted), [None] * len(wanted)
+            for attempt in range(1 + pair_tries):
+                open_ = [i for i, k in enumerate(kept) if k is None]
+                if not open_:
+                    break
+                _, texts = write([asks_for[i] for i in open_], again or attempt > 0)
+                cand = []
+                for i, q in zip(open_, texts):
+                    a, b = wanted[i]
+                    q = q.strip()
+                    nq = S.normalize(q)
+                    why = None
+                    if not q or q in pair_seen or q in [c[1] for c in cand]:
+                        why = "empty or repeated"
+                    elif S.normalize(a) not in nq:
+                        why = "first span missing"
+                    elif S.normalize(b) in nq:
+                        why = "answer in question"
+                    elif one_line and mixes(q, line_of(a)):
+                        why = "names another line"
                     if TRACE is not None:
-                        TRACE.append((*wanted[i], attempt, q, "reply: " + text))
+                        TRACE.append((a, b, attempt, q, why or "asked"))
+                    if why:
+                        continue
+                    single = not any(o in f" {nq} " for o in rest.get(a, ()))
+                    if single or spare[i] is None:
+                        cand.append((i, q, chat(tok, record, q)[skip:], single))
+                replies, said = write([c[2] for c in cand], False)
+                for (i, q, prompt, single), reply, text in zip(cand, replies, said):
+                    if S.normalize(wanted[i][1]) not in S.normalize(text):
+                        if TRACE is not None:
+                            TRACE.append((*wanted[i], attempt, q, "reply: " + text))
+                        continue
+                    item = ("pair", q, prompt, closed(reply))
+                    if single:
+                        pair_seen.add(q)
+                        kept[i] = item
+                    else:
+                        spare[i] = item
+            none = 0
+            for i, item in enumerate(kept):
+                item = item or spare[i]
+                if item is None or (kept[i] is None and item[1] in pair_seen):
+                    none += 1
                     continue
-                item = ("pair", q, prompt, closed(reply))
-                if single:
-                    seen.add(q)
-                    kept[i] = item
-                else:
-                    spare[i] = item
-        for i, item in enumerate(kept):
-            item = item or spare[i]
-            if item is None or (kept[i] is None and item[1] in seen):
-                dropped += 1
-                continue
-            seen.add(item[1])
-            if not hide("pair", wanted[i][0]):
-                todo.append(item)
+                pair_seen.add(item[1])
+                if not hide("pair", wanted[i][0]):
+                    todo.append(item)
+            return none
+
+        dropped += more_pairs(False)
     if "off" in tasks:
         # after every other task, so their sampled text does not change
         seen, request = set(), chat(tok, record, OFF)[skip:]
@@ -659,6 +672,9 @@ def study(
             for (q, prompt), reply in zip(cand, replies):
                 seen.add(q)
                 todo.append(("off", q, prompt, closed(reply)))
+    # after the off task, so that its sampled text does not change
+    for _ in range(pair_rounds - 1 if more_pairs else 0):
+        more_pairs(True)
     examples, count = [], {}
     for task, text, prompt, reply in todo:
         logits, _ = K.forward(model, source, prompt + reply)
@@ -863,6 +879,13 @@ def main():
     ap.add_argument("--target-strict", action="store_true")
     ap.add_argument("--pairs", type=int, default=128)
     ap.add_argument("--pair-tries", type=int, default=2)
+    ap.add_argument(
+        "--pair-rounds",
+        type=int,
+        default=1,
+        help="passes over the pairs; each later pass samples one more "
+        "question per pair",
+    )
     ap.add_argument("--pair-single", action="store_true")
     ap.add_argument("--one-line", action="store_true")
     ap.add_argument("--offs", type=int, default=48)
@@ -967,6 +990,7 @@ def main():
                 args.offs,
                 args.withhold,
                 tuple(args.withhold_tasks.split(",")),
+                args.pair_rounds,
             )
             trace = []
 
