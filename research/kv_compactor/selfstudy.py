@@ -56,7 +56,13 @@ practice material (``--tasks``):
 ``--one-line`` drops a target or pair question that names a marked
 run (a capital or a digit) of another line of the record, so a
 practice question never joins two entries. A line with fewer than
-two marked runs, such as a title, does not count. ``--batch N`` writes the
+two marked runs, such as a title, does not count. ``--reply-suffix``
+adds a fixed text, such as a request for a short answer, to every
+target and pair question when the reader answers it; the practice
+prompt carries the same text. ``--reply-cap`` sets the most tokens of
+such an answer. ``--any-reply`` keeps a target or pair question when
+the answer does not contain the wanted span; the span then only
+points the question at a place in the record. ``--batch N`` writes the
 target and pair questions and their answers N at a time; 0 writes
 them one at a time.
 
@@ -488,6 +494,9 @@ def study(
     withhold=0,
     withhold_tasks=(),
     pair_rounds=1,
+    reply_cap=0,
+    reply_suffix="",
+    any_reply=False,
 ):
     """The practice examples of one record, each with the full-record
     reader's logits at every reply position. Every ``holdout``-th
@@ -536,26 +545,32 @@ def study(
             todo.append(("ask", q, prompt, reply))
     dropped = 0
 
-    def write(prompts, sampled):
+    def write(prompts, sampled, cap=MAX_NEW):
         """Continuations with the whole record, as text."""
         if batch:
             outs = generate(
                 model,
                 source,
                 prompts,
-                MAX_NEW,
+                cap,
                 eos,
                 gen if sampled else None,
                 batch=batch,
             )
         elif sampled:
-            outs = [sample(model, source, p, MAX_NEW, eos, gen) for p in prompts]
+            outs = [sample(model, source, p, cap, eos, gen) for p in prompts]
         else:
-            outs = [K.greedy(model, source, p, MAX_NEW, eos) for p in prompts]
+            outs = [K.greedy(model, source, p, cap, eos) for p in prompts]
         return outs, [tok.decode(o, skip_special_tokens=True) for o in outs]
 
-    def closed(reply):
-        return reply + [stop] if len(reply) < MAX_NEW else reply
+    def closed(reply, cap=MAX_NEW):
+        return reply + [stop] if len(reply) < cap else reply
+
+    # the answers to target and pair questions
+    cap = reply_cap or MAX_NEW
+
+    def answer(q):
+        return chat(tok, record, q + reply_suffix)[skip:]
 
     if "target" in tasks:
         seen = set()
@@ -573,15 +588,17 @@ def study(
                     continue
                 if one_line and mixes(q, line_of(span)):
                     continue
-                cand.append((i, q, chat(tok, record, q)[skip:]))
-            replies, said = write([c[2] for c in cand], False)
+                cand.append((i, q, answer(q)))
+            replies, said = write([c[2] for c in cand], False, cap)
             for (i, q, prompt), reply, text in zip(cand, replies, said):
-                if S.normalize(spans[i]) not in S.normalize(text):
+                if not any_reply and S.normalize(spans[i]) not in S.normalize(text):
                     continue
                 seen.add(q)
                 kept[i] = True
                 if not hide("target", spans[i]):
-                    todo.append(("target", q, prompt, closed(reply)))
+                    todo.append(
+                        ("target", q + reply_suffix, prompt, closed(reply, cap))
+                    )
         dropped += kept.count(False)
     more_pairs = None
     if "pair" in tasks:
@@ -624,14 +641,16 @@ def study(
                         continue
                     single = not any(o in f" {nq} " for o in rest.get(a, ()))
                     if single or spare[i] is None:
-                        cand.append((i, q, chat(tok, record, q)[skip:], single))
-                replies, said = write([c[2] for c in cand], False)
+                        cand.append((i, q, answer(q), single))
+                replies, said = write([c[2] for c in cand], False, cap)
                 for (i, q, prompt, single), reply, text in zip(cand, replies, said):
-                    if S.normalize(wanted[i][1]) not in S.normalize(text):
+                    if not any_reply and S.normalize(wanted[i][1]) not in S.normalize(
+                        text
+                    ):
                         if TRACE is not None:
                             TRACE.append((*wanted[i], attempt, q, "reply: " + text))
                         continue
-                    item = ("pair", q, prompt, closed(reply))
+                    item = ("pair", q + reply_suffix, prompt, closed(reply, cap), q)
                     if single:
                         pair_seen.add(q)
                         kept[i] = item
@@ -640,10 +659,11 @@ def study(
             none = 0
             for i, item in enumerate(kept):
                 item = item or spare[i]
-                if item is None or (kept[i] is None and item[1] in pair_seen):
+                if item is None or (kept[i] is None and item[4] in pair_seen):
                     none += 1
                     continue
-                pair_seen.add(item[1])
+                pair_seen.add(item[4])
+                item = item[:4]
                 if not hide("pair", wanted[i][0]):
                     todo.append(item)
             return none
@@ -894,6 +914,23 @@ def main():
     )
     ap.add_argument("--pair-single", action="store_true")
     ap.add_argument("--one-line", action="store_true")
+    ap.add_argument(
+        "--reply-cap",
+        type=int,
+        default=0,
+        help="most tokens of an answer to a target or pair question; "
+        "0 keeps the default",
+    )
+    ap.add_argument(
+        "--reply-suffix",
+        default="",
+        help="text added to a target or pair question when it is answered",
+    )
+    ap.add_argument(
+        "--any-reply",
+        action="store_true",
+        help="keep a target or pair question whose answer lacks the span",
+    )
     ap.add_argument("--offs", type=int, default=48)
     ap.add_argument(
         "--withhold",
@@ -997,6 +1034,9 @@ def main():
                 args.withhold,
                 tuple(args.withhold_tasks.split(",")),
                 args.pair_rounds,
+                args.reply_cap,
+                args.reply_suffix,
+                args.any_reply,
             )
             trace = []
 
