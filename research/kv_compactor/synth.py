@@ -3,10 +3,12 @@
 
 Each record family lists eight fictional people with a home city, a
 locker code, a role and a start year, one sentence per person in a
-random order and wording. A family has two versions. The second swaps
-the home cities of two people and the locker codes of two other people,
-so both versions hold the same tokens and the same length, and every
-probe asks a question whose correct answer differs between them:
+random order and wording. ``people`` sets another count for a longer
+record; eight gives the frozen manifest. A family has two versions.
+The second swaps the home cities of two people and the locker codes of
+two other people, so both versions hold the same tokens and the same
+length, and every probe asks a question whose correct answer differs
+between them:
 
 - lookup: "Which city does A live in?" (answer: a city);
 - binding: "Who uses locker X?" (answer: a name).
@@ -198,12 +200,13 @@ def _probes(base, current, split, lookup_pair, binding_pair, rng, family_id):
     return probes
 
 
-def make_family(split: str, index: int, rng: random.Random) -> Family:
-    surnames = rng.sample(SURNAMES[split], 8)
-    firsts = rng.sample(FIRST, 8)
-    cities = rng.sample(CITIES, 8)
+def make_family(split: str, index: int, rng: random.Random, people: int = 8) -> Family:
+    count = people
+    surnames = rng.sample(SURNAMES[split], count)
+    firsts = rng.sample(FIRST, count)
+    cities = rng.sample(CITIES, count)
     codes: list[str] = []
-    while len(codes) < 8:
+    while len(codes) < count:
         code = _code(rng, split)
         if code not in codes:
             codes.append(code)
@@ -221,9 +224,9 @@ def make_family(split: str, index: int, rng: random.Random) -> Family:
         )
         for f, s, c, k in zip(firsts, surnames, cities, codes)
     ]
-    order = list(range(8))
+    order = list(range(count))
     rng.shuffle(order)
-    picks = rng.sample(range(8), 4)
+    picks = rng.sample(range(count), 4)
     fam = Family(
         family_id=f"{split}-{index:04d}",
         split=split,
@@ -257,9 +260,9 @@ def make_family(split: str, index: int, rng: random.Random) -> Family:
     return fam
 
 
-def make_split(split: str, families: int, seed: int) -> list[Family]:
+def make_split(split: str, families: int, seed: int, people: int = 8) -> list[Family]:
     rng = random.Random(f"{split}:{seed}")
-    return [make_family(split, i, rng) for i in range(families)]
+    return [make_family(split, i, rng, people) for i in range(families)]
 
 
 def normalize(text: str) -> str:

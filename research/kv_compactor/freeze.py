@@ -8,6 +8,10 @@ reserved wordings; and no single answer value is common enough to be
 guessed (the largest share of any gold value within a split and kind
 is reported and must stay below 10%).
 
+``--people`` and ``--sizes`` build a separate manifest of longer
+records, for example ``--people 32 --sizes train=32``. The defaults
+give the frozen manifest.
+
 usage: python -m research.kv_compactor.freeze --out manifest.json
 """
 
@@ -85,7 +89,7 @@ def check(splits, tokenizer) -> dict:
                 raise ValueError(
                     f"surnames shared between {a} and {b}: {sorted(shared)[:4]}"
                 )
-    for f in splits["test"]:
+    for f in splits.get("test", []):
         for p in f.versions[0].probes:
             stem = p["question"].rsplit(" Answer with", 1)[0]
             reserved = S.LOOKUP["test"] + S.BINDING["test"]
@@ -94,7 +98,7 @@ def check(splits, tokenizer) -> dict:
                     f"{p['probe_id']}: test question uses a training wording"
                 )
     for name in ("train", "dev"):
-        for f in splits[name]:
+        for f in splits.get(name, []):
             for p in f.versions[0].probes:
                 stem = p["question"].rsplit(" Answer with", 1)[0]
                 if any(_matches(t, stem) for t in S.LOOKUP["test"] + S.BINDING["test"]):
@@ -125,15 +129,26 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=61031)
     ap.add_argument("--tokenizer", default="Qwen/Qwen3-0.6B")
+    ap.add_argument("--people", type=int, default=8, help="entries per record")
+    ap.add_argument(
+        "--sizes",
+        default=",".join(f"{k}={v}" for k, v in SIZES.items()),
+        help="families per split, as split=count pairs",
+    )
     args = ap.parse_args()
+    sizes = {k: int(v) for k, v in (s.split("=") for s in args.sizes.split(","))}
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
-    splits = {name: S.make_split(name, n, args.seed) for name, n in SIZES.items()}
+    splits = {
+        name: S.make_split(name, n, args.seed, args.people) for name, n in sizes.items()
+    }
     report = check(splits, tok)
     man = S.manifest(splits, args.seed)
     man["checks"] = report
     man["tokenizer"] = args.tokenizer
+    if args.people != 8:
+        man["people"] = args.people
     Path(args.out).write_text(json.dumps(man, indent=1, sort_keys=True))
     print(json.dumps(report, indent=1))
     print("manifest digest", man["digest"])
