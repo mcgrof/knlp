@@ -51,6 +51,9 @@ it keeps and the share of their score.
 ``--dump DIR`` saves for every record the scores behind the choices
 as a mean over the heads of each layer, with the record's tokens, so
 that a new way to rank rows can be tried from the saved scores.
+``--dump-values 8,14`` adds the value rows of those layers to the
+dump, all heads side by side, as inputs for a ranking that reads
+the rows themselves.
 ``--given DIR`` reads such a ranking back: ``DIR/<record>.pt`` holds
 a dict of scores, and the way ``given-KEY`` keeps the best rows of
 score ``KEY``. A [source rows] score gives one set for all layers
@@ -202,6 +205,7 @@ def main():
     ap.add_argument("--asked-shifts", default="0")
     ap.add_argument("--save", required=True)
     ap.add_argument("--dump", default="", help="directory for the row scores")
+    ap.add_argument("--dump-values", default="", help="layers, as 8,14")
     ap.add_argument("--given", default="", help="directory of given row scores")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -276,6 +280,15 @@ def main():
                         "surprise": surprise(model, block).float(),
                         "repeat": repeat.float().mean(1),
                         **{k: v.float().mean(1) for k, v in got.items()},
+                        "values": {
+                            int(layer): source.layers[int(layer)][1][0]
+                            .transpose(0, 1)
+                            .reshape(n, -1)
+                            .half()
+                            .cpu()
+                            for layer in args.dump_values.split(",")
+                            if layer
+                        },
                     },
                     Path(args.dump) / f"{name}.pt",
                 )
