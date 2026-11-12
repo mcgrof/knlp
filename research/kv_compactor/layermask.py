@@ -47,79 +47,6 @@ from .qualify import chat, system_block
 from .train import load_reader
 
 
-class LayerMask:
-    """Hides prefix rows from the attention of chosen layers.
-
-    ``keep`` is a [layers, prefix rows] boolean tensor, or None for
-    no change. Every decoder layer gets its own copy of the attention
-    mask with the hidden rows of that layer closed."""
-
-    def __init__(self, model):
-        self.keep = None
-        self.handles = [
-            layer.register_forward_pre_hook(self._hook(i), with_kwargs=True)
-            for i, layer in enumerate(model.model.layers)
-        ]
-
-    def _hook(self, i):
-        def fn(module, args, kwargs):
-            if self.keep is None:
-                return None
-            hidden = args[0] if args else kwargs["hidden_states"]
-            t, p = hidden.shape[1], self.keep.shape[1]
-            mask = kwargs.get("attention_mask")
-            if mask is None:
-                low = torch.finfo(hidden.dtype).min
-                mask = torch.zeros(1, 1, t, p + t, dtype=hidden.dtype)
-                later = torch.ones(t, t, dtype=torch.bool).triu(1)
-                mask[..., p:].masked_fill_(later, low)
-                mask = mask.to(hidden.device)
-            assert mask.shape[-2:] == (t, p + t), (tuple(mask.shape), t, p)
-            col = self.keep[i].to(mask.device)
-            mask = mask.clone()
-            if mask.dtype == torch.bool:
-                mask[..., :p] &= col
-            else:
-                low = torch.finfo(mask.dtype).min
-                mask[..., :p] = mask[..., :p].masked_fill(~col, low)
-            kwargs["attention_mask"] = mask
-            return args, kwargs
-
-        return fn
-
-    def remove(self):
-        for h in self.handles:
-            h.remove()
-
-
-def parse(spec: str, layers: int):
-    """[(first layer, end layer, rows or None)] of a condition."""
-    if spec == "template":
-        return []
-    out = []
-    for part in spec.split("+"):
-        band, _, rows = part.partition(":")
-        a, b = (int(x) for x in band.split("-"))
-        assert 0 <= a < b <= layers, f"{spec}: layers {a}-{b} of {layers}"
-        out.append((a, b, int(rows) if rows else None))
-    return out
-
-
-def keep_mask(spec: str, per, protected):
-    """[layers, rows] bool: the rows that every layer keeps. ``per``
-    is the [layers, rows] score that ranks the document rows."""
-    layers, n = per.shape
-    keep = torch.zeros(layers, n, dtype=torch.bool)
-    keep[:, torch.tensor(protected)] = True
-    for a, b, rows in parse(spec, layers):
-        if rows is None or rows >= n:
-            keep[a:b] = True
-            continue
-        index = C.scored_index(per[a:b, None].float(), protected, rows)
-        keep[a:b].scatter_(1, index[:, 0], True)
-    return keep
-
-
 def check(model, mask, source, per, protected, ids, letters, rows):
     """Largest difference of the option logits between the masked
     reader and the same rows stored: no mask, the template rows, and
@@ -141,11 +68,11 @@ def check(model, mask, source, per, protected, ids, letters, rows):
         ),
         "template": (
             read(K.select(source, torch.tensor(protected)), None),
-            read(source, keep_mask("template", per, protected)),
+            read(source, C.band_mask("template", per, protected)),
         ),
         "rows": (
             read(K.select_heads(source, index.expand(-1, heads, -1).clone()), None),
-            read(source, keep_mask(f"0-{layers}:{rows}", per, protected)),
+            read(source, C.band_mask(f"0-{layers}:{rows}", per, protected)),
         ),
     }
     return {k: float((a - b).abs().max()) for k, (a, b) in pairs.items()}
@@ -184,9 +111,9 @@ def main():
     assert len(set(conditions)) == len(conditions), "a condition twice"
     for cond in conditions:
         if cond not in ("full", "none"):
-            parse(cond, layers)
+            C.band_spec(cond, layers)
     stub = len(system_block(tok, "x"))
-    mask = LayerMask(model)
+    mask = K.LayerMask(model)
     rows, t0 = [], time.time()
     out = {
         "manifest_digest": manifest["digest"],
@@ -214,7 +141,7 @@ def main():
         per = repeat.mean(1).cpu()
         del repeat
         keeps = {
-            c: keep_mask(c, per, protected)
+            c: C.band_mask(c, per, protected)
             for c in conditions
             if c not in ("full", "none")
         }

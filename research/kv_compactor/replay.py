@@ -89,6 +89,8 @@ def write_prefix(d: Path, prefix: K.Prefix) -> str:
         tensors[f"value.{i}"] = v[0].contiguous().cpu()
     if prefix.index is not None:
         tensors["index"] = prefix.index.to(torch.int32).contiguous().cpu()
+    if prefix.band is not None:
+        tensors["band"] = prefix.band.to(torch.uint8).contiguous().cpu()
     save_file(tensors, str(d / "payload.safetensors"))
     return _digest(d / "payload.safetensors")
 
@@ -112,6 +114,10 @@ def read_prefix(d: Path, meta: dict, layers: int, device) -> K.Prefix:
             raise RuntimeError(f"{d.name}: row count mismatch")
     if prefix.rows != meta["rows"]:
         raise RuntimeError(f"{d.name}: row count mismatch")
+    if "band" in t:
+        prefix.band = t["band"].bool().cpu()
+        if tuple(prefix.band.shape) != (layers, prefix.rows):
+            raise RuntimeError(f"{d.name}: band shape mismatch")
     return prefix
 
 

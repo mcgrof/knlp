@@ -11,6 +11,7 @@ logical positions for RoPE and physical cache positions for the mask.
 from __future__ import annotations
 
 import importlib.util
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +43,10 @@ class Prefix:
     # [layers, heads, rows] logical positions, one row set per layer
     # and key-value head
     index: torch.Tensor | None = None
+    # [layers, rows] bool: the rows that each layer reads; None: all.
+    # A layer never reads a row that its band closes, so that row
+    # needs no storage in that layer.
+    band: torch.Tensor | None = None
 
     @property
     def rows(self) -> int:
@@ -125,6 +130,72 @@ def select_heads(prefix: Prefix, index: torch.Tensor) -> Prefix:
     return Prefix(out, None, prefix.start, index.cpu())
 
 
+class LayerMask:
+    """Hides prefix rows from the attention of chosen layers.
+
+    ``keep`` is a [layers, prefix rows] boolean tensor, or None for
+    no change. Every decoder layer gets its own copy of the attention
+    mask with the hidden rows of that layer closed. ``extra`` is the
+    number of cached rows that follow the prefix."""
+
+    def __init__(self, model):
+        self.keep, self.extra = None, 0
+        self.handles = [
+            layer.register_forward_pre_hook(self._hook(i), with_kwargs=True)
+            for i, layer in enumerate(model.model.layers)
+        ]
+
+    def _hook(self, i):
+        def fn(module, args, kwargs):
+            if self.keep is None:
+                return None
+            hidden = args[0] if args else kwargs["hidden_states"]
+            t, p = hidden.shape[1], self.keep.shape[1]
+            old = p + self.extra
+            mask = kwargs.get("attention_mask")
+            if mask is None:
+                low = torch.finfo(hidden.dtype).min
+                mask = torch.zeros(1, 1, t, old + t, dtype=hidden.dtype)
+                later = torch.ones(t, t, dtype=torch.bool).triu(1)
+                mask[..., old:].masked_fill_(later, low)
+                mask = mask.to(hidden.device)
+            assert mask.shape[-2:] == (t, old + t), (tuple(mask.shape), t, old)
+            col = self.keep[i].to(mask.device)
+            mask = mask.clone()
+            if mask.dtype == torch.bool:
+                mask[..., :p] &= col
+            else:
+                low = torch.finfo(mask.dtype).min
+                mask[..., :p] = mask[..., :p].masked_fill(~col, low)
+            kwargs["attention_mask"] = mask
+            return args, kwargs
+
+        return fn
+
+    def remove(self):
+        for h in self.handles:
+            h.remove()
+
+
+@contextmanager
+def banded(model, prefix: Prefix | None, extra: int = 0):
+    """Runs the reader with the band of ``prefix`` in force. ``extra``
+    is the number of cached rows that follow the prefix."""
+    band = None if prefix is None else prefix.band
+    if band is None:
+        yield
+        return
+    assert tuple(band.shape) == (len(prefix.layers), prefix.rows), band.shape
+    mask = getattr(model, "_row_band", None)
+    if mask is None:
+        mask = model._row_band = LayerMask(model)
+    mask.keep, mask.extra = band, extra
+    try:
+        yield
+    finally:
+        mask.keep, mask.extra = None, 0
+
+
 def to_cache(prefix: Prefix):
     from transformers import DynamicCache
 
@@ -144,13 +215,14 @@ def forward(model, prefix: Prefix | None, ids: list[int]):
     else:
         cache, phys, start = to_cache(prefix), prefix.rows, prefix.start
     n = len(ids)
-    out = model(
-        input_ids=x,
-        past_key_values=cache,
-        position_ids=torch.arange(start, start + n, device=model.device)[None],
-        cache_position=torch.arange(phys, phys + n, device=model.device),
-        use_cache=True,
-    )
+    with banded(model, prefix):
+        out = model(
+            input_ids=x,
+            past_key_values=cache,
+            position_ids=torch.arange(start, start + n, device=model.device)[None],
+            cache_position=torch.arange(phys, phys + n, device=model.device),
+            use_cache=True,
+        )
     return out.logits[0], cache
 
 
@@ -166,13 +238,14 @@ def greedy(model, prefix: Prefix | None, ids: list[int], max_new: int, eos: set[
     out = []
     for _ in range(max_new):
         n = x.shape[1]
-        logits = model(
-            input_ids=x,
-            past_key_values=cache,
-            position_ids=torch.arange(pos, pos + n, device=model.device)[None],
-            cache_position=torch.arange(phys, phys + n, device=model.device),
-            use_cache=True,
-        ).logits[0, -1]
+        with banded(model, prefix, phys - prefix.rows if prefix else 0):
+            logits = model(
+                input_ids=x,
+                past_key_values=cache,
+                position_ids=torch.arange(pos, pos + n, device=model.device)[None],
+                cache_position=torch.arange(phys, phys + n, device=model.device),
+                use_cache=True,
+            ).logits[0, -1]
         pos += n
         phys += n
         t = int(logits.argmax())

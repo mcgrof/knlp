@@ -250,6 +250,34 @@ def scored_index(scores, protected, budget: int) -> torch.Tensor:
     return index.sort(dim=-1).values
 
 
+def band_spec(spec: str, layers: int):
+    """[(first layer, end layer, rows or None)] of a condition."""
+    if spec == "template":
+        return []
+    out = []
+    for part in spec.split("+"):
+        band, _, rows = part.partition(":")
+        a, b = (int(x) for x in band.split("-"))
+        assert 0 <= a < b <= layers, f"{spec}: layers {a}-{b} of {layers}"
+        out.append((a, b, int(rows) if rows else None))
+    return out
+
+
+def band_mask(spec: str, per, protected):
+    """[layers, rows] bool: the rows that every layer keeps. ``per``
+    is the [layers, rows] score that ranks the document rows."""
+    layers, n = per.shape
+    keep = torch.zeros(layers, n, dtype=torch.bool)
+    keep[:, torch.tensor(protected)] = True
+    for a, b, rows in band_spec(spec, layers):
+        if rows is None or rows >= n:
+            keep[a:b] = True
+            continue
+        index = scored_index(per[a:b, None].float(), protected, rows)
+        keep[a:b].scatter_(1, index[:, 0], True)
+    return keep
+
+
 def recent_index(n: int, protected, budget: int, layers: int, heads: int):
     """The template rows and the last document rows, the same for
     every layer and head."""

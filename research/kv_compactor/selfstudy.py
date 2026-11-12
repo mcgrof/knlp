@@ -99,6 +99,13 @@ start (``--init``):
   recent  template rows and the last document rows
   random  template rows and document rows drawn at random
 
+``--band SPEC`` gives every layer its own number of rows, in the
+grammar of ``layermask.py``: ``0-16:3584`` keeps the 3584 best rows
+in layers 0 to 15 and only the template rows in layers 16 and up;
+``0-8:2048+8-16:5120`` joins two bands. It needs ``--init layer`` or
+``given`` and replaces ``--rows``. The saved prefix carries the band,
+and every reader in this package applies it.
+
 ``--blind`` builds without the evaluation questions: they are never
 loaded and nothing is scored. ``replay.py attach`` then writes the
 questions next to the saved rows without a model, and fresh readers
@@ -202,6 +209,7 @@ class Rows(torch.nn.Module):
             torch.nn.Parameter(v.detach().float().clone()) for _, v in init.layers
         )
         self.start, self.dtype = init.start, init.layers[0][0].dtype
+        self.band = init.band
 
     def forward(self) -> K.Prefix:
         rows = self.keys[0].shape[2]
@@ -212,6 +220,7 @@ class Rows(torch.nn.Module):
             ],
             torch.arange(rows),
             self.start,
+            band=self.band,
         )
 
 
@@ -407,6 +416,7 @@ def generate(model, prefix, prompts, max_new, eos, gen=None, top_p=0.95, batch=3
     of one batch are padded on the left. A padded place is masked and
     every real token keeps its own position, so a prompt reads the
     same context as when it runs alone."""
+    assert prefix is None or prefix.band is None, "no band here"
     from transformers import DynamicCache
 
     dev = model.device
@@ -479,6 +489,7 @@ def generate(model, prefix, prompts, max_new, eos, gen=None, top_p=0.95, batch=3
 def sample(model, prefix, ids, max_new, eos, gen, top_p=0.95):
     """Nucleus sampling at temperature 1 continuing ``prefix``; the
     draw is made on the CPU from ``gen``."""
+    assert prefix is None or prefix.band is None, "no band here"
     from transformers import DynamicCache
 
     cache, phys, pos = K.to_cache(prefix), prefix.rows, prefix.start
@@ -911,14 +922,34 @@ def mean_kl(model, prefix, examples):
 
 
 def start_rows(
-    model, tok, record, block, source, init, rows, seed, chunk=0, exact=0.0, given=None
+    model,
+    tok,
+    record,
+    block,
+    source,
+    init,
+    rows,
+    seed,
+    chunk=0,
+    exact=0.0,
+    given=None,
+    band="",
 ):
     """The starting prefix: exact source rows, one set per layer and
     key-value head, the template rows always among them. ``chunk``
     runs the scoring pass of a long record that many tokens at a
     time. With ``exact`` the second result marks that share of the
     rows, the best scored ones of each layer and head, as rows the
-    fit must not change; it is None otherwise."""
+    fit must not change; it is None otherwise.
+
+    ``band`` names the rows that each layer reads, in the grammar of
+    ``layermask.py`` (``0-16:3584``: the 3584 best rows in layers 0
+    to 15 and only the template rows in the other layers). It sets
+    the row count: the largest count of one layer. A layer with
+    fewer rows is filled with its next best rows, because the reader
+    takes one row count for all layers, and the band of the prefix
+    closes them. A closed row gets no attention and no gradient, so
+    a store would not keep it."""
     _, protected, _, _ = C.template_rows(tok, record)
     layers, heads = len(source.layers), source.layers[0][0].shape[1]
     if init in ("scored", "layer"):
@@ -950,7 +981,21 @@ def start_rows(
         best = C.scored_index(scores, protected, count)
         keep = (index.unsqueeze(-1) == best.unsqueeze(-2)).any(-1)
         assert bool((keep.sum(-1) == count).all()), "exact rows are missing"
-    return K.select_heads(source, index), keep
+    lit = None
+    if band:
+        assert init in ("layer", "given"), "--band needs one row set per layer"
+        assert not exact, "--band and --exact are not combined"
+        per = scores[:, 0].float()
+        full = C.band_mask(band, per, protected)
+        rows = int(full.sum(1).max())
+        top = per.clone()
+        top[full] = float(per.max()) + 1
+        index = C.scored_index(top[:, None].expand(-1, heads, -1), protected, rows)
+        lit = full.gather(1, index[:, 0])
+        assert bool((lit.sum(1) == full.sum(1)).all()), "band rows are missing"
+    start = K.select_heads(source, index)
+    start.band = lit
+    return start, keep
 
 
 def fit(
@@ -1198,6 +1243,11 @@ def main():
         default=0,
         help="end the fit after this many updates of the --updates schedule",
     )
+    ap.add_argument(
+        "--band",
+        default="",
+        help="rows that each layer reads, as in layermask.py; sets the row count",
+    )
     ap.add_argument("--per-update", type=int, default=4)
     ap.add_argument("--lr", type=float, default=0.02)
     ap.add_argument("--seed", type=int, default=61031)
@@ -1376,6 +1426,7 @@ def main():
                         [(k.cpu().clone(), v.cpu().clone()) for k, v in prefix.layers],
                         prefix.positions,
                         prefix.start,
+                        band=prefix.band,
                     )
                     snaps.append((update, kept_rows, got))
 
@@ -1395,6 +1446,7 @@ def main():
                     if args.init == "given"
                     else None
                 ),
+                args.band,
             )
             t1 = time.perf_counter()
             first = mean_kl(model, start, examples)
@@ -1422,6 +1474,14 @@ def main():
                 for i in (0, 1)
             )
             assert same_exact, "the fit changed a row that must stay exact"
+            same_shut = start.band is None or all(
+                torch.equal(
+                    a[i][0][:, ~m.to(a[i].device)], b[i][0][:, ~m.to(b[i].device)]
+                )
+                for a, b, m in zip(prefix.layers, start.layers, start.band)
+                for i in (0, 1)
+            )
+            assert same_shut, "the fit changed a row that its layer does not read"
             last = mean_kl(model, prefix, examples)
             rows = answer(model, tok, eos, prefix, questions)
             same_first = all(
@@ -1438,6 +1498,10 @@ def main():
                 "anchor": args.anchor,
                 "exact_share": args.exact,
                 "exact_rows": int(keep[0, 0].sum()) if keep is not None else 0,
+                "band": args.band,
+                "band_rows": (
+                    start.band.sum(1).tolist() if start.band is not None else None
+                ),
                 "updates": args.updates,
                 "stop": args.stop,
                 "per_update": args.per_update,
@@ -1483,7 +1547,14 @@ def main():
                 keep = fam["family_id"] in keep_logits and not args.blind
                 saved = [(args.name, prefix, rows, fit_meta)]
                 if args.save_start:
-                    saved.append(("start", start, before, {"init": args.init}))
+                    saved.append(
+                        (
+                            "start",
+                            start,
+                            before,
+                            {"init": args.init, "band": args.band},
+                        )
+                    )
                 for update, kept_rows, got in snaps:
                     meta = dict(fit_meta, updates_done=update)
                     kept_rows.layers = [
