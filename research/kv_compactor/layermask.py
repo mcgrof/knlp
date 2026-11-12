@@ -1,0 +1,298 @@
+"""Multiple-choice score when layers keep different rows of a record.
+
+A stored prefix can hold another number of rows in every layer. This
+command measures what such a prefix would score without building one:
+the reader gets the exact rows of the whole record in every layer,
+and a mask hides rows from chosen layers. Hiding a row from a layer
+equals leaving it out of that layer's store, because a later token
+reads a stored row only through the attention of that layer.
+
+A condition names the document rows that each layer keeps. The
+template rows stay in every layer.
+
+  full          every row in every layer (no mask)
+  none          no record at all
+  template      the template rows only
+  A-B           layers A to B-1 keep every document row; the other
+                layers keep none
+  A-B:R         layers A to B-1 keep R rows: the template rows and
+                the document rows with the largest mean attention of
+                that layer while the reader repeats the record
+  X+Y           the rows of X and the rows of Y
+
+``0-28:2048`` on a 28-layer reader keeps the rows of the ``layer``
+way of ``rowpick``. ``--check N`` compares the masked reader with
+stored rows on the first N questions of every record. The two agree
+to rounding: about 1e-4 of a logit with ``--float32``, and up to
+about one logit at the 16-bit precision of the normal reader.
+
+  python -m research.kv_compactor.layermask --manifest M.json \
+      --model NAME --revision REV --conds 0-4,12-16,0-28:2048 \
+      --out score.json
+"""
+
+import argparse
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import torch
+
+from . import kvpath as K
+from . import recon as C
+from . import replay as R
+from .choice import LETTERS, ask
+from .qualify import chat, system_block
+from .train import load_reader
+
+
+class LayerMask:
+    """Hides prefix rows from the attention of chosen layers.
+
+    ``keep`` is a [layers, prefix rows] boolean tensor, or None for
+    no change. Every decoder layer gets its own copy of the attention
+    mask with the hidden rows of that layer closed."""
+
+    def __init__(self, model):
+        self.keep = None
+        self.handles = [
+            layer.register_forward_pre_hook(self._hook(i), with_kwargs=True)
+            for i, layer in enumerate(model.model.layers)
+        ]
+
+    def _hook(self, i):
+        def fn(module, args, kwargs):
+            if self.keep is None:
+                return None
+            hidden = args[0] if args else kwargs["hidden_states"]
+            t, p = hidden.shape[1], self.keep.shape[1]
+            mask = kwargs.get("attention_mask")
+            if mask is None:
+                low = torch.finfo(hidden.dtype).min
+                mask = torch.zeros(1, 1, t, p + t, dtype=hidden.dtype)
+                later = torch.ones(t, t, dtype=torch.bool).triu(1)
+                mask[..., p:].masked_fill_(later, low)
+                mask = mask.to(hidden.device)
+            assert mask.shape[-2:] == (t, p + t), (tuple(mask.shape), t, p)
+            col = self.keep[i].to(mask.device)
+            mask = mask.clone()
+            if mask.dtype == torch.bool:
+                mask[..., :p] &= col
+            else:
+                low = torch.finfo(mask.dtype).min
+                mask[..., :p] = mask[..., :p].masked_fill(~col, low)
+            kwargs["attention_mask"] = mask
+            return args, kwargs
+
+        return fn
+
+    def remove(self):
+        for h in self.handles:
+            h.remove()
+
+
+def parse(spec: str, layers: int):
+    """[(first layer, end layer, rows or None)] of a condition."""
+    if spec == "template":
+        return []
+    out = []
+    for part in spec.split("+"):
+        band, _, rows = part.partition(":")
+        a, b = (int(x) for x in band.split("-"))
+        assert 0 <= a < b <= layers, f"{spec}: layers {a}-{b} of {layers}"
+        out.append((a, b, int(rows) if rows else None))
+    return out
+
+
+def keep_mask(spec: str, per, protected):
+    """[layers, rows] bool: the rows that every layer keeps. ``per``
+    is the [layers, rows] score that ranks the document rows."""
+    layers, n = per.shape
+    keep = torch.zeros(layers, n, dtype=torch.bool)
+    keep[:, torch.tensor(protected)] = True
+    for a, b, rows in parse(spec, layers):
+        if rows is None or rows >= n:
+            keep[a:b] = True
+            continue
+        index = C.scored_index(per[a:b, None].float(), protected, rows)
+        keep[a:b].scatter_(1, index[:, 0], True)
+    return keep
+
+
+def check(model, mask, source, per, protected, ids, letters, rows):
+    """Largest difference of the option logits between the masked
+    reader and the same rows stored: no mask, the template rows, and
+    ``rows`` rows per layer."""
+    layers, n = per.shape
+    heads = source.layers[0][0].shape[1]
+
+    def read(prefix, keep):
+        mask.keep = keep
+        logit = K.forward(model, prefix, ids)[0][-1].float()[letters]
+        mask.keep = None
+        return logit
+
+    index = C.scored_index(per[:, None].float(), protected, rows)
+    pairs = {
+        "full": (
+            read(source, None),
+            read(source, torch.ones(layers, n, dtype=torch.bool)),
+        ),
+        "template": (
+            read(K.select(source, torch.tensor(protected)), None),
+            read(source, keep_mask("template", per, protected)),
+        ),
+        "rows": (
+            read(K.select_heads(source, index.expand(-1, heads, -1).clone()), None),
+            read(source, keep_mask(f"0-{layers}:{rows}", per, protected)),
+        ),
+    }
+    return {k: float((a - b).abs().max()) for k, (a, b) in pairs.items()}
+
+
+@torch.no_grad()
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--manifest", required=True)
+    ap.add_argument("--split", default="docs")
+    ap.add_argument("--documents", default="")
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--revision", required=True)
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--conds", required=True, help="conditions, comma separated")
+    ap.add_argument("--shifts", default="0,1,2,3,4")
+    ap.add_argument("--score-chunk", type=int, default=512)
+    ap.add_argument("--check", type=int, default=0, metavar="N")
+    ap.add_argument("--check-rows", type=int, default=2048)
+    ap.add_argument("--check-tol", type=float, default=0.0, metavar="LOGIT")
+    ap.add_argument("--float32", action="store_true")
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+
+    manifest = json.loads(Path(args.manifest).read_text())
+    tok, model, _ = load_reader(args.model, args.revision, args.device)
+    if args.float32:
+        model.float()
+    tol = args.check_tol or (1e-3 if args.float32 else 2.0)
+    layers = model.config.num_hidden_layers
+    letters = [tok.encode(c, add_special_tokens=False) for c in LETTERS]
+    assert all(len(x) == 1 for x in letters), letters
+    letters = [x[0] for x in letters]
+    shifts = [int(s) for s in args.shifts.split(",")]
+    conditions = args.conds.split(",")
+    assert len(set(conditions)) == len(conditions), "a condition twice"
+    for cond in conditions:
+        if cond not in ("full", "none"):
+            parse(cond, layers)
+    stub = len(system_block(tok, "x"))
+    mask = LayerMask(model)
+    rows, t0 = [], time.time()
+    out = {
+        "manifest_digest": manifest["digest"],
+        "identity": R.identity(model, tok, args.revision),
+        "args": vars(args),
+        "cells": {},
+        "check": {},
+    }
+
+    def choose(prefix, ids, keep=None):
+        mask.keep = keep
+        logit = K.forward(model, prefix, ids)[0][-1].float()[letters]
+        mask.keep = None
+        return int(logit.argmax()), [round(float(x), 3) for x in logit]
+
+    for fam in C._families(manifest, args.split, args.documents):
+        name = fam["family_id"]
+        version = fam["versions"][0]
+        record = version["record"]
+        block, protected, _, _ = C.template_rows(tok, record)
+        assert block == system_block(tok, record)
+        source = K.full_prefix(model, block)
+        request, document = C.recon_ids(tok, record, block, protected)
+        repeat = C.recon_scores(model, source, request + document, args.score_chunk)
+        per = repeat.mean(1).cpu()
+        del repeat
+        keeps = {
+            c: keep_mask(c, per, protected)
+            for c in conditions
+            if c not in ("full", "none")
+        }
+        out["cells"][name] = {
+            "rows": source.rows,
+            "template_rows": len(protected),
+            "record_sha256": hashlib.sha256(record.encode()).hexdigest(),
+            "kept": {c: int(k.sum()) for c, k in keeps.items()},
+        }
+        keeps = {c: k.to(model.device) for c, k in keeps.items()}
+        right, worst = dict.fromkeys(conditions, 0), {}
+        for qi, q in enumerate(version["choices"]):
+            for shift in shifts:
+                text, gold = ask(q, shift)
+                ids = chat(tok, "x", text)[stub:]
+                if qi == 0 and shift == shifts[0]:
+                    assert ids == chat(tok, record, text)[len(block) :]
+                if qi < args.check and shift == shifts[0]:
+                    got = check(
+                        model,
+                        mask,
+                        source,
+                        per,
+                        protected,
+                        ids,
+                        letters,
+                        min(args.check_rows, source.rows),
+                    )
+                    worst = {k: max(v, worst.get(k, 0.0)) for k, v in got.items()}
+                for cond in conditions:
+                    if cond == "none":
+                        pick, logit = choose(None, chat(tok, "", text))
+                    else:
+                        pick, logit = choose(source, ids, keeps.get(cond))
+                    right[cond] += pick == gold
+                    rows.append(
+                        {
+                            "document": name,
+                            "question": q["No"],
+                            "shift": shift,
+                            "condition": cond,
+                            "gold": gold,
+                            "pick": pick,
+                            "correct": pick == gold,
+                            "logits": logit,
+                        }
+                    )
+        del source, keeps
+        if model.device.type == "cuda":
+            torch.cuda.empty_cache()
+        if args.check:
+            out["check"][name] = worst
+            print(name, "check", json.dumps(worst), flush=True)
+            assert worst["full"] == 0.0, "the open mask changed the reader"
+            assert max(worst.values()) <= tol, worst
+        asked = len(version["choices"]) * len(shifts)
+        print(
+            name,
+            "tokens",
+            len(block),
+            "asked",
+            asked,
+            " ".join(f"{c} {right[c]}" for c in conditions),
+            f"{time.time() - t0:.0f}s",
+            flush=True,
+        )
+        out["summary"] = {
+            c: {
+                "right": sum(r["correct"] for r in rows if r["condition"] == c),
+                "asked": sum(r["condition"] == c for r in rows),
+            }
+            for c in conditions
+        }
+        out["rows"] = rows
+        Path(args.out).write_text(json.dumps(out, indent=1))
+    mask.remove()
+    print("LAYERMASK", json.dumps(out["summary"]))
+
+
+if __name__ == "__main__":
+    main()
