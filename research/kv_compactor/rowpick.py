@@ -38,19 +38,27 @@ nothing else. ``choice score`` reads the saved directories.
                 reads the record's own multiple-choice questions
   asked-shared  the same scores as one set for all layers and heads
 
-``practice``, ``written`` and ``asked`` also come as ``-layer`` (one
-set per layer, the mean over its heads) and ``-shared`` (one set for
-all layers and heads).
+  even, odd     the ``asked`` scores from only the questions at even
+                or odd position in the record's list
+
+``practice``, ``written``, ``asked``, ``even`` and ``odd`` also come
+as ``-layer`` (one set per layer, the mean over its heads) and
+``-shared`` (one set for all layers and heads).
 
 ``asked`` and ``asked-shared`` read the evaluation questions, so they
 are a bound on what a row choice can reach and not a method. They
-are built only when named. When an ``asked`` way is built, the
+are built only when named. ``even`` and ``odd`` split that bound:
+score a prefix built from one half on the questions of the other
+half to see whether rows chosen for some questions serve the rest.
+When an ``asked`` way is built, the
 output also tells for every other way the share of the ``asked`` rows
 it keeps and the share of their score.
 
 ``--dump DIR`` saves for every record the scores behind the choices
 as a mean over the heads of each layer, with the record's tokens, so
-that a new way to rank rows can be tried from the saved scores.
+that a new way to rank rows can be tried from the saved scores. When
+a way reads the evaluation questions the dump also holds the scores
+of every question on its own (``asked_each``).
 ``--dump-values 8,14`` adds the value rows of those layers to the
 dump, all heads side by side, as inputs for a ranking that reads
 the rows themselves.
@@ -101,10 +109,16 @@ WAYS = (
     "asked-layer",
     "layer-practice",
     "layer-written",
+    "even",
+    "even-layer",
+    "even-shared",
+    "odd",
+    "odd-layer",
+    "odd-shared",
 )
 
 
-SOURCES = ("practice", "written", "asked")
+SOURCES = ("practice", "written", "asked", "even", "odd")
 
 
 def shared_index(score, protected, budget: int, layers: int, heads: int):
@@ -259,16 +273,26 @@ def main():
                         args.practice_limit,
                     )
                     got[src] = demand(model, source, prompts)
-            if uses["asked"]:
-                got["asked"] = demand(
-                    model,
-                    source,
-                    [
-                        chat(tok, "x", ask(q, int(s))[0])[stub:]
-                        for q in version["choices"]
-                        for s in args.asked_shifts.split(",")
-                    ],
-                )
+            each = []
+            if uses["asked"] or uses["even"] or uses["odd"]:
+                each = [
+                    demand(
+                        model,
+                        source,
+                        [
+                            chat(tok, "x", ask(q, int(s))[0])[stub:]
+                            for s in args.asked_shifts.split(",")
+                        ],
+                    )
+                    for q in version["choices"]
+                ]
+            for src, part in (
+                ("asked", each),
+                ("even", each[::2]),
+                ("odd", each[1::2]),
+            ):
+                if uses[src]:
+                    got[src] = torch.stack(part).amax(0)
             asked = got.get("asked")
             if args.dump:
                 Path(args.dump).mkdir(parents=True, exist_ok=True)
@@ -280,6 +304,7 @@ def main():
                         "surprise": surprise(model, block).float(),
                         "repeat": repeat.float().mean(1),
                         **{k: v.float().mean(1) for k, v in got.items()},
+                        "asked_each": [e.float().mean(1).half().cpu() for e in each],
                         "values": {
                             int(layer): source.layers[int(layer)][1][0]
                             .transpose(0, 1)
