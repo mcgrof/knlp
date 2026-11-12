@@ -71,6 +71,8 @@ off example of a record. The fit never reads them; their KL after the
 fit measures how well the prefix carries over to practice it did not
 see, with no evaluation question involved. ``--marks`` records that KL
 and, without ``--blind``, the answers at the listed update counts.
+``--save-marks`` also saves the rows at every mark as ``NAME_u<N>``,
+so one fit gives a prefix for each stopping point.
 ``--anchor`` adds a pull toward the starting rows.
 
 The objective is the token-mean forward KL from the full-record reader
@@ -1158,6 +1160,11 @@ def main():
         "--save-start", action="store_true", help="also save the starting rows"
     )
     ap.add_argument(
+        "--save-marks",
+        action="store_true",
+        help="also save the rows at every mark, as NAME_u<updates>",
+    )
+    ap.add_argument(
         "--blind",
         action="store_true",
         help="never read an evaluation question; nothing is scored",
@@ -1297,16 +1304,24 @@ def main():
                         )
                 examples = examples + more
                 hold_out(examples, args.holdout)
-            trace = []
+            trace, snaps = [], []
 
             def mark(update, prefix):
                 held = [e for e in examples if e["held"]]
                 row = {"update": update, "kl": mean_kl(model, prefix, held)}
+                got = []
                 if questions:
                     got = answer(model, tok, eos, prefix, questions)
                     row["correct"] = sum(r["correct"] for r in got)
                     row["margin"] = sum(r["margin"] or 0.0 for r in got) / len(got)
                 trace.append(row)
+                if args.save and args.save_marks:
+                    kept_rows = K.Prefix(
+                        [(k.cpu().clone(), v.cpu().clone()) for k, v in prefix.layers],
+                        prefix.positions,
+                        prefix.start,
+                    )
+                    snaps.append((update, kept_rows, got))
 
             start, keep = start_rows(
                 model,
@@ -1405,6 +1420,13 @@ def main():
                 saved = [(args.name, prefix, rows, fit_meta)]
                 if args.save_start:
                     saved.append(("start", start, before, {"init": args.init}))
+                for update, kept_rows, got in snaps:
+                    meta = dict(fit_meta, updates_done=update)
+                    kept_rows.layers = [
+                        (k.to(model.device), v.to(model.device))
+                        for k, v in kept_rows.layers
+                    ]
+                    saved.append((f"{args.name}_u{update}", kept_rows, got, meta))
                 for arm_name, rows_kv, got, meta in saved:
                     save(
                         Path(args.save) / arm_name / name,
