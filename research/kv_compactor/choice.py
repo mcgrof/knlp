@@ -14,6 +14,11 @@ of every text, named ``NAME@A-B``, in which the rows of the text stay
 in layers A to B-1 only; the rows of the chat frame around the text
 stay in every layer. A row that a layer does not read needs no storage
 in that layer. ``--only`` limits the texts that are read.
+``--text-view`` adds a reading named ``NAME+view``: the system block
+holds the document, a separator and the text, and only the rows of
+the text and of the chat frame are kept, at their own positions. Each
+kept row was computed with the document in view, but the document
+rows are not stored.
 
 The input is a JSON file that maps a document name to
 
@@ -179,6 +184,16 @@ def text_band(spec, layers, head, note, trail):
     return keep
 
 
+def view_prefix(model, head, record, sep, note, trail):
+    """The rows of ``note`` computed with ``record`` in view. The system
+    block holds the record, ``sep`` and the note. Only the rows of the
+    frame and of the note are kept, at their own positions."""
+    ids = head + record + sep + note + trail
+    at = len(head) + len(record) + len(sep)
+    rows = torch.cat([torch.arange(len(head)), torch.arange(at, len(ids))])
+    return K.select(K.full_prefix(model, ids), rows)
+
+
 def cmd_score(args):
     manifest = json.loads(Path(args.manifest).read_text())
     tok, model, _ = load_reader(args.model, args.revision, args.device)
@@ -204,9 +219,12 @@ def cmd_score(args):
         texts = {c: texts[c] for c in only}
     for spec in args.text_band:
         assert spec != "template" and C.band_spec(spec, layers), spec
-    banded = [f"{c}@{b}" for c in sorted(texts) for b in args.text_band]
-    assert not any("@" in c for c in list(saved) + list(texts)), "@ in a name"
-    conditions = ["none", "full"] + sorted(saved) + sorted(texts) + banded
+    view = [f"{c}+view" for c in sorted(texts)] if args.text_view else []
+    banded = [f"{c}@{b}" for c in sorted(texts) + view for b in args.text_band]
+    for c in list(saved) + list(texts):
+        assert "@" not in c and not c.endswith("+view"), f"{c}: reserved name"
+    conditions = ["none", "full"] + sorted(saved) + sorted(texts) + view + banded
+    sep = tok.encode(args.view_sep, add_special_tokens=False)
     head, trail = T.frame(tok)
     stub = len(system_block(tok, "x"))
     rows, t0 = [], time.time()
@@ -227,6 +245,7 @@ def cmd_score(args):
         digest = hashlib.sha256(record.encode()).hexdigest()
         block = system_block(tok, record)
         prefixes = {"none": None, "full": K.full_prefix(model, block)}
+        inner = T.content(tok, record, head, trail)
         for cond, root in saved.items():
             d = Path(root) / f"{name}_v0"
             meta = json.loads((d / "manifest.json").read_text())
@@ -237,13 +256,19 @@ def cmd_score(args):
             e = per[name]
             assert e["source_sha256"] == digest, f"{cond}: another record"
             assert tok.decode(e["ids"]) == e["text"], f"{cond}: other tokens"
-            whole = K.full_prefix(model, head + e["ids"] + trail)
-            prefixes[cond] = whole
-            for spec in args.text_band:
-                keep = text_band(spec, layers, len(head), len(e["ids"]), len(trail))
-                prefixes[f"{cond}@{spec}"] = K.Prefix(
-                    whole.layers, whole.positions, whole.start, band=keep
+            made = {cond: K.full_prefix(model, head + e["ids"] + trail)}
+            if args.text_view:
+                made[f"{cond}+view"] = view_prefix(
+                    model, head, inner, sep, e["ids"], trail
                 )
+            for c, p in made.items():
+                prefixes[c] = p
+                assert p.rows == len(head) + len(e["ids"]) + len(trail), c
+                for spec in args.text_band:
+                    keep = text_band(spec, layers, len(head), len(e["ids"]), len(trail))
+                    prefixes[f"{c}@{spec}"] = K.Prefix(
+                        p.layers, p.positions, p.start, band=keep
+                    )
         right, checked = dict.fromkeys(conditions, 0), False
         for q in version["choices"]:
             for shift in shifts:
@@ -316,6 +341,8 @@ def main():
     s.add_argument("--texts", action="append", default=[], metavar="FILE")
     s.add_argument("--text-band", action="append", default=[], metavar="A-B")
     s.add_argument("--only", default="", help="text names, comma separated")
+    s.add_argument("--text-view", action="store_true")
+    s.add_argument("--view-sep", default="\n\nNotes on the record above:\n")
     s.add_argument("--shifts", default="0,2")
     s.add_argument("--out", required=True)
     s.set_defaults(func=cmd_score)

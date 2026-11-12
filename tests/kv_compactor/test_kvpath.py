@@ -11,6 +11,7 @@ import torch
 
 transformers = pytest.importorskip("transformers")
 
+from research.kv_compactor import choice as CH
 from research.kv_compactor import kvpath as K
 from research.kv_compactor import train as T
 
@@ -140,3 +141,32 @@ def test_band_closes_rows_by_layer():
     # the mask is gone after the pass
     with torch.no_grad():
         assert torch.equal(K.forward(m, pre, ids[25:])[0], whole)
+
+
+def test_view_keeps_note_rows_computed_after_the_record():
+    m = _model()
+    head, record, sep = [3, 4], list(range(10, 30)), [5, 6, 7]
+    note, trail, ask = list(range(40, 49)), [8, 9], list(range(50, 60))
+    plain = K.full_prefix(m, head + note + trail)
+    # with no record and no separator the view is the plain text prefix
+    same = CH.view_prefix(m, head, [], [], note, trail)
+    assert same.start == plain.start
+    assert torch.equal(same.positions, plain.positions)
+    for (k, v), (pk, pv) in zip(same.layers, plain.layers):
+        assert torch.equal(k, pk) and torch.equal(v, pv)
+    view = CH.view_prefix(m, head, record, sep, note, trail)
+    whole = K.full_prefix(m, head + record + sep + note + trail)
+    at = len(head) + len(record) + len(sep)
+    # the frame and note rows are kept at their own positions
+    assert view.rows == plain.rows and view.start == whole.start
+    assert view.positions.tolist() == [0, 1] + list(range(at, whole.start))
+    for (k, v), (wk, wv) in zip(view.layers, whole.layers):
+        assert torch.equal(k[:, :, 2:], wk[:, :, at:])
+        assert torch.equal(v[:, :, 2:], wv[:, :, at:])
+    # a note row holds what it read in the record: past the first
+    # layer its value differs from the row of the note alone
+    assert not torch.allclose(view.layers[1][1], plain.layers[1][1], atol=1e-4)
+    with torch.no_grad():
+        a = K.forward(m, view, ask)[0]
+        b = K.forward(m, whole, ask)[0]
+    assert torch.isfinite(a).all() and not torch.allclose(a, b, atol=1e-4)
