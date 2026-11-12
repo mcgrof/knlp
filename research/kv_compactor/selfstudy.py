@@ -72,7 +72,9 @@ fit measures how well the prefix carries over to practice it did not
 see, with no evaluation question involved. ``--marks`` records that KL
 and, without ``--blind``, the answers at the listed update counts.
 ``--save-marks`` also saves the rows at every mark as ``NAME_u<N>``,
-so one fit gives a prefix for each stopping point.
+so one fit gives a prefix for each stopping point. ``--stop N`` ends
+the fit after N updates of the ``--updates`` schedule; the rows are
+those of the mark at N without the cost of the later updates.
 ``--anchor`` adds a pull toward the starting rows. ``--fit-seed``
 changes only the order in which the fit reads its practice, so
 fits that share one kept practice can differ in that order alone.
@@ -963,8 +965,12 @@ def fit(
     marks=(),
     on_mark=None,
     keep=None,
+    stop=0,
 ):
     """Train the rows on the examples that are not held out.
+    ``stop`` ends the fit after that many updates; the rate still
+    follows the schedule of ``updates``, so the rows equal the mark
+    of a full fit at that count.
     ``anchor`` weights the mean squared distance to the starting rows,
     in units of each tensor's mean square. ``keep`` marks, for each
     layer and head, the rows that stay exact."""
@@ -1009,6 +1015,8 @@ def fit(
         if on_mark and update + 1 in marks:
             with torch.no_grad():
                 on_mark(update + 1, arm())
+        if stop and update + 1 >= stop:
+            break
     return arm, losses
 
 
@@ -1184,6 +1192,12 @@ def main():
     )
     ap.add_argument("--marks", default="", help="comma list of update counts")
     ap.add_argument("--updates", type=int, default=300)
+    ap.add_argument(
+        "--stop",
+        type=int,
+        default=0,
+        help="end the fit after this many updates of the --updates schedule",
+    )
     ap.add_argument("--per-update", type=int, default=4)
     ap.add_argument("--lr", type=float, default=0.02)
     ap.add_argument("--seed", type=int, default=61031)
@@ -1397,6 +1411,7 @@ def main():
                 marks,
                 mark,
                 keep,
+                args.stop,
             )
             t2 = time.perf_counter()
             with torch.no_grad():
@@ -1424,6 +1439,7 @@ def main():
                 "exact_share": args.exact,
                 "exact_rows": int(keep[0, 0].sum()) if keep is not None else 0,
                 "updates": args.updates,
+                "stop": args.stop,
                 "per_update": args.per_update,
                 "lr": args.lr,
                 "seed": args.seed,
@@ -1444,7 +1460,7 @@ def main():
                     "version": vi,
                     "fit": fit_meta,
                     "loss_first": losses[0],
-                    "loss_last10": sum(losses[-10:]) / 10,
+                    "loss_last10": sum(losses[-10:]) / len(losses[-10:]),
                     "seconds": {"study": t1 - t0, "fit": t2 - t1},
                     "practice": [
                         {
