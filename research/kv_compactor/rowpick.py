@@ -51,6 +51,10 @@ it keeps and the share of their score.
 ``--dump DIR`` saves for every record the scores behind the choices
 as a mean over the heads of each layer, with the record's tokens, so
 that a new way to rank rows can be tried from the saved scores.
+``--given DIR`` reads such a ranking back: ``DIR/<record>.pt`` holds
+a dict of scores, and the way ``given-KEY`` keeps the best rows of
+score ``KEY``. A [source rows] score gives one set for all layers
+and heads, a [layers, source rows] score one set per layer.
 """
 
 import argparse
@@ -198,11 +202,16 @@ def main():
     ap.add_argument("--asked-shifts", default="0")
     ap.add_argument("--save", required=True)
     ap.add_argument("--dump", default="", help="directory for the row scores")
+    ap.add_argument("--given", default="", help="directory of given row scores")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     ways = args.ways.split(",")
-    assert set(ways) <= set(WAYS) and len(set(ways)) == len(ways), ways
-    uses = {w: {x for x in ways if w in x.split("-")} for w in SOURCES}
+    given = [w for w in ways if w.startswith("given-")]
+    assert set(ways) - set(given) <= set(WAYS), ways
+    assert len(set(ways)) == len(ways), ways
+    assert not given or args.given, "--given is not given"
+    built = [w for w in ways if w not in given]
+    uses = {w: {x for x in built if w in x.split("-")} for w in SOURCES}
     assert not uses["practice"] or args.practice, "--practice is not given"
     assert not uses["written"] or (args.practice and args.written), "--written"
     assert args.span % 2 == 1, "--span is odd"
@@ -230,8 +239,8 @@ def main():
             repeat, mean, index, got = None, None, {}, {}
             if (
                 args.dump
-                or {"scored", "shared", "lines"} & set(ways)
-                or any("layer" in w.split("-")[:1] for w in ways)
+                or {"scored", "shared", "lines"} & set(built)
+                or any("layer" in w.split("-")[:1] for w in built)
             ):
                 request, document = C.recon_ids(tok, record, block, protected)
                 repeat = C.recon_scores(
@@ -270,9 +279,19 @@ def main():
                     },
                     Path(args.dump) / f"{name}.pt",
                 )
+            if given:
+                scores = torch.load(Path(args.given) / f"{name}.pt")
             for way in ways:
                 src, _, form = way.partition("-")
-                if way in ("layer-practice", "layer-written"):
+                if way in given:
+                    score = scores[form].float()
+                    assert score.shape[-1] == n, (way, tuple(score.shape), n)
+                    if score.dim() == 1:
+                        idx = shared_index(score, protected, args.rows, layers, heads)
+                    else:
+                        assert score.shape == (layers, n), tuple(score.shape)
+                        idx = layer_index(score, protected, args.rows, heads)
+                elif way in ("layer-practice", "layer-written"):
                     per = layer_share(repeat, doc) + layer_share(got[form], doc)
                     idx = layer_index(per, protected, args.rows, heads)
                 elif src in got and form == "":
