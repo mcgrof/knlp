@@ -20,6 +20,12 @@ of T tokens costs T rows in every layer.
   bynote  notes that the writer makes from one note of the record
           at a time; a note gets a share of T in proportion to its
           length
+  more    notes from the whole record in several turns: a writer
+          that stops before T is asked to go on with facts that its
+          notes so far do not state
+  carry   notes from one note of the record at a time, where the
+          writer sees its notes so far and leaves out what they
+          state; budget that a note does not use goes to the next
 
 The writer is the model of ``--model``. It does not think, it
 decodes greedily, and it stops where its text starts to repeat.
@@ -50,6 +56,26 @@ ASK = (
     "their values, and the order of events. Use short plain lines. "
     "State each fact once. Use at most {words} words."
 )
+FACTS = (
+    "names, dates, ages, diagnoses, procedures, medications with "
+    "doses, test and imaging results with their values, and the order "
+    "of events"
+)
+MORE = (
+    "Continue the notes. Add only facts of the record that your notes "
+    "so far do not state: " + FACTS + ". Use short plain lines. State "
+    "each fact once. Use at most {words} words."
+)
+CARRY = (
+    "Notes so far on the earlier parts of this record:\n\n{sofar}\n\n"
+    "Write compact notes on the note above. Keep every fact that a "
+    "later question could ask for: " + FACTS + ". Leave out every fact "
+    "that the notes so far state. Use short plain lines. State each "
+    "fact once. Use at most {words} words."
+)
+MODES = ("head", "tail", "pick", "whole", "bynote", "more", "carry")
+TURNS = 8  # turns that a writer in several turns may take
+SHORT = 12  # a turn with fewer new tokens ends the notes
 
 
 def frame(tok):
@@ -132,10 +158,82 @@ def _request(what, budget):
     return ASK.format(what=what, words=max(8, int(budget * WORDS)))
 
 
+def _words(budget):
+    return max(8, int(budget * WORDS))
+
+
+def _count(tok, text):
+    return len(tok.encode(text, add_special_tokens=False))
+
+
+def turns(tok, record, said):
+    """The prompt of a talk about ``record``: ``said`` holds the user
+    and writer turns in order and ends with a user turn."""
+    assert len(said) % 2 == 1, "the talk must end with a user turn"
+    msgs = [{"role": "system", "content": record}]
+    for i, text in enumerate(said):
+        msgs.append({"role": "assistant" if i % 2 else "user", "content": text})
+    ids = tok.apply_chat_template(
+        msgs, tokenize=True, add_generation_prompt=True, enable_thinking=False
+    )
+    return list(ids["input_ids"] if hasattr(ids, "input_ids") else ids)
+
+
+def fresh(text, seen):
+    """The lines of ``text`` that ``seen`` does not hold; it adds them."""
+    out = []
+    for line in text.splitlines():
+        key = " ".join(line.lower().split())
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        out.append(line.rstrip())
+    return "\n".join(out).strip()
+
+
+def written_more(tok, model, eos, record, budget):
+    said, notes, seen = [_request("record", budget)], [], set()
+    for _ in range(TURNS):
+        used = _count(tok, "\n".join(notes)) if notes else 0
+        left = budget - used
+        if left < 2 * SHORT:
+            break
+        raw = tok.decode(compose(model, turns(tok, record, said), left, eos))
+        new = fresh(raw.strip(), seen)
+        if _count(tok, new) < SHORT:
+            break
+        notes.append(new)
+        said += [new, MORE.format(words=_words(left - _count(tok, new)))]
+    return "\n".join(notes)
+
+
+def written_carry(tok, model, eos, record, budget):
+    parts = notes_of(record)
+    size = [_count(tok, body) for _, body in parts]
+    pieces, seen = [], set()
+    for i, (title, body) in enumerate(parts):
+        used = _count(tok, "\n\n".join(pieces)) if pieces else 0
+        cost = sum(_count(tok, t + "\n\n\n\n") for t, _ in parts[i:])
+        room = budget - used - cost
+        cap = max(8, room * size[i] // sum(size[i:]))
+        if pieces:
+            ask = CARRY.format(sofar="\n\n".join(pieces), words=_words(cap))
+        else:
+            ask = _request("note", cap)
+        raw = tok.decode(compose(model, chat(tok, body, ask), cap, eos))
+        pieces.append(title + "\n\n" + fresh(raw.strip(), seen))
+    return "\n\n".join(pieces)
+
+
 def written(tok, model, eos, record, mode, budget):
     if mode == "whole":
         ids = chat(tok, record, _request("record", budget))
         return tok.decode(compose(model, ids, budget, eos)).strip()
+    if mode == "more":
+        return written_more(tok, model, eos, record, budget)
+    if mode == "carry":
+        return written_carry(tok, model, eos, record, budget)
     parts = notes_of(record)
     size = [len(tok.encode(body, add_special_tokens=False)) for _, body in parts]
     cost = sum(
@@ -189,7 +287,7 @@ def cmd_write(args):
     for spec in args.text:
         name, what = spec.split("=", 1)
         mode, budget = what.split(":")
-        assert mode in ("head", "tail", "pick", "whole", "bynote"), mode
+        assert mode in MODES, mode
         specs.append((name, mode, int(budget)))
     assert len({s[0] for s in specs}) == len(specs), "a name comes twice"
     tok, model, eos = load_reader(args.model, args.revision, args.device)
