@@ -897,11 +897,13 @@ def mean_kl(model, prefix, examples):
     return {t: sum(v) / len(v) for t, v in by.items()}
 
 
-def start_rows(model, tok, record, block, source, init, rows, seed, chunk=0):
+def start_rows(model, tok, record, block, source, init, rows, seed, chunk=0, exact=0.0):
     """The starting prefix: exact source rows, one set per layer and
     key-value head, the template rows always among them. ``chunk``
     runs the scoring pass of a long record that many tokens at a
-    time."""
+    time. With ``exact`` the second result marks that share of the
+    rows, the best scored ones of each layer and head, as rows the
+    fit must not change; it is None otherwise."""
     _, protected, _, _ = C.template_rows(tok, record)
     layers, heads = len(source.layers), source.layers[0][0].shape[1]
     if init == "scored":
@@ -914,7 +916,14 @@ def start_rows(model, tok, record, block, source, init, rows, seed, chunk=0):
         g = torch.Generator().manual_seed(seed)
         scores = torch.rand(layers, heads, source.rows, generator=g)
         index = C.scored_index(scores, protected, rows)
-    return K.select_heads(source, index)
+    keep = None
+    if exact:
+        assert init != "recent", "an exact share needs scored rows"
+        count = max(len(protected) + 1, round(rows * exact))
+        best = C.scored_index(scores, protected, count)
+        keep = (index.unsqueeze(-1) == best.unsqueeze(-2)).any(-1)
+        assert bool((keep.sum(-1) == count).all()), "exact rows are missing"
+    return K.select_heads(source, index), keep
 
 
 def fit(
@@ -928,15 +937,22 @@ def fit(
     anchor=0.0,
     marks=(),
     on_mark=None,
+    keep=None,
 ):
     """Train the rows on the examples that are not held out.
     ``anchor`` weights the mean squared distance to the starting rows,
-    in units of each tensor's mean square."""
+    in units of each tensor's mean square. ``keep`` marks, for each
+    layer and head, the rows that stay exact."""
     examples = [e for e in examples if not e["held"]]
     arm = Rows(start).to(model.device)
     params = list(arm.parameters())
     first = [p.detach().clone() for p in params]
     scale = [float(p.pow(2).mean()) for p in first]
+    still = None
+    if keep is not None:
+        layer = [m[None, :, :, None].to(model.device) for m in keep]
+        still = layer + layer  # the keys of every layer, then the values
+        assert len(still) == len(params)
     opt = torch.optim.AdamW(params, lr=lr, betas=(0.9, 0.95), weight_decay=0.0)
     rng, order, losses = random.Random(seed), [], []
     for update in range(updates):
@@ -957,6 +973,9 @@ def fit(
             (anchor * pull / len(params)).backward()
         for p in params:
             p.grad[:, :, 0] = 0  # the first row stays exact
+        if still:
+            for p, m in zip(params, still):
+                p.grad.masked_fill_(m, 0.0)
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
         if not (math.isfinite(total) and bool(torch.isfinite(norm))):
             raise RuntimeError(f"update {update}: non-finite loss or gradient")
@@ -1114,6 +1133,12 @@ def main():
     ap.add_argument("--batch", type=int, default=0)
     ap.add_argument("--holdout", type=int, default=0)
     ap.add_argument("--anchor", type=float, default=0.0)
+    ap.add_argument(
+        "--exact",
+        type=float,
+        default=0.0,
+        help="share of the rows, the best scored of each head, kept exact",
+    )
     ap.add_argument("--marks", default="", help="comma list of update counts")
     ap.add_argument("--updates", type=int, default=300)
     ap.add_argument("--per-update", type=int, default=4)
@@ -1283,7 +1308,7 @@ def main():
                     row["margin"] = sum(r["margin"] or 0.0 for r in got) / len(got)
                 trace.append(row)
 
-            start = start_rows(
+            start, keep = start_rows(
                 model,
                 tok,
                 record,
@@ -1293,6 +1318,7 @@ def main():
                 args.rows,
                 args.seed,
                 args.score_chunk,
+                args.exact,
             )
             t1 = time.perf_counter()
             first = mean_kl(model, start, examples)
@@ -1308,10 +1334,17 @@ def main():
                 args.anchor,
                 marks,
                 mark,
+                keep,
             )
             t2 = time.perf_counter()
             with torch.no_grad():
                 prefix = arm()
+            same_exact = keep is None or all(
+                torch.equal(a[i][0][m.to(a[i].device)], b[i][0][m.to(b[i].device)])
+                for a, b, m in zip(prefix.layers, start.layers, keep)
+                for i in (0, 1)
+            )
+            assert same_exact, "the fit changed a row that must stay exact"
             last = mean_kl(model, prefix, examples)
             rows = answer(model, tok, eos, prefix, questions)
             same_first = all(
@@ -1326,6 +1359,8 @@ def main():
                 "held": sum(e["held"] for e in examples),
                 "targets_dropped": dropped,
                 "anchor": args.anchor,
+                "exact_share": args.exact,
+                "exact_rows": int(keep[0, 0].sum()) if keep is not None else 0,
                 "updates": args.updates,
                 "per_update": args.per_update,
                 "lr": args.lr,
