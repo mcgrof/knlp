@@ -42,6 +42,7 @@ from .qualify import chat, system_block
 NOTE = re.compile(r"^Note \d+ of \d+$", re.M)
 WORDS = 0.55  # words per token of budget that the request allows
 LOOP = 24  # tokens that may not come twice
+PREFILL = 0  # tokens of a prompt read in one pass; 0 reads it whole
 ASK = (
     "Write compact notes on the {what} above. Keep every fact that a "
     "later question could ask for: names, dates, ages, diagnoses, "
@@ -89,8 +90,24 @@ def compose(model, ids, max_new, eos):
     from transformers import DynamicCache
 
     cache = DynamicCache()
-    x = torch.tensor([ids], device=model.device)
     out, pos = [], 0
+    if PREFILL and len(ids) > PREFILL:
+        # A long prompt read in pieces: the attention of one pass over
+        # the whole prompt does not fit the memory of a large writer.
+        keep = len(ids) - PREFILL
+        for a in range(0, keep, PREFILL):
+            part = ids[a : min(a + PREFILL, keep)]
+            model(
+                input_ids=torch.tensor([part], device=model.device),
+                past_key_values=cache,
+                position_ids=torch.arange(pos, pos + len(part), device=model.device)[
+                    None
+                ],
+                use_cache=True,
+            )
+            pos += len(part)
+        ids = ids[keep:]
+    x = torch.tensor([ids], device=model.device)
     while len(out) < max_new:
         n = x.shape[1]
         logits = model(
@@ -163,6 +180,9 @@ def _save(args, manifest, texts, **more):
 @torch.no_grad()
 def cmd_write(args):
     from .train import load_reader
+
+    global PREFILL
+    PREFILL = args.prefill
 
     manifest = json.loads(Path(args.manifest).read_text())
     specs = []
@@ -265,6 +285,12 @@ def main():
     w.add_argument("--text", action="append", default=[], metavar="NAME=MODE:T")
     w.add_argument("--given", default="", help="directory of row scores for pick")
     w.add_argument("--given-key", default="repeat")
+    w.add_argument(
+        "--prefill",
+        type=int,
+        default=0,
+        help="read a long prompt in passes of this many tokens",
+    )
     t.add_argument("--dir", required=True, help="one <document>.txt per document")
     t.add_argument("--name", required=True)
     t.add_argument("--budget", type=int, required=True)
