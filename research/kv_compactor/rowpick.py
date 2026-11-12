@@ -16,6 +16,9 @@ nothing else. ``choice score`` reads the saved directories.
   shared        one set for all layers and heads: the largest mean of
                 the ``scored`` scores over layers and heads
   layer         one set per layer: the largest mean over its heads
+  layer-max     one set per layer: the largest score of any head
+  layer-span    ``layer`` with the score averaged over ``--span``
+                neighbour rows, so that kept rows come in runs
   surprise      one set: the tokens the reader predicts worst from
                 the record before them
   lines         one set: the tokens that end a line, then the
@@ -24,9 +27,20 @@ nothing else. ``choice score`` reads the saved directories.
                 works the kept practice of the record (``--practice``,
                 the files the self-study fit keeps); the off-record
                 practice is left out
+  written       the same for the five-option practice the reader wrote
+                from the record (``--written SUFFIX`` names the files
+                ``<record><SUFFIX>.pt`` in the practice directory)
+  layer-practice, layer-written
+                one set per layer: the ``layer`` score and the
+                practice or written score, each as a share of its
+                layer's total, added
   asked         the largest attention a row receives while the reader
                 reads the record's own multiple-choice questions
   asked-shared  the same scores as one set for all layers and heads
+
+``practice``, ``written`` and ``asked`` also come as ``-layer`` (one
+set per layer, the mean over its heads) and ``-shared`` (one set for
+all layers and heads).
 
 ``asked`` and ``asked-shared`` read the evaluation questions, so they
 are a bound on what a row choice can reach and not a method. They
@@ -66,7 +80,20 @@ WAYS = (
     "practice",
     "asked",
     "asked-shared",
+    "layer-max",
+    "layer-span",
+    "practice-layer",
+    "practice-shared",
+    "written",
+    "written-layer",
+    "written-shared",
+    "asked-layer",
+    "layer-practice",
+    "layer-written",
 )
+
+
+SOURCES = ("practice", "written", "asked")
 
 
 def shared_index(score, protected, budget: int, layers: int, heads: int):
@@ -74,6 +101,20 @@ def shared_index(score, protected, budget: int, layers: int, heads: int):
     the best rows of a [source rows] score."""
     index = C.scored_index(score[None, None].float(), protected, budget)
     return index.expand(layers, heads, -1).clone()
+
+
+def layer_index(per, protected, budget: int, heads: int):
+    """One row set per layer: the template rows and the best rows of
+    a [layers, source rows] score."""
+    index = C.scored_index(per[:, None].float(), protected, budget)
+    return index.expand(-1, heads, -1).clone()
+
+
+def layer_share(score, doc):
+    """[layers, source rows] mean over heads as a share of the layer's
+    total over document rows."""
+    per = score.float().mean(1)
+    return per / per[:, doc].sum(1, keepdim=True).clamp_min(1e-12)
 
 
 def spread_index(n: int, protected, budget: int, layers: int, heads: int):
@@ -123,6 +164,7 @@ def kept(index, n: int) -> torch.Tensor:
 def practice_prompts(path: Path, record: str, limit: int):
     """Prompt and reply tokens of the kept practice of a record, the
     off-record task left out, at most ``limit`` evenly spaced ones."""
+    assert path.exists(), f"{path}: no kept practice"
     blob = torch.load(path, map_location="cpu")
     digest = hashlib.sha256(record.encode()).hexdigest()
     assert blob["key"]["record"] == digest, f"{path}: another record"
@@ -147,13 +189,18 @@ def main():
     ap.add_argument("--seed", type=int, default=61031)
     ap.add_argument("--practice", default="", help="directory of kept practice")
     ap.add_argument("--practice-limit", type=int, default=128)
+    ap.add_argument("--written", default="", help="file suffix, as _choose128")
+    ap.add_argument("--span", type=int, default=9)
     ap.add_argument("--asked-shifts", default="0")
     ap.add_argument("--save", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     ways = args.ways.split(",")
     assert set(ways) <= set(WAYS) and len(set(ways)) == len(ways), ways
-    assert "practice" not in ways or args.practice, "--practice is not given"
+    uses = {w: {x for x in ways if w in x.split("-")} for w in SOURCES}
+    assert not uses["practice"] or args.practice, "--practice is not given"
+    assert not uses["written"] or (args.practice and args.written), "--written"
+    assert args.span % 2 == 1, "--span is odd"
     manifest = json.loads(Path(args.manifest).read_text())
     tok, model, _ = load_reader(args.model, args.revision, args.device)
     ident = R.identity(model, tok, args.revision)
@@ -175,15 +222,25 @@ def main():
             doc = torch.ones(n, dtype=torch.bool)
             doc[torch.tensor(protected)] = False
             g = torch.Generator().manual_seed(args.seed)
-            repeat, mean, asked, index = None, None, None, {}
-            if {"scored", "shared", "layer", "lines"} & set(ways):
+            repeat, mean, index, got = None, None, {}, {}
+            if {"scored", "shared", "lines"} & set(ways) or any(
+                "layer" in w.split("-")[:1] for w in ways
+            ):
                 request, document = C.recon_ids(tok, record, block, protected)
                 repeat = C.recon_scores(
                     model, source, request + document, args.score_chunk
                 )
                 mean = repeat.mean((0, 1))
-            if {"asked", "asked-shared"} & set(ways):
-                asked = demand(
+            for src, suffix in (("practice", ""), ("written", args.written)):
+                if uses[src]:
+                    prompts = practice_prompts(
+                        Path(args.practice) / f"{name}{suffix}.pt",
+                        record,
+                        args.practice_limit,
+                    )
+                    got[src] = demand(model, source, prompts)
+            if uses["asked"]:
+                got["asked"] = demand(
                     model,
                     source,
                     [
@@ -192,8 +249,32 @@ def main():
                         for s in args.asked_shifts.split(",")
                     ],
                 )
+            asked = got.get("asked")
             for way in ways:
-                if way == "scored":
+                src, _, form = way.partition("-")
+                if way in ("layer-practice", "layer-written"):
+                    per = layer_share(repeat, doc) + layer_share(got[form], doc)
+                    idx = layer_index(per, protected, args.rows, heads)
+                elif src in got and form == "":
+                    idx = C.scored_index(got[src], protected, args.rows)
+                elif src in got and form == "layer":
+                    idx = layer_index(got[src].mean(1), protected, args.rows, heads)
+                elif src in got and form == "shared":
+                    score = got[src].mean((0, 1))
+                    idx = shared_index(score, protected, args.rows, layers, heads)
+                elif way == "layer-max":
+                    per = repeat.float().amax(1)
+                    idx = layer_index(per, protected, args.rows, heads)
+                elif way == "layer-span":
+                    per = F.avg_pool1d(
+                        repeat.float().mean(1)[:, None],
+                        args.span,
+                        1,
+                        args.span // 2,
+                        count_include_pad=False,
+                    )[:, 0]
+                    idx = layer_index(per, protected, args.rows, heads)
+                elif way == "scored":
                     idx = C.scored_index(repeat, protected, args.rows)
                 elif way == "random":
                     scores = torch.rand(layers, heads, n, generator=g)
@@ -211,9 +292,7 @@ def main():
                 elif way == "shared":
                     idx = shared_index(mean, protected, args.rows, layers, heads)
                 elif way == "layer":
-                    per = repeat.mean(1, keepdim=True)
-                    idx = C.scored_index(per, protected, args.rows)
-                    idx = idx.expand(layers, heads, -1).clone()
+                    idx = layer_index(repeat.mean(1), protected, args.rows, heads)
                 elif way == "surprise":
                     score = surprise(model, block)
                     idx = shared_index(score, protected, args.rows, layers, heads)
@@ -221,17 +300,8 @@ def main():
                     ends = torch.tensor(["\n" in tok.decode([t]) for t in block])
                     score = mean + 2.0 * ends.float()
                     idx = shared_index(score, protected, args.rows, layers, heads)
-                elif way == "practice":
-                    prompts = practice_prompts(
-                        Path(args.practice) / f"{name}.pt", record, args.practice_limit
-                    )
-                    scores = demand(model, source, prompts)
-                    idx = C.scored_index(scores, protected, args.rows)
-                elif way == "asked":
-                    idx = C.scored_index(asked, protected, args.rows)
                 else:
-                    score = asked.mean((0, 1))
-                    idx = shared_index(score, protected, args.rows, layers, heads)
+                    raise AssertionError(way)
                 index[way] = idx
             share = (args.rows - len(protected)) * layers * heads
             told = {}
