@@ -73,7 +73,9 @@ see, with no evaluation question involved. ``--marks`` records that KL
 and, without ``--blind``, the answers at the listed update counts.
 ``--save-marks`` also saves the rows at every mark as ``NAME_u<N>``,
 so one fit gives a prefix for each stopping point.
-``--anchor`` adds a pull toward the starting rows.
+``--anchor`` adds a pull toward the starting rows. ``--fit-seed``
+changes only the order in which the fit reads its practice, so
+fits that share one kept practice can differ in that order alone.
 
 The objective is the token-mean forward KL from the full-record reader
 over every reply token and the end of turn, averaged over the examples
@@ -1158,6 +1160,7 @@ def main():
     ap.add_argument("--per-update", type=int, default=4)
     ap.add_argument("--lr", type=float, default=0.02)
     ap.add_argument("--seed", type=int, default=61031)
+    ap.add_argument("--fit-seed", type=int, default=None)
     ap.add_argument("--name", default="fitted")
     ap.add_argument("--out", required=True)
     ap.add_argument("--save", default="", help="directory for saved prefixes")
@@ -1357,7 +1360,7 @@ def main():
                 args.updates,
                 args.per_update,
                 args.lr,
-                args.seed,
+                args.seed if args.fit_seed is None else args.fit_seed,
                 args.anchor,
                 marks,
                 mark,
@@ -1392,6 +1395,7 @@ def main():
                 "per_update": args.per_update,
                 "lr": args.lr,
                 "seed": args.seed,
+                "fit_seed": args.fit_seed,
                 "kl_start": first,
                 "kl_end": last,
                 "first_row_is_source": same_first,
