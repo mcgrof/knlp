@@ -44,9 +44,13 @@ all layers and heads).
 
 ``asked`` and ``asked-shared`` read the evaluation questions, so they
 are a bound on what a row choice can reach and not a method. They
-are built only when named. When ``asked`` is built, the output also
-tells for every other way the share of the ``asked`` rows it keeps
-and the share of their score.
+are built only when named. When an ``asked`` way is built, the
+output also tells for every other way the share of the ``asked`` rows
+it keeps and the share of their score.
+
+``--dump DIR`` saves for every record the scores behind the choices
+as a mean over the heads of each layer, with the record's tokens, so
+that a new way to rank rows can be tried from the saved scores.
 """
 
 import argparse
@@ -193,6 +197,7 @@ def main():
     ap.add_argument("--span", type=int, default=9)
     ap.add_argument("--asked-shifts", default="0")
     ap.add_argument("--save", required=True)
+    ap.add_argument("--dump", default="", help="directory for the row scores")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     ways = args.ways.split(",")
@@ -223,8 +228,10 @@ def main():
             doc[torch.tensor(protected)] = False
             g = torch.Generator().manual_seed(args.seed)
             repeat, mean, index, got = None, None, {}, {}
-            if {"scored", "shared", "lines"} & set(ways) or any(
-                "layer" in w.split("-")[:1] for w in ways
+            if (
+                args.dump
+                or {"scored", "shared", "lines"} & set(ways)
+                or any("layer" in w.split("-")[:1] for w in ways)
             ):
                 request, document = C.recon_ids(tok, record, block, protected)
                 repeat = C.recon_scores(
@@ -250,6 +257,19 @@ def main():
                     ],
                 )
             asked = got.get("asked")
+            if args.dump:
+                Path(args.dump).mkdir(parents=True, exist_ok=True)
+                torch.save(
+                    {
+                        "record": name,
+                        "tokens": block,
+                        "protected": protected,
+                        "surprise": surprise(model, block).float(),
+                        "repeat": repeat.float().mean(1),
+                        **{k: v.float().mean(1) for k, v in got.items()},
+                    },
+                    Path(args.dump) / f"{name}.pt",
+                )
             for way in ways:
                 src, _, form = way.partition("-")
                 if way in ("layer-practice", "layer-written"):
@@ -305,6 +325,11 @@ def main():
                 index[way] = idx
             share = (args.rows - len(protected)) * layers * heads
             told = {}
+            if asked is not None:
+                best = index.get("asked")
+                if best is None:
+                    best = C.scored_index(asked, protected, args.rows)
+                top = float(asked[kept(best, n) & doc].sum())
             for way, idx in index.items():
                 mask = kept(idx, n) & doc
                 told[way] = {"tokens_kept": int(mask.any(0).any(0).sum())}
@@ -313,7 +338,6 @@ def main():
                         both = mask & kept(index[ref], n)
                         told[way][f"{ref}_rows"] = round(int(both.sum()) / share, 4)
                 if asked is not None and way != "asked":
-                    top = float(asked[kept(index["asked"], n) & doc].sum())
                     told[way]["asked_score"] = round(float(asked[mask].sum()) / top, 4)
                 S.save(
                     Path(args.save) / way / name,
