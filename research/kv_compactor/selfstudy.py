@@ -67,11 +67,11 @@ target and pair questions and their answers N at a time; 0 writes
 them one at a time.
 
 ``--holdout N`` sets aside every Nth quote, ask, target, pair and
-off example of a record. The fit never reads them; their KL after the fit measures
-how well the prefix carries over to practice it did not see, with no
-evaluation question involved. ``--marks`` records that KL and the
-answers at the listed update counts. ``--anchor`` adds a pull toward
-the starting rows.
+off example of a record. The fit never reads them; their KL after the
+fit measures how well the prefix carries over to practice it did not
+see, with no evaluation question involved. ``--marks`` records that KL
+and, without ``--blind``, the answers at the listed update counts.
+``--anchor`` adds a pull toward the starting rows.
 
 The objective is the token-mean forward KL from the full-record reader
 over every reply token and the end of turn, averaged over the examples
@@ -92,6 +92,12 @@ questions next to the saved rows without a model, and fresh readers
 score them (``replay.py consume``, ``replay.py agree``). On a device
 with repeatable arithmetic the saved rows of a blind build and a
 scored build of the same record are the same bytes.
+
+``--practice DIR`` keeps the practice of each record, with the
+teacher's logits, in ``DIR/<family>_v<i>.pt``. A later run with the
+same practice arguments reads it back and writes nothing new, so
+fits that differ only in the rows, the holdout or the schedule share
+one practice set. The file is large: the logits of every reply token.
 
 ``--save DIR`` writes each fitted prefix in the layout of
 ``recon.py export`` (``DIR/<name>/<family>_v<i>``), so ``replay.py
@@ -698,10 +704,9 @@ def study(
     # after the off task, so that its sampled text does not change
     for _ in range(pair_rounds - 1 if more_pairs else 0):
         more_pairs(True)
-    examples, count = [], {}
+    examples = []
     for task, text, prompt, reply in todo:
         logits, _ = K.forward(model, source, prompt + reply)
-        n = count[task] = count.get(task, 0) + 1
         examples.append(
             {
                 "task": task,
@@ -709,10 +714,45 @@ def study(
                 "prompt": prompt,
                 "reply": reply,
                 "teacher": logits[len(prompt) - 1 : -1].clone(),
-                "held": bool(holdout) and task != "repeat" and n % holdout == 0,
+                "held": False,
             }
         )
+    hold_out(examples, holdout)
     return examples, dropped, sorted(hidden)
+
+
+def hold_out(examples, holdout):
+    """Mark every ``holdout``-th example of each task but repeat."""
+    count = {}
+    for ex in examples:
+        n = count[ex["task"]] = count.get(ex["task"], 0) + 1
+        ex["held"] = bool(holdout) and ex["task"] != "repeat" and n % holdout == 0
+
+
+# the arguments that decide the practice of a record, the holdout aside
+PRACTICE_ARGS = (
+    "model",
+    "revision",
+    "tasks",
+    "quotes",
+    "asks",
+    "seed",
+    "targets",
+    "pairs",
+    "pair_tries",
+    "target_samples",
+    "target_strict",
+    "pair_single",
+    "one_line",
+    "batch",
+    "offs",
+    "withhold",
+    "withhold_tasks",
+    "pair_rounds",
+    "reply_cap",
+    "reply_suffix",
+    "any_reply",
+)
 
 
 def kl(model, prefix, ex):
@@ -952,6 +992,12 @@ def main():
     ap.add_argument("--save", default="", help="directory for saved prefixes")
     ap.add_argument("--logits-families", default="")
     ap.add_argument(
+        "--practice",
+        default="",
+        help="directory that keeps the written practice of each record; "
+        "a later run with the same practice arguments reads it back",
+    )
+    ap.add_argument(
         "--save-start", action="store_true", help="also save the starting rows"
     )
     ap.add_argument(
@@ -963,7 +1009,6 @@ def main():
     tasks = args.tasks.split(",")
     assert all(t in TASKS for t in tasks), tasks
     marks = [int(m) for m in args.marks.split(",") if m]
-    assert not (args.blind and marks), "--marks scores evaluation questions"
     torch.manual_seed(args.seed)
     manifest = json.loads(Path(args.manifest).read_text())
     tok, model, eos = load_reader(args.model, args.revision, args.device)
@@ -1010,47 +1055,68 @@ def main():
             t0 = time.perf_counter()
             block, _, _, _ = C.template_rows(tok, record)
             source = K.full_prefix(model, block)
-            examples, dropped, hidden = study(
-                model,
-                tok,
-                eos,
-                record,
-                block,
-                source,
-                tasks,
-                args.quotes,
-                args.asks,
-                args.seed,
-                args.targets,
-                args.holdout,
-                args.pairs,
-                args.pair_tries,
-                args.target_samples,
-                args.target_strict,
-                args.pair_single,
-                args.one_line,
-                args.batch,
-                args.offs,
-                args.withhold,
-                tuple(args.withhold_tasks.split(",")),
-                args.pair_rounds,
-                args.reply_cap,
-                args.reply_suffix,
-                args.any_reply,
-            )
+            key = {k: getattr(args, k) for k in PRACTICE_ARGS}
+            key["record"] = hashlib.sha256(record.encode()).hexdigest()
+            kept = Path(args.practice) / f"{name}.pt" if args.practice else None
+            if kept and kept.exists():
+                blob = torch.load(kept, map_location=args.device)
+                assert blob["key"] == key, (blob["key"], key)
+                examples, dropped, hidden = (
+                    blob["examples"],
+                    blob["dropped"],
+                    blob["hidden"],
+                )
+                hold_out(examples, args.holdout)
+            else:
+                examples, dropped, hidden = study(
+                    model,
+                    tok,
+                    eos,
+                    record,
+                    block,
+                    source,
+                    tasks,
+                    args.quotes,
+                    args.asks,
+                    args.seed,
+                    args.targets,
+                    args.holdout,
+                    args.pairs,
+                    args.pair_tries,
+                    args.target_samples,
+                    args.target_strict,
+                    args.pair_single,
+                    args.one_line,
+                    args.batch,
+                    args.offs,
+                    args.withhold,
+                    tuple(args.withhold_tasks.split(",")),
+                    args.pair_rounds,
+                    args.reply_cap,
+                    args.reply_suffix,
+                    args.any_reply,
+                )
+                if kept:
+                    kept.parent.mkdir(parents=True, exist_ok=True)
+                    torch.save(
+                        {
+                            "key": key,
+                            "examples": examples,
+                            "dropped": dropped,
+                            "hidden": hidden,
+                        },
+                        kept,
+                    )
             trace = []
 
             def mark(update, prefix):
-                got = answer(model, tok, eos, prefix, questions)
                 held = [e for e in examples if e["held"]]
-                trace.append(
-                    {
-                        "update": update,
-                        "kl": mean_kl(model, prefix, held),
-                        "correct": sum(r["correct"] for r in got),
-                        "margin": sum(r["margin"] or 0.0 for r in got) / len(got),
-                    }
-                )
+                row = {"update": update, "kl": mean_kl(model, prefix, held)}
+                if questions:
+                    got = answer(model, tok, eos, prefix, questions)
+                    row["correct"] = sum(r["correct"] for r in got)
+                    row["margin"] = sum(r["margin"] or 0.0 for r in got) / len(got)
+                trace.append(row)
 
             start = start_rows(
                 model,
@@ -1174,7 +1240,7 @@ def main():
                 f"{sum(r['correct'] for r in before)}->{sum(r['correct'] for r in rows)}",
                 f"of {len(rows)}",
                 f"{t1 - t0:.0f}s+{t2 - t1:.0f}s",
-                [(m["update"], m["correct"]) for m in trace],
+                [(m["update"], m.get("correct")) for m in trace],
                 flush=True,
             )
             del examples, arm, source
