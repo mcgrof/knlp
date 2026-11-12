@@ -108,3 +108,35 @@ def test_schedule_sets_each_update_rate_from_its_own_index():
         peak * 0.5 * (1 + math.cos(math.pi * 949 / 1900))
     )
     assert T.lr_at(1999, n, peak) < peak * 1e-4
+
+
+def test_band_closes_rows_by_layer():
+    m = _model()
+    ids = list(range(3, 40))
+    pre = K.full_prefix(m, ids[:25])
+    layers = len(pre.layers)
+    kept = torch.tensor([0, 1, 22, 23, 24])
+
+    def read(band):
+        p = K.Prefix(pre.layers, pre.positions, pre.start, band=band)
+        with torch.no_grad():
+            return K.forward(m, p, ids[25:])[0]
+
+    with torch.no_grad():
+        whole = K.forward(m, pre, ids[25:])[0]
+        stored = K.forward(m, K.select(pre, kept), ids[25:])[0]
+    # a band that keeps every row is the plain prefix
+    assert torch.equal(read(torch.ones(layers, 25, dtype=torch.bool)), whole)
+    # rows closed in every layer read as rows that are not stored
+    closed = torch.zeros(layers, 25, dtype=torch.bool)
+    closed[:, kept] = True
+    assert torch.allclose(read(closed), stored, atol=1e-4)
+    # rows closed in one layer only are a third reading
+    half = closed.clone()
+    half[0] = True
+    part = read(half)
+    assert not torch.allclose(part, whole, atol=1e-4)
+    assert not torch.allclose(part, stored, atol=1e-4)
+    # the mask is gone after the pass
+    with torch.no_grad():
+        assert torch.equal(K.forward(m, pre, ids[25:])[0], whole)

@@ -9,7 +9,11 @@ format of the synthetic task, one family per document, so that
 from its text alone. ``score`` then asks the questions with no
 context, with the full document, and with each saved prefix. It can
 also put a shorter text of ``textnote.py`` in the place of the
-document (``--texts FILE``).
+document (``--texts FILE``). ``--text-band A-B`` adds a second reading
+of every text, named ``NAME@A-B``, in which the rows of the text stay
+in layers A to B-1 only; the rows of the chat frame around the text
+stay in every layer. A row that a layer does not read needs no storage
+in that layer. ``--only`` limits the texts that are read.
 
 The input is a JSON file that maps a document name to
 
@@ -163,6 +167,18 @@ def cmd_manifest(args):
 
 
 @torch.no_grad()
+def text_band(spec, layers, head, note, trail):
+    """[layers, rows] bool for the prefix of a text: the frame rows
+    stay in every layer, the note rows in the layers of ``spec``."""
+    keep = torch.zeros(layers, head + note + trail, dtype=torch.bool)
+    keep[:, :head] = True
+    keep[:, head + note :] = True
+    for a, b, rows in C.band_spec(spec, layers):
+        assert rows is None, f"{spec}: a text band has no row count"
+        keep[a:b, head : head + note] = True
+    return keep
+
+
 def cmd_score(args):
     manifest = json.loads(Path(args.manifest).read_text())
     tok, model, _ = load_reader(args.model, args.revision, args.device)
@@ -182,7 +198,15 @@ def cmd_score(args):
                 assert cond not in texts.setdefault(cond, {}).get(doc, {}), cond
                 texts[cond][doc] = e
     assert not ({"none", "full"} | set(saved)) & set(texts), "name used twice"
-    conditions = ["none", "full"] + sorted(saved) + sorted(texts)
+    if args.only:
+        only = args.only.split(",")
+        assert set(only) <= set(texts), sorted(set(only) - set(texts))
+        texts = {c: texts[c] for c in only}
+    for spec in args.text_band:
+        assert spec != "template" and C.band_spec(spec, layers), spec
+    banded = [f"{c}@{b}" for c in sorted(texts) for b in args.text_band]
+    assert not any("@" in c for c in list(saved) + list(texts)), "@ in a name"
+    conditions = ["none", "full"] + sorted(saved) + sorted(texts) + banded
     head, trail = T.frame(tok)
     stub = len(system_block(tok, "x"))
     rows, t0 = [], time.time()
@@ -213,7 +237,13 @@ def cmd_score(args):
             e = per[name]
             assert e["source_sha256"] == digest, f"{cond}: another record"
             assert tok.decode(e["ids"]) == e["text"], f"{cond}: other tokens"
-            prefixes[cond] = K.full_prefix(model, head + e["ids"] + trail)
+            whole = K.full_prefix(model, head + e["ids"] + trail)
+            prefixes[cond] = whole
+            for spec in args.text_band:
+                keep = text_band(spec, layers, len(head), len(e["ids"]), len(trail))
+                prefixes[f"{cond}@{spec}"] = K.Prefix(
+                    whole.layers, whole.positions, whole.start, band=keep
+                )
         right, checked = dict.fromkeys(conditions, 0), False
         for q in version["choices"]:
             for shift in shifts:
@@ -284,6 +314,8 @@ def main():
     s.add_argument("--device", default="cuda")
     s.add_argument("--prefix", action="append", default=[], metavar="NAME=DIR")
     s.add_argument("--texts", action="append", default=[], metavar="FILE")
+    s.add_argument("--text-band", action="append", default=[], metavar="A-B")
+    s.add_argument("--only", default="", help="text names, comma separated")
     s.add_argument("--shifts", default="0,2")
     s.add_argument("--out", required=True)
     s.set_defaults(func=cmd_score)
