@@ -545,3 +545,39 @@ def test_cell_rules_keep_the_storage_of_own():
     assert torch.equal(both[:2][:, :, document], cell)
     assert torch.equal(both[2:], RC.head_mask("2-4:20@own2", scores, protected)[2:])
     assert RC.head_spec("0-2:20@spot32", 4) == [(0, 2, 20, "spot", 32)]
+
+
+def test_score_forms_give_each_head_the_same_weight():
+    torch.manual_seed(5)
+    scores = torch.rand(4, 8, 40)
+    scores[:, 0] *= 50.0
+    protected = [0, 1, 39]
+    document = torch.ones(40, dtype=torch.bool)
+    document[torch.tensor(protected)] = False
+    share = RC.head_form(scores, protected, "share")
+    rank = RC.head_form(scores, protected, "rank")
+    for new in (share, rank):
+        assert new.shape == scores.shape
+        assert torch.equal(new[:, :, protected], scores[:, :, protected])
+        order = scores[:, :, document].argsort(dim=2)
+        assert torch.equal(new[:, :, document].argsort(dim=2), order)
+    mean = share[:, :, document].mean(2)
+    assert torch.allclose(mean, torch.ones_like(mean), atol=1e-5)
+    place = rank[:, :, document].sort(dim=2).values
+    assert torch.allclose(place[0, 0], torch.linspace(0, 1, 37), atol=1e-6)
+    assert torch.equal(place, place[:1, :1].expand_as(place))
+
+    raw = RC.cond_mask("0-4:12", scores, protected)
+    assert torch.equal(raw, RC.band_mask("0-4:12", scores.mean(1), protected))
+    for mark, new in (("~", share), ("^", rank)):
+        rows = RC.cond_mask(mark + "0-4:12", scores, protected)
+        assert torch.equal(rows, RC.band_mask("0-4:12", new.mean(1), protected))
+        assert rows.sum(1).tolist() == [12] * 4
+        cells = RC.cond_mask(mark + "0-2:20@own2", scores, protected)
+        assert torch.equal(cells, RC.head_mask("0-2:20@own2", new, protected))
+        assert cells.sum() == RC.head_mask("0-2:20@own2", scores, protected).sum()
+    # one head with a large score ranks the rows alone in the raw form
+    alone = RC.band_mask("0-4:12", scores[:, :1].mean(1), protected)
+    assert (raw & alone).sum() > (
+        RC.cond_mask("^0-4:12", scores, protected) & alone
+    ).sum()

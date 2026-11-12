@@ -278,6 +278,46 @@ def band_mask(spec: str, per, protected):
     return keep
 
 
+SCORE_FORMS = {"~": "share", "^": "rank"}
+
+
+def head_form(scores, protected, form: str):
+    """The [layers, heads, rows] score in a form that gives every
+    head of a layer the same weight. In a layer, one head can hold
+    most of the score, so it alone ranks the rows of the layer.
+    ``share`` divides the score of a document row by the mean of its
+    head over the document rows; ``rank`` replaces it with the place
+    of the row among the document rows of its head, from 0 (lowest)
+    to 1. The template rows keep their score."""
+    assert form in SCORE_FORMS.values(), form
+    document = torch.ones(scores.shape[2], dtype=torch.bool)
+    document[torch.tensor(protected)] = False
+    doc = scores[:, :, document].float()
+    if form == "share":
+        new = doc / doc.mean(2, keepdim=True)
+    else:
+        d = doc.shape[2]
+        place = torch.arange(d, dtype=doc.dtype) / max(d - 1, 1)
+        new = torch.empty_like(doc)
+        new.scatter_(2, doc.argsort(dim=2, stable=True), place.expand_as(doc))
+    out = scores.float().clone()
+    out[:, :, document] = new
+    return out
+
+
+def cond_mask(cond: str, scores, protected, seed: int = 0):
+    """The mask of a condition: [layers, rows] bool, or [layers,
+    heads, rows] bool when a part ends in ``@RULEn``. A first
+    character ``~`` or ``^`` puts the score in the ``share`` or
+    ``rank`` form of ``head_form`` before the rows are chosen."""
+    form = SCORE_FORMS.get(cond[:1])
+    if form:
+        cond, scores = cond[1:], head_form(scores, protected, form)
+    if "@" in cond:
+        return head_mask(cond, scores, protected, seed)
+    return band_mask(cond, scores.mean(1), protected)
+
+
 HEAD_RULES = ("top", "low", "rnd", "own", "deal")
 CELL_RULES = ("each", "cell", "grid", "spot", "peak")
 

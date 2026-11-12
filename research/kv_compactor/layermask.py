@@ -28,6 +28,11 @@ template rows stay in every layer.
                 every layer, given to the cells (one row in one head
                 of one layer) by another rule. CELL is each, cell,
                 grid, spot or peak (see ``recon.head_mask``)
+  ~COND, ^COND  as COND, with the score in a form that gives every
+                head of a layer the same weight before the rows are
+                chosen: ``~`` divides by the mean of the head, ``^``
+                takes the place of the row in its head (see
+                ``recon.head_form``)
 
 ``0-28:2048`` on a 28-layer reader keeps the rows of the ``layer``
 way of ``rowpick``. ``--lead FILE=NAME`` puts a short text of the
@@ -141,7 +146,7 @@ def main():
     assert len(set(conditions)) == len(conditions), "a condition twice"
     for cond in conditions:
         if cond not in ("full", "none"):
-            C.head_spec(cond, layers)
+            C.head_spec(cond[cond[:1] in C.SCORE_FORMS :], layers)
     stub = len(system_block(tok, "x"))
     lead = {}
     if args.lead:
@@ -176,14 +181,9 @@ def main():
         request, document = C.recon_ids(tok, record, block, protected)
         repeat = C.recon_scores(model, source, request + document, args.score_chunk)
         repeat = repeat.cpu()
-        per = repeat.mean(1)
         heads = repeat.shape[1]
         keeps = {
-            c: (
-                C.head_mask(c, repeat, protected)
-                if "@" in c
-                else C.band_mask(c, per, protected)
-            )
+            c: C.cond_mask(c, repeat, protected)
             for c in conditions
             if c not in ("full", "none")
         }
