@@ -485,3 +485,63 @@ def test_head_mask_rules_keep_rows_in_chosen_heads():
     assert torch.equal(
         both[2:], RC.band_mask("2-4:30", per, protected)[2:, None].expand(-1, heads, -1)
     )
+
+
+def test_cell_rules_keep_the_storage_of_own():
+    torch.manual_seed(5)
+    layers, heads, n = 4, 8, 60
+    protected = [0, 1, 58, 59]
+    scores = torch.rand(layers, heads, n)
+    document = torch.ones(n, dtype=torch.bool)
+    document[torch.tensor(protected)] = False
+    doc = scores[:2][:, :, document]
+    own = RC.head_mask("0-2:20@own2", scores, protected)
+    budget = int(own[:, :, document].sum())
+    assert budget == 2 * 2 * 16
+    for rule in RC.CELL_RULES:
+        count = 4 if rule == "spot" else 2
+        keep = RC.head_mask(f"0-2:20@{rule}{count}", scores, protected)
+        # template rows stay in every head and layer
+        assert bool(keep[:, :, ~document].all())
+        # layers outside the part keep no document row
+        assert not bool(keep[2:, :, document].any())
+        # the storage of 16 document rows in 2 heads of 2 layers
+        assert int(keep[:, :, document].sum()) == budget, rule
+    each = RC.head_mask("0-2:20@each2", scores, protected)[:2][:, :, document]
+    assert each.sum(2).tolist() == [[4] * heads] * 2
+    for i in range(2):
+        for h in range(heads):
+            want = doc[i, h].topk(4).indices.tolist()
+            assert sorted(each[i, h].nonzero()[:, 0].tolist()) == sorted(want)
+    cell = RC.head_mask("0-2:20@cell2", scores, protected)[:2][:, :, document]
+    assert cell.sum((1, 2)).tolist() == [32, 32]
+    for i in range(2):
+        # every kept cell scores above every cell that is not kept
+        assert float(doc[i][cell[i]].min()) > float(doc[i][~cell[i]].max())
+    grid = RC.head_mask("0-2:20@grid2", scores, protected)[:2][:, :, document]
+    assert float(doc[grid].min()) > float(doc[~grid].max())
+    spot = RC.head_mask("0-2:20@spot4", scores, protected)[:2][:, :, document]
+    rows = doc.mean((0, 1)).topk(16).indices
+    held = spot.sum((0, 1))
+    assert sorted(held.nonzero()[:, 0].tolist()) == sorted(rows.tolist())
+    assert held[rows].tolist() == [4] * 16
+    for row in rows.tolist():
+        want = doc[:, :, row].reshape(-1).topk(4).values.min()
+        assert float(doc[:, :, row][spot[:, :, row]].min()) == float(want)
+    peak = RC.head_mask("0-2:20@peak2", scores, protected)[:2][:, :, document]
+    for i in range(2):
+        rank = doc[i].topk(2, dim=0).values.mean(0)
+        rows = rank.topk(16).indices
+        held = peak[i].sum(0)
+        assert sorted(held.nonzero()[:, 0].tolist()) == sorted(rows.tolist())
+        for row in rows.tolist():
+            want = doc[i, :, row].topk(2).indices.tolist()
+            assert sorted(peak[i, :, row].nonzero()[:, 0].tolist()) == sorted(want)
+    # a part with no row count keeps the storage of every row
+    whole = RC.head_mask("0-2@cell2", scores, protected)
+    assert int(whole[:, :, document].sum()) == 2 * 2 * 56
+    # parts add, and a cell rule joins a head rule
+    both = RC.head_mask("0-2:20@cell2+2-4:20@own2", scores, protected)
+    assert torch.equal(both[:2][:, :, document], cell)
+    assert torch.equal(both[2:], RC.head_mask("2-4:20@own2", scores, protected)[2:])
+    assert RC.head_spec("0-2:20@spot32", 4) == [(0, 2, 20, "spot", 32)]

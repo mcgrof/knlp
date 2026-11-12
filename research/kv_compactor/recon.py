@@ -279,6 +279,7 @@ def band_mask(spec: str, per, protected):
 
 
 HEAD_RULES = ("top", "low", "rnd", "own", "deal")
+CELL_RULES = ("each", "cell", "grid", "spot", "peak")
 
 
 def head_spec(spec: str, layers: int):
@@ -292,9 +293,53 @@ def head_spec(spec: str, layers: int):
         name, count = None, 0
         if rule:
             name = rule.rstrip("0123456789")
-            assert name in HEAD_RULES and rule != name, f"{spec}: rule {rule}"
+            known = name in HEAD_RULES + CELL_RULES
+            assert known and rule != name, f"{spec}: rule {rule}"
             count = int(rule[len(name) :])
         out.append((a, b, rows, name, count))
+    return out
+
+
+def cell_mask(band, document, rows: int, rule: str, count: int):
+    """[layers, heads, rows] bool: the document cells that a part
+    with a cell rule keeps. ``band`` is the [layers, heads, rows]
+    score of the layers of the part. A cell is one row in one head of
+    one layer. Every rule keeps as many cells as ``rows`` document
+    rows in ``count`` heads of every layer; the rules differ in which
+    cells those are (see ``head_mask``)."""
+    layers, heads, n = band.shape
+    at = document.nonzero()[:, 0]
+    s = band[:, :, at].float()
+    d = len(at)
+    rows = min(rows, d)
+    keep = torch.zeros(layers, heads, d, dtype=torch.bool)
+    if rule == "each":
+        index = s.topk(rows * count // heads, dim=2).indices
+        keep.scatter_(2, index, True)
+    elif rule == "cell":
+        assert count <= heads, f"{count} of {heads} heads"
+        index = s.reshape(layers, -1).topk(rows * count, dim=1).indices
+        keep.view(layers, -1).scatter_(1, index, True)
+    elif rule == "grid":
+        assert count <= heads, f"{count} of {heads} heads"
+        index = s.reshape(-1).topk(rows * count * layers).indices
+        keep.view(-1)[index] = True
+    elif rule == "spot":
+        assert count <= layers * heads, f"{count} of {layers * heads} cells"
+        chosen = s.mean((0, 1)).topk(rows).indices
+        flat = s[:, :, chosen].reshape(layers * heads, rows)
+        part = torch.zeros(layers * heads, rows, dtype=torch.bool)
+        part.scatter_(0, flat.topk(count, dim=0).indices, True)
+        keep[:, :, chosen] = part.view(layers, heads, rows)
+    else:
+        assert rule == "peak" and count <= heads, f"{rule}{count}"
+        top = s.topk(count, dim=1)
+        chosen = top.values.mean(1).topk(rows, dim=1).indices
+        for i in range(layers):
+            c = chosen[i]
+            keep[i, top.indices[i][:, c], c[None].expand(count, -1)] = True
+    out = torch.zeros(layers, heads, n, dtype=torch.bool)
+    out[:, :, at] = keep
     return out
 
 
@@ -313,6 +358,21 @@ def head_mask(spec: str, scores, protected, seed: int = 0):
       dealn  for the row of rank r in the layer, heads r*n to r*n+n-1
              (modulo the head count): no score chooses the heads
 
+    A cell rule keeps the same number of cells, R document rows
+    times n heads in every layer of the part, and does not first
+    choose the rows by the mean over the heads:
+
+      eachn  every head keeps the R*n/heads rows that it scores
+             highest, so the heads hold equal counts
+      celln  every layer keeps its R*n highest cells
+      gridn  the part keeps its R*n*layers highest cells, so the
+             layers hold different counts
+      spotn  the R rows with the largest mean score over the part;
+             each is kept in its n highest cells of all layers and
+             heads of the part (n up to layers*heads)
+      peakn  as ownn, but a layer ranks its rows by the mean score
+             of their n highest heads
+
     The template rows stay in every head."""
     layers, heads, n = scores.shape
     per = scores.mean(1)
@@ -330,6 +390,12 @@ def head_mask(spec: str, scores, protected, seed: int = 0):
             chosen_rows.scatter_(1, index[:, 0], True)
         if rule is None:
             keep[a:b] |= chosen_rows[:, None]
+            continue
+        if rule in CELL_RULES:
+            want = int(document.sum())
+            if rows is not None and rows < n:
+                want = rows - len(protected)
+            keep[a:b] |= cell_mask(scores[a:b], document, want, rule, count)
             continue
         assert 0 < count <= heads, f"{spec}: {count} of {heads} heads"
         for i in range(a, b):

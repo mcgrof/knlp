@@ -24,6 +24,10 @@ template rows stay in every layer.
                 (see ``recon.head_mask``); ``0-16:2048@own4`` keeps
                 each of the 2048 rows in the 4 heads that give that
                 row the most attention
+  A-B:R@CELLn   the storage of A-B:R@ownn, R rows times n heads in
+                every layer, given to the cells (one row in one head
+                of one layer) by another rule. CELL is each, cell,
+                grid, spot or peak (see ``recon.head_mask``)
 
 ``0-28:2048`` on a 28-layer reader keeps the rows of the ``layer``
 way of ``rowpick``. ``--lead FILE=NAME`` puts a short text of the
@@ -193,6 +197,16 @@ def main():
             "head_cells": {
                 c: int(k.sum()) * (heads if k.dim() == 2 else 1)
                 for c, k in keeps.items()
+            },
+            "head_load": {
+                c: k[:, :, document].sum(2).tolist()
+                for c, k in keeps.items()
+                if k.dim() == 3
+            },
+            "rows_held": {
+                c: k[:, :, document].any(1).sum(1).tolist()
+                for c, k in keeps.items()
+                if k.dim() == 3
             },
             "head_score": [
                 [round(float(x), 5) for x in layer]
