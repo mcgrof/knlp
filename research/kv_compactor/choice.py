@@ -7,7 +7,9 @@ the same tools. ``manifest`` writes the documents in the manifest
 format of the synthetic task, one family per document, so that
 ``selfstudy.py --blind --save DIR`` can fit a prefix to each document
 from its text alone. ``score`` then asks the questions with no
-context, with the full document, and with each saved prefix.
+context, with the full document, and with each saved prefix. It can
+also put a shorter text of ``textnote.py`` in the place of the
+document (``--texts FILE``).
 
 The input is a JSON file that maps a document name to
 
@@ -43,6 +45,7 @@ import torch
 from . import kvpath as K
 from . import recon as C
 from . import replay as R
+from . import textnote as T
 from .qualify import chat, system_block
 from .train import load_reader
 
@@ -170,7 +173,17 @@ def cmd_score(args):
     shifts = [int(s) for s in args.shifts.split(",")]
     saved = dict(p.split("=", 1) for p in args.prefix)
     assert not {"none", "full"} & set(saved), "reserved condition name"
-    conditions = ["none", "full"] + sorted(saved)
+    texts = {}
+    for f in args.texts:
+        made = json.loads(Path(f).read_text())
+        assert made["manifest_digest"] == manifest["digest"], f
+        for doc, entries in made["texts"].items():
+            for cond, e in entries.items():
+                assert cond not in texts.setdefault(cond, {}).get(doc, {}), cond
+                texts[cond][doc] = e
+    assert not ({"none", "full"} | set(saved)) & set(texts), "name used twice"
+    conditions = ["none", "full"] + sorted(saved) + sorted(texts)
+    head, trail = T.frame(tok)
     stub = len(system_block(tok, "x"))
     rows, t0 = [], time.time()
     out = {
@@ -196,6 +209,11 @@ def cmd_score(args):
             assert meta["source_sha256"] == digest, f"{d}: another record"
             prefixes[cond] = R.read_prefix(d, meta, layers, args.device)
             assert prefixes[cond].start == len(block), f"{d}: wrong position"
+        for cond, per in texts.items():
+            e = per[name]
+            assert e["source_sha256"] == digest, f"{cond}: another record"
+            assert tok.decode(e["ids"]) == e["text"], f"{cond}: other tokens"
+            prefixes[cond] = K.full_prefix(model, head + e["ids"] + trail)
         right, checked = dict.fromkeys(conditions, 0), False
         for q in version["choices"]:
             for shift in shifts:
@@ -265,6 +283,7 @@ def main():
     s.add_argument("--revision", required=True)
     s.add_argument("--device", default="cuda")
     s.add_argument("--prefix", action="append", default=[], metavar="NAME=DIR")
+    s.add_argument("--texts", action="append", default=[], metavar="FILE")
     s.add_argument("--shifts", default="0,2")
     s.add_argument("--out", required=True)
     s.set_defaults(func=cmd_score)
