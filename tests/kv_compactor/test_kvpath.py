@@ -143,6 +143,44 @@ def test_band_closes_rows_by_layer():
         assert torch.equal(K.forward(m, pre, ids[25:])[0], whole)
 
 
+def test_mask_closes_rows_by_head():
+    m = _model()
+    ids = list(range(3, 40))
+    pre = K.full_prefix(m, ids[:25])
+    layers = len(pre.layers)
+    heads = pre.layers[0][0].shape[1]
+    assert heads == 2 and m.config.num_attention_heads == 4
+    index = torch.tensor([[0, 1, 5, 9, 24], [0, 1, 7, 8, 20]])
+    index = index.expand(layers, -1, -1).clone()
+    keep = torch.zeros(layers, heads, 25, dtype=torch.bool)
+    keep.scatter_(2, index, True)
+    mask = K.LayerMask(m)
+
+    def read(k):
+        mask.keep = k
+        with torch.no_grad():
+            out = K.forward(m, pre, ids[25:])[0]
+        mask.keep = None
+        return out
+
+    with torch.no_grad():
+        whole = K.forward(m, pre, ids[25:])[0]
+        stored = K.forward(m, K.select_heads(pre, index), ids[25:])[0]
+    # rows closed in a head read as rows that this head does not store
+    assert torch.allclose(read(keep), stored, atol=1e-4)
+    assert not torch.allclose(read(keep), whole, atol=1e-4)
+    # the head matters: the same rows in the other heads read differently
+    assert not torch.allclose(read(keep.flip(1)), stored, atol=1e-4)
+    # equal rows in every head are the mask by layer
+    same = torch.zeros(layers, 25, dtype=torch.bool)
+    same[:, torch.tensor([0, 1, 22, 23, 24])] = True
+    by_head = same[:, None].expand(-1, heads, -1).clone()
+    assert torch.allclose(read(by_head), read(same), atol=1e-5)
+    # an open mask by head is the plain prefix
+    assert torch.equal(read(torch.ones(layers, heads, 25, dtype=torch.bool)), whole)
+    mask.remove()
+
+
 def test_view_keeps_note_rows_computed_after_the_record():
     m = _model()
     head, record, sep = [3, 4], list(range(10, 30)), [5, 6, 7]

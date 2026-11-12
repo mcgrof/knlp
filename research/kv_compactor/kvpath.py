@@ -135,11 +135,15 @@ class LayerMask:
 
     ``keep`` is a [layers, prefix rows] boolean tensor, or None for
     no change. Every decoder layer gets its own copy of the attention
-    mask with the hidden rows of that layer closed. ``extra`` is the
-    number of cached rows that follow the prefix."""
+    mask with the hidden rows of that layer closed. ``keep`` can also
+    be [layers, key-value heads, prefix rows]: a row is then closed in
+    chosen heads of a layer, for every query head that reads that
+    key-value head. ``extra`` is the number of cached rows that follow
+    the prefix."""
 
     def __init__(self, model):
         self.keep, self.extra = None, 0
+        self.heads = model.config.num_attention_heads
         self.handles = [
             layer.register_forward_pre_hook(self._hook(i), with_kwargs=True)
             for i, layer in enumerate(model.model.layers)
@@ -150,7 +154,7 @@ class LayerMask:
             if self.keep is None:
                 return None
             hidden = args[0] if args else kwargs["hidden_states"]
-            t, p = hidden.shape[1], self.keep.shape[1]
+            t, p = hidden.shape[1], self.keep.shape[-1]
             old = p + self.extra
             mask = kwargs.get("attention_mask")
             if mask is None:
@@ -161,6 +165,10 @@ class LayerMask:
                 mask = mask.to(hidden.device)
             assert mask.shape[-2:] == (t, old + t), (tuple(mask.shape), t, old)
             col = self.keep[i].to(mask.device)
+            if col.dim() == 2:
+                group = self.heads // col.shape[0]
+                col = col.repeat_interleave(group, 0)[None, :, None, :]
+                mask = mask.expand(-1, self.heads, -1, -1)
             mask = mask.clone()
             if mask.dtype == torch.bool:
                 mask[..., :p] &= col

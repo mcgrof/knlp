@@ -431,3 +431,57 @@ def test_template_rows_of_the_real_chat_template():
     assert lines[0][1] <= lines[1][0] + 1
     rows = RC.gold_rows(record, spans, lo, "Oslo")
     assert tok.decode([block[i] for i in rows]).strip(" .") == "Oslo"
+
+
+def test_head_mask_rules_keep_rows_in_chosen_heads():
+    torch.manual_seed(3)
+    layers, heads, n = 4, 8, 60
+    protected = [0, 1, 58, 59]
+    scores = torch.rand(layers, heads, n)
+    per = scores.mean(1)
+    document = torch.ones(n, dtype=torch.bool)
+    document[torch.tensor(protected)] = False
+    by_layer = RC.band_mask("0-2:20", per, protected)
+
+    def cells(keep):
+        return int(keep[:, :, document].sum())
+
+    # no rule: the mask by layer in every head
+    plain = RC.head_mask("0-2:20", scores, protected)
+    assert torch.equal(plain, by_layer[:, None].expand(-1, heads, -1))
+    assert cells(plain) == 2 * heads * 16
+    for rule in RC.HEAD_RULES:
+        keep = RC.head_mask(f"0-2:20@{rule}2", scores, protected)
+        # template rows stay in every head and layer
+        assert bool(keep[:, :, ~document].all())
+        # layers outside the part keep no document row
+        assert not bool(keep[2:, :, document].any())
+        # every chosen row sits in exactly 2 heads, other rows in none
+        count = keep[:2].sum(1)
+        assert torch.equal(count[:, document], by_layer[:2, document].long() * 2)
+        assert cells(keep) == 2 * 2 * 16
+    mean = scores[:, :, document].mean(2)
+    top = RC.head_mask("0-2:20@top2", scores, protected)
+    low = RC.head_mask("0-2:20@low2", scores, protected)
+    for i in range(2):
+        used = top[i][:, document].any(1).nonzero()[:, 0].tolist()
+        assert sorted(used) == sorted(mean[i].topk(2).indices.tolist())
+        used = low[i][:, document].any(1).nonzero()[:, 0].tolist()
+        assert sorted(used) == sorted((-mean[i]).topk(2).indices.tolist())
+    # own: the heads that score the row highest
+    own = RC.head_mask("0-2:20@own2", scores, protected)
+    for row in by_layer[0].nonzero()[:, 0].tolist():
+        if document[row]:
+            want = scores[0, :, row].topk(2).indices.tolist()
+            assert sorted(own[0, :, row].nonzero()[:, 0].tolist()) == sorted(want)
+    # deal: every head holds the same number of rows
+    deal = RC.head_mask("0-2:20@deal2", scores, protected)
+    assert deal[0][:, document].sum(1).tolist() == [4] * heads
+    # the draw repeats, and the parts of a condition add
+    again = RC.head_mask("0-2:20@rnd2", scores, protected)
+    assert torch.equal(again, RC.head_mask("0-2:20@rnd2", scores, protected))
+    both = RC.head_mask("0-2:20@top2+2-4:30", scores, protected)
+    assert torch.equal(both[:2], top[:2])
+    assert torch.equal(
+        both[2:], RC.band_mask("2-4:30", per, protected)[2:, None].expand(-1, heads, -1)
+    )

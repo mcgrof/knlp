@@ -19,6 +19,11 @@ template rows stay in every layer.
                 the document rows with the largest mean attention of
                 that layer while the reader repeats the record
   X+Y           the rows of X and the rows of Y
+  A-B:R@RULEn   as A-B:R, but only n key-value heads of a layer keep
+                a document row. RULE is top, low, rnd, own or deal
+                (see ``recon.head_mask``); ``0-16:2048@own4`` keeps
+                each of the 2048 rows in the 4 heads that give that
+                row the most attention
 
 ``0-28:2048`` on a 28-layer reader keeps the rows of the ``layer``
 way of ``rowpick``. ``--lead FILE=NAME`` puts a short text of the
@@ -51,12 +56,16 @@ from .qualify import chat, system_block
 from .train import load_reader
 
 
-def check(model, mask, source, per, protected, ids, letters, rows):
+def check(model, mask, source, scores, protected, ids, letters, rows):
     """Largest difference of the option logits between the masked
-    reader and the same rows stored: no mask, the template rows, and
-    ``rows`` rows per layer."""
+    reader and the same rows stored: no mask, the template rows,
+    ``rows`` rows per layer, and ``rows`` rows that differ by head.
+    ``same`` compares a mask by head that keeps equal rows in every
+    head with the mask by layer."""
+    per = scores.mean(1)
     layers, n = per.shape
     heads = source.layers[0][0].shape[1]
+    assert heads == scores.shape[1], (heads, scores.shape)
 
     def read(prefix, keep):
         mask.keep = keep
@@ -65,6 +74,10 @@ def check(model, mask, source, per, protected, ids, letters, rows):
         return logit
 
     index = C.scored_index(per[:, None].float(), protected, rows)
+    by_head = C.scored_index(scores.float(), protected, rows)
+    keep_head = torch.zeros(layers, heads, n, dtype=torch.bool)
+    keep_head.scatter_(2, by_head, True)
+    by_layer = C.band_mask(f"0-{layers}:{rows}", per, protected)
     pairs = {
         "full": (
             read(source, None),
@@ -76,7 +89,15 @@ def check(model, mask, source, per, protected, ids, letters, rows):
         ),
         "rows": (
             read(K.select_heads(source, index.expand(-1, heads, -1).clone()), None),
-            read(source, C.band_mask(f"0-{layers}:{rows}", per, protected)),
+            read(source, by_layer),
+        ),
+        "heads": (
+            read(K.select_heads(source, by_head), None),
+            read(source, keep_head),
+        ),
+        "same": (
+            read(source, by_layer),
+            read(source, by_layer[:, None].expand(-1, heads, -1).clone()),
         ),
     }
     return {k: float((a - b).abs().max()) for k, (a, b) in pairs.items()}
@@ -116,7 +137,7 @@ def main():
     assert len(set(conditions)) == len(conditions), "a condition twice"
     for cond in conditions:
         if cond not in ("full", "none"):
-            C.band_spec(cond, layers)
+            C.head_spec(cond, layers)
     stub = len(system_block(tok, "x"))
     lead = {}
     if args.lead:
@@ -150,18 +171,33 @@ def main():
         source = K.full_prefix(model, block)
         request, document = C.recon_ids(tok, record, block, protected)
         repeat = C.recon_scores(model, source, request + document, args.score_chunk)
-        per = repeat.mean(1).cpu()
-        del repeat
+        repeat = repeat.cpu()
+        per = repeat.mean(1)
+        heads = repeat.shape[1]
         keeps = {
-            c: C.band_mask(c, per, protected)
+            c: (
+                C.head_mask(c, repeat, protected)
+                if "@" in c
+                else C.band_mask(c, per, protected)
+            )
             for c in conditions
             if c not in ("full", "none")
         }
+        document = torch.ones(source.rows, dtype=torch.bool)
+        document[torch.tensor(protected)] = False
         out["cells"][name] = {
             "rows": source.rows,
             "template_rows": len(protected),
             "record_sha256": hashlib.sha256(record.encode()).hexdigest(),
-            "kept": {c: int(k.sum()) for c, k in keeps.items()},
+            "kept": {c: int(k.sum()) for c, k in keeps.items() if k.dim() == 2},
+            "head_cells": {
+                c: int(k.sum()) * (heads if k.dim() == 2 else 1)
+                for c, k in keeps.items()
+            },
+            "head_score": [
+                [round(float(x), 5) for x in layer]
+                for layer in repeat[:, :, document].float().mean(2)
+            ],
         }
         keeps = {c: k.to(model.device) for c, k in keeps.items()}
         before = ""
@@ -184,7 +220,7 @@ def main():
                         model,
                         mask,
                         source,
-                        per,
+                        repeat,
                         protected,
                         ids,
                         letters,
@@ -209,7 +245,7 @@ def main():
                             "logits": logit,
                         }
                     )
-        del source, keeps
+        del source, keeps, repeat
         if model.device.type == "cuda":
             torch.cuda.empty_cache()
         if args.check:

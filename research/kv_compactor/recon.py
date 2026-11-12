@@ -278,6 +278,80 @@ def band_mask(spec: str, per, protected):
     return keep
 
 
+HEAD_RULES = ("top", "low", "rnd", "own", "deal")
+
+
+def head_spec(spec: str, layers: int):
+    """[(first layer, end layer, rows or None, rule or None, heads)]
+    of a condition whose parts can end in ``@RULEn``, for example
+    ``0-16:2048@top4``."""
+    out = []
+    for part in spec.split("+"):
+        band, _, rule = part.partition("@")
+        ((a, b, rows),) = band_spec(band, layers)
+        name, count = None, 0
+        if rule:
+            name = rule.rstrip("0123456789")
+            assert name in HEAD_RULES and rule != name, f"{spec}: rule {rule}"
+            count = int(rule[len(name) :])
+        out.append((a, b, rows, name, count))
+    return out
+
+
+def head_mask(spec: str, scores, protected, seed: int = 0):
+    """[layers, heads, rows] bool: the rows that every key-value head
+    of every layer keeps. ``scores`` is the [layers, heads, rows]
+    score; its mean over the heads ranks the document rows of a layer
+    as in ``band_mask``. A part without a rule keeps its rows in every
+    head. A rule keeps the document rows of its part in n heads only:
+
+      topn   the n heads of the layer with the largest mean score
+             over the document rows
+      lown   the n heads with the smallest mean score
+      rndn   n heads drawn for the layer from ``seed``
+      ownn   for each row, the n heads that score that row highest
+      dealn  for the row of rank r in the layer, heads r*n to r*n+n-1
+             (modulo the head count): no score chooses the heads
+
+    The template rows stay in every head."""
+    layers, heads, n = scores.shape
+    per = scores.mean(1)
+    document = torch.ones(n, dtype=torch.bool)
+    document[torch.tensor(protected)] = False
+    keep = torch.zeros(layers, heads, n, dtype=torch.bool)
+    keep[:, :, ~document] = True
+    draw = torch.Generator().manual_seed(seed)
+    for a, b, rows, rule, count in head_spec(spec, layers):
+        chosen_rows = torch.zeros(b - a, n, dtype=torch.bool)
+        if rows is None or rows >= n:
+            chosen_rows[:] = True
+        else:
+            index = scored_index(per[a:b, None].float(), protected, rows)
+            chosen_rows.scatter_(1, index[:, 0], True)
+        if rule is None:
+            keep[a:b] |= chosen_rows[:, None]
+            continue
+        assert 0 < count <= heads, f"{spec}: {count} of {heads} heads"
+        for i in range(a, b):
+            at = (chosen_rows[i - a] & document).nonzero()[:, 0]
+            if rule == "rnd":
+                pick = torch.randperm(heads, generator=draw)[:count]
+                pick = pick[:, None].expand(-1, len(at))
+            elif rule in ("top", "low"):
+                mean = scores[i][:, document].float().mean(1)
+                order = torch.argsort(mean, descending=rule == "top", stable=True)
+                pick = order[:count, None].expand(-1, len(at))
+            elif rule == "own":
+                pick = scores[i][:, at].float().topk(count, dim=0).indices
+            else:
+                order = torch.argsort(per[i][at].float(), descending=True, stable=True)
+                at = at[order]
+                rank = torch.arange(len(at))[None] * count
+                pick = (rank + torch.arange(count)[:, None]) % heads
+            keep[i, pick, at[None].expand(count, -1)] = True
+    return keep
+
+
 def recent_index(n: int, protected, budget: int, layers: int, heads: int):
     """The template rows and the last document rows, the same for
     every layer and head."""
