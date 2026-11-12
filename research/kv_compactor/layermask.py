@@ -21,10 +21,14 @@ template rows stay in every layer.
   X+Y           the rows of X and the rows of Y
 
 ``0-28:2048`` on a 28-layer reader keeps the rows of the ``layer``
-way of ``rowpick``. ``--check N`` compares the masked reader with
-stored rows on the first N questions of every record. The two agree
-to rounding: about 1e-4 of a logit with ``--float32``, and up to
-about one logit at the 16-bit precision of the normal reader.
+way of ``rowpick``. ``--lead FILE=NAME`` puts a short text of the
+record, text NAME of a ``textnote`` file, before every question in
+the user turn, so that a condition reads the text and its rows
+together; ``none`` then reads the text alone. ``--check N`` compares
+the masked reader with stored rows on the first N questions of every
+record. The two agree to rounding: about 1e-4 of a logit with
+``--float32``, and up to about one logit at the 16-bit precision of
+the normal reader.
 
   python -m research.kv_compactor.layermask --manifest M.json \
       --model NAME --revision REV --conds 0-4,12-16,0-28:2048 \
@@ -94,6 +98,7 @@ def main():
     ap.add_argument("--check-rows", type=int, default=2048)
     ap.add_argument("--check-tol", type=float, default=0.0, metavar="LOGIT")
     ap.add_argument("--float32", action="store_true")
+    ap.add_argument("--lead", default="", metavar="FILE=NAME")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -113,6 +118,12 @@ def main():
         if cond not in ("full", "none"):
             C.band_spec(cond, layers)
     stub = len(system_block(tok, "x"))
+    lead = {}
+    if args.lead:
+        path, _, key = args.lead.rpartition("=")
+        made = json.loads(Path(path).read_text())
+        assert made["manifest_digest"] == manifest["digest"], "another manifest"
+        lead = {d: e[key]["text"] for d, e in made["texts"].items()}
     mask = K.LayerMask(model)
     rows, t0 = [], time.time()
     out = {
@@ -121,6 +132,7 @@ def main():
         "args": vars(args),
         "cells": {},
         "check": {},
+        "lead": {},
     }
 
     def choose(prefix, ids, keep=None):
@@ -152,10 +164,18 @@ def main():
             "kept": {c: int(k.sum()) for c, k in keeps.items()},
         }
         keeps = {c: k.to(model.device) for c, k in keeps.items()}
+        before = ""
+        if lead:
+            before = lead[name] + "\n\n"
+            out["lead"][name] = {
+                "tokens": len(tok.encode(before, add_special_tokens=False)),
+                "sha256": hashlib.sha256(before.encode()).hexdigest(),
+            }
         right, worst = dict.fromkeys(conditions, 0), {}
         for qi, q in enumerate(version["choices"]):
             for shift in shifts:
                 text, gold = ask(q, shift)
+                text = before + text
                 ids = chat(tok, "x", text)[stub:]
                 if qi == 0 and shift == shifts[0]:
                     assert ids == chat(tok, record, text)[len(block) :]
