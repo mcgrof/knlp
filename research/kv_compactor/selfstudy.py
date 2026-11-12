@@ -1013,7 +1013,19 @@ def answer(model, tok, eos, prefix, questions):
 
 @torch.no_grad()
 def save(
-    d, model, tok, ident, name, prefix, record, block, questions, rows, fit_meta, logits
+    d,
+    model,
+    tok,
+    ident,
+    name,
+    prefix,
+    record,
+    block,
+    questions,
+    rows,
+    fit_meta,
+    logits,
+    kind="prefix fitted to the record alone",
 ):
     from safetensors.torch import save_file
 
@@ -1022,7 +1034,7 @@ def save(
     meta = {
         "identity": ident,
         "arm": name,
-        "kind": "prefix fitted to the record alone",
+        "kind": kind,
         "positions": list(range(prefix.rows)),
         "row_layout": "fitted rows; the listed positions are labels only",
         "start": prefix.start,
