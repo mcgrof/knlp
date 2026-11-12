@@ -87,6 +87,13 @@ start (``--init``):
           (``--score-chunk N`` runs the scoring pass of a record with
           more than N tokens N tokens at a time; a record of many
           thousand tokens does not fit in memory in one pass)
+  layer   as scored, but one row set per layer from the mean score
+          of the layer's heads
+  given   template rows and the best rows of a score read from
+          ``--given DIR`` (``DIR/<record>.pt`` holds a dict of scores,
+          ``--given-key`` names one; a [source rows] score gives one
+          set for all layers and heads, a [layers, source rows] score
+          one set per layer)
   recent  template rows and the last document rows
   random  template rows and document rows drawn at random
 
@@ -901,7 +908,9 @@ def mean_kl(model, prefix, examples):
     return {t: sum(v) / len(v) for t, v in by.items()}
 
 
-def start_rows(model, tok, record, block, source, init, rows, seed, chunk=0, exact=0.0):
+def start_rows(
+    model, tok, record, block, source, init, rows, seed, chunk=0, exact=0.0, given=None
+):
     """The starting prefix: exact source rows, one set per layer and
     key-value head, the template rows always among them. ``chunk``
     runs the scoring pass of a long record that many tokens at a
@@ -910,9 +919,21 @@ def start_rows(model, tok, record, block, source, init, rows, seed, chunk=0, exa
     fit must not change; it is None otherwise."""
     _, protected, _, _ = C.template_rows(tok, record)
     layers, heads = len(source.layers), source.layers[0][0].shape[1]
-    if init == "scored":
+    if init in ("scored", "layer"):
         request, document = C.recon_ids(tok, record, block, protected)
         scores = C.recon_scores(model, source, request + document, chunk)
+        if init == "layer":
+            scores = scores.mean(1, keepdim=True).expand(-1, heads, -1)
+        index = C.scored_index(scores, protected, rows)
+    elif init == "given":
+        assert given is not None, "--init given needs --given"
+        scores = given.float().cpu()
+        assert scores.shape[-1] == source.rows, (tuple(scores.shape), source.rows)
+        if scores.dim() == 1:
+            scores = scores[None, None].expand(layers, heads, -1)
+        else:
+            assert scores.shape == (layers, source.rows), tuple(scores.shape)
+            scores = scores[:, None].expand(-1, heads, -1)
         index = C.scored_index(scores, protected, rows)
     elif init == "recent":
         index = C.recent_index(source.rows, protected, rows, layers, heads)
@@ -1096,7 +1117,13 @@ def main():
     ap.add_argument("--split", default="train")
     ap.add_argument("--families", default="", help="comma list; empty: all")
     ap.add_argument("--rows", type=int, default=64)
-    ap.add_argument("--init", choices=("scored", "recent", "random"), default="scored")
+    ap.add_argument(
+        "--init",
+        choices=("scored", "layer", "given", "recent", "random"),
+        default="scored",
+    )
+    ap.add_argument("--given", default="", help="directory of given row scores")
+    ap.add_argument("--given-key", default="", help="score of --given to use")
     ap.add_argument("--score-chunk", type=int, default=0)
     ap.add_argument("--tasks", default="repeat,quote,ask")
     ap.add_argument("--quotes", type=int, default=24)
@@ -1349,6 +1376,11 @@ def main():
                 args.seed,
                 args.score_chunk,
                 args.exact,
+                (
+                    torch.load(Path(args.given) / f"{name}.pt")[args.given_key]
+                    if args.init == "given"
+                    else None
+                ),
             )
             t1 = time.perf_counter()
             first = mean_kl(model, start, examples)
