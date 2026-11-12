@@ -99,6 +99,23 @@ same practice arguments reads it back and writes nothing new, so
 fits that differ only in the rows, the holdout or the schedule share
 one practice set. The file is large: the logits of every reply token.
 
+``--chooses N`` adds five-option practice in the form that
+``choice.py score`` asks. Up to N kept target and pair questions of
+a record are used. For each one the reader, with the whole record,
+writes four wrong answers next to its own answer; the five options
+go in a drawn order, and the reader, again with the whole record,
+answers with a letter. The example is that letter and the end of
+turn, so the rows learn the letter distribution of the full-record
+reader. An answer that has one bold span is cut to that span, and
+every option starts with a capital and has no closing period, so the
+right option differs less in form from the wrong ones. A question
+whose own answer ran into the token cap or is yes or no, that has
+fewer than four distinct wrong answers, or whose five-option answer
+does not start with a letter, is left out. No
+evaluation question is read; the only outside knowledge is that
+questions will come with five lettered options. With ``--practice``
+these examples are kept in ``DIR/<family>_v<i>_choose<N>.pt``.
+
 ``--save DIR`` writes each fitted prefix in the layout of
 ``recon.py export`` (``DIR/<name>/<family>_v<i>``), so ``replay.py
 consume`` and ``recon.py table`` read it without the record text.
@@ -123,6 +140,7 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
+from . import choice as H
 from . import kvpath as K
 from . import recon as C
 from . import replay as R
@@ -729,6 +747,114 @@ def hold_out(examples, holdout):
         ex["held"] = bool(holdout) and ex["task"] != "repeat" and n % holdout == 0
 
 
+WRONG = (
+    "Question: {}\nRight answer: {}\nWrite four wrong answers to this "
+    "question, one per line. Each one must be of the same kind and about "
+    "the same length as the right answer and must differ from it. Write "
+    "the four lines only."
+)
+
+
+def option_lines(text: str):
+    """The lines of a written list of options without their marks."""
+    out = []
+    for line in text.split("\n"):
+        line = re.sub(r"^\s*(?:[-*•]+|\(?(?:\d+|[A-Ea-e])[.):])\s+", "", line)
+        line = line.strip()
+        if 0 < len(line) <= 160:
+            out.append(line)
+    return out
+
+
+def core(text: str) -> str:
+    """The answer inside a reply: its one bold span, else the reply,
+    with a capital first letter and no closing period."""
+    bold = re.findall(r"\*\*(.+?)\*\*", text)
+    if len(bold) == 1:
+        text = bold[0]
+    text = text.replace("**", "").strip().rstrip(".").strip()
+    return text[:1].upper() + text[1:]
+
+
+@torch.no_grad()
+def choose(
+    model, tok, eos, record, block, source, examples, count, seed, batch, suffix
+):
+    """Five-option practice from the kept target and pair questions of
+    one record; see ``--chooses``. Returns the examples and counts:
+    questions asked for options, questions with five options, examples
+    kept, and examples where the reader picks its own answer."""
+    stop = tok.convert_tokens_to_ids("<|im_end|>")
+    letters = [tok.encode(c, add_special_tokens=False) for c in H.LETTERS]
+    assert all(len(x) == 1 for x in letters), letters
+    letters = [x[0] for x in letters]
+    digest = hashlib.sha256(record.encode()).hexdigest()
+    rng = random.Random(f"{seed}:{digest}:choose")
+    skip = len(block)
+    base = []
+    for ex in examples:
+        if ex["task"] not in ("target", "pair") or ex["reply"][-1] != stop:
+            continue
+        q = ex["text"]
+        if suffix and q.endswith(suffix):
+            q = q[: -len(suffix)]
+        a = tok.decode(ex["reply"], skip_special_tokens=True).strip()
+        if not a or "\n" in a or len(a) > 160:
+            continue
+        a = core(a)
+        if S.normalize(a) not in ("", "yes", "no"):
+            base.append((q, a))
+    rng.shuffle(base)
+    base = base[:count]
+    asks = [chat(tok, record, WRONG.format(q, a))[skip:] for q, a in base]
+    lists = generate(model, source, asks, 128, eos, None, batch=batch or 1)
+    cand = []
+    for (q, a), ids in zip(base, lists):
+        wrong = []
+        for o in option_lines(tok.decode(ids, skip_special_tokens=True)):
+            o = core(o)
+            if S.normalize(o) not in [""] + [S.normalize(x) for x in [a] + wrong]:
+                wrong.append(o)
+        if len(wrong) < 4:
+            continue
+        gold = rng.randrange(5)
+        opts = wrong[:4]
+        opts.insert(gold, a)
+        item = {"question": q, "correct": a}
+        item.update(("answer_" + c, o) for c, o in zip("abcde", opts))
+        text, at = H.ask(item, 0)
+        assert at == gold, (at, gold)
+        cand.append((text, chat(tok, record, text)[skip:], gold))
+    firsts = generate(
+        model, source, [c[1] for c in cand], 1, eos, None, batch=batch or 1
+    )
+    out, agree = [], 0
+    for (text, prompt, gold), first in zip(cand, firsts):
+        if len(first) != 1 or first[0] not in letters:
+            continue
+        agree += first[0] == letters[gold]
+        reply = first + [stop]
+        logits, _ = K.forward(model, source, prompt + reply)
+        out.append(
+            {
+                "task": "choose",
+                "text": text,
+                "prompt": prompt,
+                "reply": reply,
+                "teacher": logits[len(prompt) - 1 : -1].clone(),
+                "held": False,
+                "gold": gold,
+            }
+        )
+    counts = {
+        "asked": len(base),
+        "written": len(cand),
+        "kept": len(out),
+        "agree": int(agree),
+    }
+    return out, counts
+
+
 # the arguments that decide the practice of a record, the holdout aside
 PRACTICE_ARGS = (
     "model",
@@ -973,6 +1099,12 @@ def main():
     )
     ap.add_argument("--offs", type=int, default=48)
     ap.add_argument(
+        "--chooses",
+        type=int,
+        default=0,
+        help="five-option practice examples per record, at most",
+    )
+    ap.add_argument(
         "--withhold",
         type=int,
         default=0,
@@ -1107,6 +1239,39 @@ def main():
                         },
                         kept,
                     )
+            chosen = None
+            if args.chooses:
+                ckey = dict(key, chooses=args.chooses)
+                kept = (
+                    Path(args.practice) / f"{name}_choose{args.chooses}.pt"
+                    if args.practice
+                    else None
+                )
+                if kept and kept.exists():
+                    blob = torch.load(kept, map_location=args.device)
+                    assert blob["key"] == ckey, (blob["key"], ckey)
+                    more, chosen = blob["examples"], blob["counts"]
+                else:
+                    more, chosen = choose(
+                        model,
+                        tok,
+                        eos,
+                        record,
+                        block,
+                        source,
+                        examples,
+                        args.chooses,
+                        args.seed,
+                        args.batch,
+                        args.reply_suffix,
+                    )
+                    if kept:
+                        kept.parent.mkdir(parents=True, exist_ok=True)
+                        torch.save(
+                            {"key": ckey, "examples": more, "counts": chosen}, kept
+                        )
+                examples = examples + more
+                hold_out(examples, args.holdout)
             trace = []
 
             def mark(update, prefix):
@@ -1194,6 +1359,7 @@ def main():
                         if e["task"] != "repeat"
                     ],
                     "withheld_lines": hidden,
+                    "choose": chosen,
                     "trace": trace,
                     "start_correct": sum(r["correct"] for r in before),
                     "correct": sum(r["correct"] for r in rows),
