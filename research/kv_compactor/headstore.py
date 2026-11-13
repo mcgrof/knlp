@@ -21,6 +21,10 @@ A coder stores the other cells:
   k8v4r  key at 8 bits, value at 4 bits with its own row range
   k4v4r  key at 4 bits, value at 4 bits with its own row range
   k4v2r  key at 4 bits, value at 2 bits with its own row range
+  k4v8   key at 4 bits, value at 8 bits
+  p4v8   key at 4 bits before rotation, value at 8 bits
+  p4v4r  key at 4 bits before rotation, value at 4 bits with its own
+         row range
 
 An 8-bit or 4-bit number is a signed integer with one scale for every
 layer, head and channel: the largest magnitude of that channel over
@@ -30,6 +34,11 @@ The coders that end in ``r`` store each value row with its own range:
 an unsigned integer on an even grid from the row's least number, with
 the least number and the step as two 16-bit floats per cell. Keys keep
 the channel scale.
+
+The coders that start with ``p`` turn every key back to position 0
+before they scale it (the rotation is undone in 32-bit floats), and
+turn it to its own position again at load. They store the position
+of every cell as a 16-bit integer and the rotation base of the reader.
 
 The reader takes the same number of rows in every layer and head.
 ``to_prefix`` fills every head up to the largest count with zero
@@ -75,9 +84,22 @@ CODERS = {
     "k8v4r": (8, 4),
     "k4v4r": (4, 4),
     "k4v2r": (4, 2),
+    "k4v8": (4, 8),
+    "p4v8": (4, 8),
+    "p4v4r": (4, 4),
 }
 # coders whose values have a range per row
-ROW_VALUES = {"k8v4r", "k4v4r", "k4v2r"}
+ROW_VALUES = {"k8v4r", "k4v4r", "k4v2r", "p4v4r"}
+# coders whose keys are scaled before rotation
+ROT_KEYS = {"p4v8", "p4v4r"}
+
+
+def rotate(x: torch.Tensor, pos: torch.Tensor, theta: float, back=False):
+    """Keys [cells, dim] turned to ``pos`` (or from ``pos`` back to
+    position 0), in 32-bit floats, with the reviewed rotation."""
+    return K.still_module().apply_rope(
+        x.float(), pos.to(x.device), float(theta), inverse=back
+    )
 
 
 def pack4(q: torch.Tensor) -> torch.Tensor:
@@ -165,11 +187,16 @@ def decode(stored, scale, counts: torch.Tensor, bits: int, dtype, rows=False):
     return (q * each / top).to(dtype)
 
 
-def cut(source: K.Prefix, keep: torch.Tensor, protected, coder: str) -> dict:
+def cut(
+    source: K.Prefix, keep: torch.Tensor, protected, coder: str, theta=None
+) -> dict:
     """The tensors of a store: the cells of ``source`` that ``keep``
     ([layers, heads, rows] or [layers, rows] bool) holds. The template
-    rows must be kept in every head."""
+    rows must be kept in every head. Row r of ``source`` is at
+    position r; ``theta`` is the rotation base (``p`` coders only)."""
     kbits, vbits = CODERS[coder]
+    turn = coder in ROT_KEYS
+    assert not turn or theta is not None, "a p coder needs the rotation base"
     layers, heads = len(source.layers), source.layers[0][0].shape[1]
     if keep.dim() == 2:
         keep = keep[:, None].expand(-1, heads, -1)
@@ -184,13 +211,22 @@ def cut(source: K.Prefix, keep: torch.Tensor, protected, coder: str) -> dict:
         "counts": counts.to(torch.int32),
         "start": torch.tensor([source.start], dtype=torch.int32),
     }
+    if turn:
+        assert source.rows < 2**15, source.rows
+        t["rope_theta"] = torch.tensor([theta], dtype=torch.float64)
+    where = torch.arange(source.rows).expand(heads, -1)
     for i, (k, v) in enumerate(source.layers):
         k, v = k[0].cpu(), v[0].cpu()
         t[f"fixed.key.{i}"] = k[:, fixed].contiguous()
         t[f"fixed.value.{i}"] = v[:, fixed].contiguous()
         for name, x, bits in (("key", k, kbits), ("value", v, vbits)):
             rows = name == "value" and coder in ROW_VALUES
-            stored, scale = encode(x[cells[i]], counts[i], bits, rows)
+            x = x[cells[i]]
+            if turn and name == "key":
+                pos = where[cells[i]]
+                t[f"key.pos.{i}"] = pos.to(torch.int16)
+                x = rotate(x, pos, theta, back=True)
+            stored, scale = encode(x, counts[i], bits, rows)
             t[f"{name}.{i}"] = stored
             if scale is not None:
                 t[f"{name}.scale.{i}"] = scale
@@ -214,14 +250,18 @@ def to_prefix(t: dict, coder: str, device, dtype=torch.bfloat16) -> K.Prefix:
         pair = []
         for name, bits in (("key", kbits), ("value", vbits)):
             head = t[f"fixed.{name}.{i}"].to(device=device, dtype=dtype)
+            turn = name == "key" and coder in ROT_KEYS
             x = decode(
                 t[f"{name}.{i}"].to(device),
                 t.get(f"{name}.scale.{i}"),
                 counts[i],
                 bits,
-                dtype,
+                torch.float32 if turn else dtype,
                 name == "value" and coder in ROW_VALUES,
             )
+            if turn:
+                pos = t[f"key.pos.{i}"].long()
+                x = rotate(x, pos, float(t["rope_theta"][0])).to(dtype)
             body = torch.zeros(heads, most, head.shape[2], device=device, dtype=dtype)
             body[slot[i].to(device)] = x
             pair.append(torch.cat([head, body], dim=1)[None])
@@ -310,6 +350,9 @@ def cmd_cut(args):
     dtype = torch.float32 if args.float32 else torch.bfloat16
     tol = args.check_tol or (1e-3 if args.float32 else 2.0)
     letters = _letters(tok)
+    theta = K.rope_theta(model.config)
+    scaling = getattr(model.config, "rope_scaling", None)
+    assert not scaling or scaling.get("rope_type", "default") == "default", scaling
     conditions = args.conds.split(",")
     coders = args.coders.split(",")
     assert all(c in CODERS for c in coders), coders
@@ -366,7 +409,7 @@ def cmd_cut(args):
                 mask.keep = None
                 print(name, cond, "mask", right, flush=True)
             for coder in coders:
-                t = cut(source, keep, protected, coder)
+                t = cut(source, keep, protected, coder, theta)
                 path = root / name / f"{_slug(cond)}.{coder}.safetensors"
                 digest = save(path, t, {"condition": cond, "coder": coder})
                 counts = t["counts"]

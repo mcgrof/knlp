@@ -82,6 +82,28 @@ def test_row_coder_error_is_half_a_step_of_the_row(bits):
     assert float((back[3] - 0.25).abs().max()) <= float(step[3]) * 0.5
 
 
+def test_rotation_turns_back():
+    torch.manual_seed(4)
+    x = torch.randn(30, 16)
+    pos = torch.randint(0, 5000, (30,))
+    there = H.rotate(H.rotate(x, pos, 1e6, back=True), pos, 1e6)
+    assert torch.allclose(there, x, atol=1e-5)
+
+
+def test_first_layer_key_of_one_token_is_one_key_before_rotation():
+    m = _model()
+    ids = [5, 9, 11, 40, 7, 12, 40, 3, 8, 21, 2, 40]
+    with torch.no_grad():
+        source = K.full_prefix(m, ids)
+    k = source.layers[0][0][0]  # [heads, rows, dim]
+    theta = K.rope_theta(m.config)
+    at = torch.tensor([3, 6, 11])
+    back = torch.stack([H.rotate(k[h, at], at, theta, back=True) for h in range(2)])
+    assert torch.allclose(back[:, 0], back[:, 1], atol=1e-5)
+    assert torch.allclose(back[:, 0], back[:, 2], atol=1e-5)
+    assert not torch.allclose(k[:, 3], k[:, 6], atol=1e-2), "no rotation seen"
+
+
 def test_store_reads_as_the_masked_record(tmp_path):
     m = _model()
     ids = list(range(3, 43))
@@ -130,7 +152,19 @@ def test_padding_rows_do_not_reach_the_reader():
 
 
 @pytest.mark.parametrize(
-    "coder", ["v8", "k8v8", "k8v4", "k4v4", "k8v4r", "k4v4r", "k4v2r"]
+    "coder",
+    [
+        "v8",
+        "k8v8",
+        "k8v4",
+        "k4v4",
+        "k8v4r",
+        "k4v4r",
+        "k4v2r",
+        "k4v8",
+        "p4v8",
+        "p4v4r",
+    ],
 )
 def test_coded_store_is_smaller_and_close(coder):
     m = _model()
@@ -141,7 +175,7 @@ def test_coded_store_is_smaller_and_close(coder):
         source = K.full_prefix(m, ids[:30])
         keep = _ragged(3, 2, 30, protected)
         exact = H.cut(source, keep, protected, "bf16")
-        t = H.cut(source, keep, protected, coder)
+        t = H.cut(source, keep, protected, coder, K.rope_theta(m.config))
         a, _ = K.forward(m, H.to_prefix(exact, "bf16", "cpu", torch.float32), ids[30:])
         b, _ = K.forward(m, H.to_prefix(t, coder, "cpu", torch.float32), ids[30:])
     cells = int(t["counts"].sum())
@@ -149,6 +183,7 @@ def test_coded_store_is_smaller_and_close(coder):
     scales = sum(v.numel() * v.element_size() for k, v in t.items() if ".scale." in k)
     # 16 bits here are the 32 bits of the float32 test reader
     numbers += cells * 16 * 2 * ((kbits == 16) + (vbits == 16))
+    numbers += cells * 2 * (coder in H.ROT_KEYS)  # 16-bit positions
     assert H.cell_bytes(t) == numbers + scales
     assert torch.isfinite(b).all()
     worst = float((a - b).abs().max())
