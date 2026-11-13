@@ -82,6 +82,37 @@ def test_row_coder_error_is_half_a_step_of_the_row(bits):
     assert float((back[3] - 0.25).abs().max()) <= float(step[3]) * 0.5
 
 
+@pytest.mark.parametrize("bits", [3, 5, 6, 7])
+def test_packbits_round_trip(bits):
+    u = torch.randint(0, 2**bits, (9, 16), dtype=torch.uint8)
+    p = H.packbits(u, bits)
+    assert p.shape == (9, 16 * bits // 8) and p.dtype == torch.uint8
+    assert torch.equal(H.unpackbits(p, bits), u)
+
+
+def test_groups_restart_at_every_head():
+    g = H._groups(torch.tensor([5, 0, 3, 4]), 2)
+    assert g.tolist() == [0, 0, 1, 1, 2, 3, 3, 4, 5, 5, 6, 6]
+
+
+@pytest.mark.parametrize("bits", [4, 5, 6])
+def test_group_coder_error_is_half_a_step_of_its_group(bits):
+    torch.manual_seed(5)
+    counts = torch.tensor([70, 0, 9, 130])
+    x = torch.randn(209, 16) * torch.tensor([1.0] * 8 + [30.0] * 8)
+    x[:64] *= 0.01  # a quiet first group
+    stored, scale = H.encode(x, counts, bits, group=64)
+    assert scale.dtype == torch.float16 and scale.shape == (2 + 1 + 3, 16)
+    assert stored.numel() == 209 * 16 * bits // 8
+    back = H.decode(stored, scale, counts, bits, torch.float32, group=64)
+    each = scale.float()[H._groups(counts, 64)]
+    step = each / (2 ** (bits - 1) - 1)
+    assert bool(((back - x).abs() <= step * 0.5 * (1 + 1e-3)).all())
+    one = H.decode(*H.encode(x, counts, bits), counts, bits, torch.float32)
+    quiet = float((back[:64] - x[:64]).abs().mean())
+    assert quiet < 0.2 * float((one[:64] - x[:64]).abs().mean())
+
+
 def test_rotation_turns_back():
     torch.manual_seed(4)
     x = torch.randn(30, 16)
@@ -164,6 +195,10 @@ def test_padding_rows_do_not_reach_the_reader():
         "k4v8",
         "p4v8",
         "p4v4r",
+        "c6v4r",
+        "g6v4r",
+        "g5v4r",
+        "g4v4r",
     ],
 )
 def test_coded_store_is_smaller_and_close(coder):

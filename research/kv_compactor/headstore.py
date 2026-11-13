@@ -25,6 +25,11 @@ A coder stores the other cells:
   p4v8   key at 4 bits before rotation, value at 8 bits
   p4v4r  key at 4 bits before rotation, value at 4 bits with its own
          row range
+  c6v4r  key at 6 bits, value at 4 bits with its own row range
+  g6v4r  key at 6 bits with a scale for every 64 cells, value at 4
+         bits with its own row range
+  g5v4r  the same with keys at 5 bits
+  g4v4r  the same with keys at 4 bits
 
 An 8-bit or 4-bit number is a signed integer with one scale for every
 layer, head and channel: the largest magnitude of that channel over
@@ -34,6 +39,11 @@ The coders that end in ``r`` store each value row with its own range:
 an unsigned integer on an even grid from the row's least number, with
 the least number and the step as two 16-bit floats per cell. Keys keep
 the channel scale.
+
+The coders that start with ``g`` give the keys one scale per channel
+for every 64 cells of a head in their order (the last group may be
+shorter), as a 16-bit float rounded up. Numbers at 5 and 6 bits are
+packed bit by bit.
 
 The coders that start with ``p`` turn every key back to position 0
 before they scale it (the rotation is undone in 32-bit floats), and
@@ -87,9 +97,15 @@ CODERS = {
     "k4v8": (4, 8),
     "p4v8": (4, 8),
     "p4v4r": (4, 4),
+    "c6v4r": (6, 4),
+    "g6v4r": (6, 4),
+    "g5v4r": (5, 4),
+    "g4v4r": (4, 4),
 }
 # coders whose values have a range per row
-ROW_VALUES = {"k8v4r", "k4v4r", "k4v2r", "p4v4r"}
+ROW_VALUES = {"k8v4r", "k4v4r", "k4v2r", "p4v4r", "c6v4r", "g6v4r", "g5v4r", "g4v4r"}
+# coders whose keys have a scale per group of cells of a head
+KEY_GROUP = {"g6v4r": 64, "g5v4r": 64, "g4v4r": 64}
 # coders whose keys are scaled before rotation
 ROT_KEYS = {"p4v8", "p4v4r"}
 
@@ -126,6 +142,56 @@ def unpack2(p: torch.Tensor) -> torch.Tensor:
     return u.reshape(p.shape[0], p.shape[1] * 4)
 
 
+def packbits(u: torch.Tensor, bits: int) -> torch.Tensor:
+    """[cells, dim] uint8 below 2**bits as [cells, dim * bits / 8]
+    uint8, high bit first."""
+    assert u.shape[1] * bits % 8 == 0, (u.shape, bits)
+    shift = torch.arange(bits - 1, -1, -1, dtype=torch.uint8, device=u.device)
+    b = (u.to(torch.uint8)[..., None] >> shift) & 1
+    b = b.reshape(u.shape[0], u.shape[1] * bits // 8, 8)
+    w = torch.arange(7, -1, -1, dtype=torch.uint8, device=u.device)
+    return (b << w).sum(-1).to(torch.uint8)
+
+
+def unpackbits(p: torch.Tensor, bits: int) -> torch.Tensor:
+    shift = torch.arange(7, -1, -1, dtype=torch.uint8, device=p.device)
+    b = ((p[..., None] >> shift) & 1).reshape(p.shape[0], p.shape[1] * 8 // bits, bits)
+    w = torch.arange(bits - 1, -1, -1, dtype=torch.uint8, device=p.device)
+    return (b << w).sum(-1).to(torch.uint8)
+
+
+def _top(bits: int) -> int:
+    return 2 ** (bits - 1) - 1
+
+
+def _pack(q: torch.Tensor, bits: int) -> torch.Tensor:
+    """Signed levels in -top..top as the stored tensor."""
+    if bits == 8:
+        return q
+    if bits == 4:
+        return pack4(q)
+    return packbits((q + _top(bits)).to(torch.uint8), bits)
+
+
+def _unpack(stored: torch.Tensor, bits: int) -> torch.Tensor:
+    if bits == 8:
+        return stored
+    if bits == 4:
+        return unpack4(stored)
+    return unpackbits(stored, bits).to(torch.int8) - _top(bits)
+
+
+def _groups(counts: torch.Tensor, group: int) -> torch.Tensor:
+    """The group of every cell: ``group`` cells of a head in their
+    order, a new group at every head."""
+    ids, at = [], 0
+    for c in counts.tolist():
+        n = -(-c // group)
+        ids.append(torch.arange(c) // group + at)
+        at += n
+    return torch.cat(ids) if ids else torch.zeros(0, dtype=torch.long)
+
+
 def encode_rows(x: torch.Tensor, bits: int):
     """Cells [cells, dim] at ``bits`` bits, each row on its own grid.
     Returns the stored tensor and the [cells, 2] float16 least number
@@ -153,15 +219,37 @@ def decode_rows(stored, grid, bits: int, dtype):
     return (grid[:, :1] + u.float() * grid[:, 1:]).to(dtype)
 
 
-def encode(x: torch.Tensor, counts: torch.Tensor, bits: int, rows=False):
+def encode_groups(x: torch.Tensor, counts: torch.Tensor, bits: int, group: int):
+    """Keys with one scale per channel for every ``group`` cells of a
+    head. Returns the stored tensor and the [groups, dim] float16
+    scale, rounded up."""
+    top = _top(bits)
+    x = x.float()
+    gid = _groups(counts, group)
+    n = int(gid.max()) + 1 if len(gid) else 0
+    s = torch.zeros(n, x.shape[1]).index_reduce_(
+        0, gid, x.abs(), "amax", include_self=True
+    )
+    s = s.clamp_min(2**-14)
+    half = s.half()
+    low = half.float() < s
+    half[low] = (s[low] * (1 + 2**-10)).half()
+    q = (x / half.float()[gid] * top).round().clamp(-top, top).to(torch.int8)
+    return _pack(q, bits), half
+
+
+def encode(x: torch.Tensor, counts: torch.Tensor, bits: int, rows=False, group=0):
     """Cells of one layer, [cells, dim] in head order, at ``bits``
     bits. Returns the stored tensor and the [heads, dim] scale (None
-    at 16 bits), or the [cells, 2] grid with ``rows``."""
+    at 16 bits), the [cells, 2] grid with ``rows``, or the [groups,
+    dim] scale with ``group``."""
     if bits == 16:
         return x.contiguous(), None
     if rows:
         return encode_rows(x, bits)
-    top = 127 if bits == 8 else 7
+    if group:
+        return encode_groups(x, counts, bits, group)
+    top = _top(bits)
     x = x.float()
     scale = torch.ones(len(counts), x.shape[1])
     q = torch.empty(x.shape, dtype=torch.int8)
@@ -173,17 +261,20 @@ def encode(x: torch.Tensor, counts: torch.Tensor, bits: int, rows=False):
             scale[h] = s
             q[at : at + c] = (part / s * top).round().clamp(-top, top).to(torch.int8)
         at += c
-    return (q if bits == 8 else pack4(q)), scale
+    return _pack(q, bits), scale
 
 
-def decode(stored, scale, counts: torch.Tensor, bits: int, dtype, rows=False):
+def decode(stored, scale, counts: torch.Tensor, bits: int, dtype, rows=False, group=0):
     if bits == 16:
         return stored.to(dtype)
     if rows:
         return decode_rows(stored, scale, bits, dtype)
-    top = 127 if bits == 8 else 7
-    q = (stored if bits == 8 else unpack4(stored)).float()
-    each = scale.to(q.device).repeat_interleave(counts.to(q.device), dim=0)
+    top = _top(bits)
+    q = _unpack(stored, bits).float()
+    if group:
+        each = scale.to(q.device).float()[_groups(counts, group).to(q.device)]
+    else:
+        each = scale.to(q.device).repeat_interleave(counts.to(q.device), dim=0)
     return (q * each / top).to(dtype)
 
 
@@ -226,7 +317,8 @@ def cut(
                 pos = where[cells[i]]
                 t[f"key.pos.{i}"] = pos.to(torch.int16)
                 x = rotate(x, pos, theta, back=True)
-            stored, scale = encode(x, counts[i], bits, rows)
+            group = KEY_GROUP.get(coder, 0) if name == "key" else 0
+            stored, scale = encode(x, counts[i], bits, rows, group)
             t[f"{name}.{i}"] = stored
             if scale is not None:
                 t[f"{name}.scale.{i}"] = scale
@@ -258,6 +350,7 @@ def to_prefix(t: dict, coder: str, device, dtype=torch.bfloat16) -> K.Prefix:
                 bits,
                 torch.float32 if turn else dtype,
                 name == "value" and coder in ROW_VALUES,
+                KEY_GROUP.get(coder, 0) if name == "key" else 0,
             )
             if turn:
                 pos = t[f"key.pos.{i}"].long()
