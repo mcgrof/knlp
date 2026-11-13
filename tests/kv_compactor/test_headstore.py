@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: MIT
+"""A saved prefix with another row count in every head: it reads as
+the masked record does, the coders keep their error bounds, and the
+file holds the cells that the mask keeps and no more."""
+
+import pytest
+import torch
+
+transformers = pytest.importorskip("transformers")
+
+from research.kv_compactor import headstore as H
+from research.kv_compactor import kvpath as K
+
+
+def _model():
+    torch.manual_seed(0)
+    cfg = transformers.Qwen3Config(
+        vocab_size=97,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=3,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=512,
+        rope_theta=10000.0,
+    )
+    m = transformers.Qwen3ForCausalLM(cfg).eval()
+    m.requires_grad_(False)
+    return m
+
+
+def _ragged(layers, heads, n, protected):
+    """Another row set and count in every head; the last layer keeps
+    the template rows only."""
+    g = torch.Generator().manual_seed(3)
+    keep = torch.rand(layers, heads, n, generator=g) < 0.4
+    keep[1, 0] = torch.rand(n, generator=g) < 0.9
+    keep[-1] = False
+    keep[:, :, protected] = True
+    return keep
+
+
+def test_pack4_round_trip():
+    q = torch.randint(-7, 8, (11, 16), dtype=torch.int8)
+    p = H.pack4(q)
+    assert p.shape == (11, 8) and p.dtype == torch.uint8
+    assert torch.equal(H.unpack4(p), q)
+
+
+@pytest.mark.parametrize("bits,bound", [(8, 1 / 254), (4, 1 / 14)])
+def test_coder_error_is_half_a_step_of_the_channel_scale(bits, bound):
+    torch.manual_seed(1)
+    counts = torch.tensor([5, 0, 9])
+    x = torch.randn(14, 16) * torch.tensor([1.0] * 8 + [30.0] * 8)
+    stored, scale = H.encode(x, counts, bits)
+    assert stored.numel() * stored.element_size() == 14 * 16 * bits // 8
+    back = H.decode(stored, scale, counts, bits, torch.float32)
+    each = scale.repeat_interleave(counts, dim=0)
+    assert bool(((back - x).abs() <= each * bound * 1.0001).all())
+    assert torch.equal(scale[1], torch.ones(16))
+
+
+def test_store_reads_as_the_masked_record(tmp_path):
+    m = _model()
+    ids = list(range(3, 43))
+    protected = [0, 1, 29]
+    with torch.no_grad():
+        source = K.full_prefix(m, ids[:30])
+        keep = _ragged(3, 2, 30, protected)
+        mask = K.LayerMask(m)
+        mask.keep = keep
+        want, _ = K.forward(m, source, ids[30:])
+        mask.keep = None
+        t = H.cut(source, keep, protected, "bf16")
+        H.save(tmp_path / "s.safetensors", t, {"coder": "bf16"})
+        got, meta = H.load(tmp_path / "s.safetensors")
+        assert meta["coder"] == "bf16"
+        prefix = H.to_prefix(got, "bf16", "cpu", torch.float32)
+        have, _ = K.forward(m, prefix, ids[30:])
+        whole, _ = K.forward(m, source, ids[30:])
+        mask.remove()
+    counts = keep.sum(2) - len(protected)
+    assert torch.equal(got["counts"].long(), counts)
+    assert len({int(c) for c in counts.flatten()}) > 2, "heads hold equal counts"
+    assert prefix.rows == len(protected) + int(counts.max())
+    assert prefix.start == 30 and tuple(prefix.band.shape) == (3, 2, prefix.rows)
+    assert torch.equal(prefix.band.sum(2), keep.sum(2))
+    assert torch.allclose(want, have, atol=1e-4)
+    assert not torch.allclose(want, whole, atol=1e-2), "the mask hides nothing"
+    cells = int(counts.sum())
+    assert H.cell_bytes(got) == cells * 16 * 2 * 4  # float32 key and value
+
+
+def test_padding_rows_do_not_reach_the_reader():
+    m = _model()
+    ids = list(range(3, 43))
+    protected = [0, 1, 29]
+    with torch.no_grad():
+        source = K.full_prefix(m, ids[:30])
+        t = H.cut(source, _ragged(3, 2, 30, protected), protected, "bf16")
+        prefix = H.to_prefix(t, "bf16", "cpu", torch.float32)
+        a, _ = K.forward(m, prefix, ids[30:])
+        for i, (k, v) in enumerate(prefix.layers):
+            hole = ~prefix.band[i][None, :, :, None].expand_as(k)
+            k[hole], v[hole] = 5.0, -5.0
+        b, _ = K.forward(m, prefix, ids[30:])
+    assert torch.allclose(a, b, atol=1e-5)
+
+
+@pytest.mark.parametrize("coder", ["v8", "k8v8", "k8v4", "k4v4"])
+def test_coded_store_is_smaller_and_close(coder):
+    m = _model()
+    ids = list(range(3, 43))
+    protected = [0, 1, 29]
+    kbits, vbits = H.CODERS[coder]
+    with torch.no_grad():
+        source = K.full_prefix(m, ids[:30])
+        keep = _ragged(3, 2, 30, protected)
+        exact = H.cut(source, keep, protected, "bf16")
+        t = H.cut(source, keep, protected, coder)
+        a, _ = K.forward(m, H.to_prefix(exact, "bf16", "cpu", torch.float32), ids[30:])
+        b, _ = K.forward(m, H.to_prefix(t, coder, "cpu", torch.float32), ids[30:])
+    cells = int(t["counts"].sum())
+    numbers = cells * 16 * (kbits + vbits) // 8
+    scales = sum(v.numel() * 4 for k, v in t.items() if ".scale." in k)
+    # 16 bits here are the 32 bits of the float32 test reader
+    numbers += cells * 16 * 2 * ((kbits == 16) + (vbits == 16))
+    assert H.cell_bytes(t) == numbers + scales
+    assert torch.isfinite(b).all()
+    worst = float((a - b).abs().max())
+    assert worst < (0.05 if coder in ("v8", "k8v8") else 1.0), worst

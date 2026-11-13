@@ -46,6 +46,8 @@ class Prefix:
     # [layers, rows] bool: the rows that each layer reads; None: all.
     # A layer never reads a row that its band closes, so that row
     # needs no storage in that layer.
+    # [layers, heads, rows] bool closes a row in chosen key-value
+    # heads of a layer.
     band: torch.Tensor | None = None
 
     @property
@@ -193,7 +195,8 @@ def banded(model, prefix: Prefix | None, extra: int = 0):
     if band is None:
         yield
         return
-    assert tuple(band.shape) == (len(prefix.layers), prefix.rows), band.shape
+    assert band.shape[0] == len(prefix.layers), band.shape
+    assert band.shape[-1] == prefix.rows and band.dim() in (2, 3), band.shape
     mask = getattr(model, "_row_band", None)
     if mask is None:
         mask = model._row_band = LayerMask(model)
