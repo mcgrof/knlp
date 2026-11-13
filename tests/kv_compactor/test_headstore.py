@@ -61,6 +61,27 @@ def test_coder_error_is_half_a_step_of_the_channel_scale(bits, bound):
     assert torch.equal(scale[1], torch.ones(16))
 
 
+def test_pack2_round_trip():
+    u = torch.randint(0, 4, (11, 16), dtype=torch.uint8)
+    p = H.pack2(u)
+    assert p.shape == (11, 4) and p.dtype == torch.uint8
+    assert torch.equal(H.unpack2(p), u)
+
+
+@pytest.mark.parametrize("bits", [4, 2])
+def test_row_coder_error_is_half_a_step_of_the_row(bits):
+    torch.manual_seed(2)
+    x = torch.randn(40, 16) * torch.rand(40, 1) * 20 + torch.randn(40, 1) * 50
+    x[3] = 0.25  # a row with one number
+    stored, grid = H.encode_rows(x, bits)
+    assert grid.dtype == torch.float16 and tuple(grid.shape) == (40, 2)
+    assert stored.numel() == 40 * 16 * bits // 8
+    back = H.decode_rows(stored, grid, bits, torch.float32)
+    step = grid[:, 1].float()[:, None]
+    assert bool(((back - x).abs() <= step * 0.5 * (1 + 1e-3)).all())
+    assert float((back[3] - 0.25).abs().max()) <= float(step[3]) * 0.5
+
+
 def test_store_reads_as_the_masked_record(tmp_path):
     m = _model()
     ids = list(range(3, 43))
@@ -108,7 +129,9 @@ def test_padding_rows_do_not_reach_the_reader():
     assert torch.allclose(a, b, atol=1e-5)
 
 
-@pytest.mark.parametrize("coder", ["v8", "k8v8", "k8v4", "k4v4"])
+@pytest.mark.parametrize(
+    "coder", ["v8", "k8v8", "k8v4", "k4v4", "k8v4r", "k4v4r", "k4v2r"]
+)
 def test_coded_store_is_smaller_and_close(coder):
     m = _model()
     ids = list(range(3, 43))
@@ -123,10 +146,12 @@ def test_coded_store_is_smaller_and_close(coder):
         b, _ = K.forward(m, H.to_prefix(t, coder, "cpu", torch.float32), ids[30:])
     cells = int(t["counts"].sum())
     numbers = cells * 16 * (kbits + vbits) // 8
-    scales = sum(v.numel() * 4 for k, v in t.items() if ".scale." in k)
+    scales = sum(v.numel() * v.element_size() for k, v in t.items() if ".scale." in k)
     # 16 bits here are the 32 bits of the float32 test reader
     numbers += cells * 16 * 2 * ((kbits == 16) + (vbits == 16))
     assert H.cell_bytes(t) == numbers + scales
     assert torch.isfinite(b).all()
     worst = float((a - b).abs().max())
     assert worst < (0.05 if coder in ("v8", "k8v8") else 1.0), worst
+    if coder in H.ROW_VALUES:
+        assert t["value.scale.0"].shape == (int(t["counts"][0].sum()), 2)

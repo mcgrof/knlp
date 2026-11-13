@@ -18,10 +18,18 @@ A coder stores the other cells:
   k8v8   key and value at 8 bits
   k8v4   key at 8 bits, value at 4 bits
   k4v4   key and value at 4 bits
+  k8v4r  key at 8 bits, value at 4 bits with its own row range
+  k4v4r  key at 4 bits, value at 4 bits with its own row range
+  k4v2r  key at 4 bits, value at 2 bits with its own row range
 
 An 8-bit or 4-bit number is a signed integer with one scale for every
 layer, head and channel: the largest magnitude of that channel over
 the cells of that head. No other data sets the scale.
+
+The coders that end in ``r`` store each value row with its own range:
+an unsigned integer on an even grid from the row's least number, with
+the least number and the step as two 16-bit floats per cell. Keys keep
+the channel scale.
 
 The reader takes the same number of rows in every layer and head.
 ``to_prefix`` fills every head up to the largest count with zero
@@ -64,7 +72,12 @@ CODERS = {
     "k8v8": (8, 8),
     "k8v4": (8, 4),
     "k4v4": (4, 4),
+    "k8v4r": (8, 4),
+    "k4v4r": (4, 4),
+    "k4v2r": (4, 2),
 }
+# coders whose values have a range per row
+ROW_VALUES = {"k8v4r", "k4v4r", "k4v2r"}
 
 
 def pack4(q: torch.Tensor) -> torch.Tensor:
@@ -79,12 +92,53 @@ def unpack4(p: torch.Tensor) -> torch.Tensor:
     return u.to(torch.int8) - 8
 
 
-def encode(x: torch.Tensor, counts: torch.Tensor, bits: int):
+def pack2(u: torch.Tensor) -> torch.Tensor:
+    """[cells, dim] uint8 in 0..3 as [cells, dim/4] uint8."""
+    assert u.shape[1] % 4 == 0, u.shape
+    u = u.to(torch.uint8)
+    return (u[:, 0::4] << 6) | (u[:, 1::4] << 4) | (u[:, 2::4] << 2) | u[:, 3::4]
+
+
+def unpack2(p: torch.Tensor) -> torch.Tensor:
+    u = torch.stack([p >> 6, (p >> 4) & 3, (p >> 2) & 3, p & 3], dim=2)
+    return u.reshape(p.shape[0], p.shape[1] * 4)
+
+
+def encode_rows(x: torch.Tensor, bits: int):
+    """Cells [cells, dim] at ``bits`` bits, each row on its own grid.
+    Returns the stored tensor and the [cells, 2] float16 least number
+    and step. The grid covers the row: the least number is rounded
+    down and the step up."""
+    top = 2**bits - 1
+    x = x.float()
+    lo, hi = x.amin(1), x.amax(1)
+    low = lo.half()
+    over = low.float() > lo
+    low[over] = (lo[over] - lo[over].abs() * 2**-10 - 1e-7).half()
+    step = ((hi - low.float()) / top).clamp_min(2**-14)
+    half = step.half()
+    short = low.float() + half.float() * top < hi
+    half[short] = (step[short] * (1 + 2**-10)).half()
+    u = ((x - low.float()[:, None]) / half.float()[:, None]).round().clamp(0, top)
+    u = u.to(torch.uint8)
+    stored = pack2(u) if bits == 2 else pack4(u.to(torch.int8) - 8)
+    return stored, torch.stack([low, half], dim=1)
+
+
+def decode_rows(stored, grid, bits: int, dtype):
+    u = unpack2(stored) if bits == 2 else unpack4(stored) + 8
+    grid = grid.to(stored.device).float()
+    return (grid[:, :1] + u.float() * grid[:, 1:]).to(dtype)
+
+
+def encode(x: torch.Tensor, counts: torch.Tensor, bits: int, rows=False):
     """Cells of one layer, [cells, dim] in head order, at ``bits``
     bits. Returns the stored tensor and the [heads, dim] scale (None
-    at 16 bits)."""
+    at 16 bits), or the [cells, 2] grid with ``rows``."""
     if bits == 16:
         return x.contiguous(), None
+    if rows:
+        return encode_rows(x, bits)
     top = 127 if bits == 8 else 7
     x = x.float()
     scale = torch.ones(len(counts), x.shape[1])
@@ -100,9 +154,11 @@ def encode(x: torch.Tensor, counts: torch.Tensor, bits: int):
     return (q if bits == 8 else pack4(q)), scale
 
 
-def decode(stored, scale, counts: torch.Tensor, bits: int, dtype):
+def decode(stored, scale, counts: torch.Tensor, bits: int, dtype, rows=False):
     if bits == 16:
         return stored.to(dtype)
+    if rows:
+        return decode_rows(stored, scale, bits, dtype)
     top = 127 if bits == 8 else 7
     q = (stored if bits == 8 else unpack4(stored)).float()
     each = scale.to(q.device).repeat_interleave(counts.to(q.device), dim=0)
@@ -133,7 +189,8 @@ def cut(source: K.Prefix, keep: torch.Tensor, protected, coder: str) -> dict:
         t[f"fixed.key.{i}"] = k[:, fixed].contiguous()
         t[f"fixed.value.{i}"] = v[:, fixed].contiguous()
         for name, x, bits in (("key", k, kbits), ("value", v, vbits)):
-            stored, scale = encode(x[cells[i]], counts[i], bits)
+            rows = name == "value" and coder in ROW_VALUES
+            stored, scale = encode(x[cells[i]], counts[i], bits, rows)
             t[f"{name}.{i}"] = stored
             if scale is not None:
                 t[f"{name}.scale.{i}"] = scale
@@ -163,6 +220,7 @@ def to_prefix(t: dict, coder: str, device, dtype=torch.bfloat16) -> K.Prefix:
                 counts[i],
                 bits,
                 dtype,
+                name == "value" and coder in ROW_VALUES,
             )
             body = torch.zeros(heads, most, head.shape[2], device=device, dtype=dtype)
             body[slot[i].to(device)] = x
