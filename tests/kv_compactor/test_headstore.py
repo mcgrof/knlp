@@ -225,3 +225,19 @@ def test_coded_store_is_smaller_and_close(coder):
     assert worst < (0.05 if coder in ("v8", "k8v8") else 1.0), worst
     if coder in H.ROW_VALUES:
         assert t["value.scale.0"].shape == (int(t["counts"][0].sum()), 2)
+
+
+def test_ask_rotates_four_or_five_options():
+    from research.kv_compactor.choice import ask, options
+
+    five = {"question": "Q?", "correct": "c"}
+    five.update({"answer_" + k: k for k in "abcde"})
+    four = {k: v for k, v in five.items() if k != "answer_e"}
+    assert options(five) == list("abcde") and options(four) == list("abcd")
+    for q, n in ((five, 5), (four, 4)):
+        for shift in range(n):
+            text, gold = ask(q, shift)
+            lines = text.split("\n")[1 : n + 1]
+            assert len(lines) == n and lines[gold].endswith(". c")
+    text, gold = ask(five, 4)
+    assert gold == 3 and text.split("\n")[1] == "A. e"

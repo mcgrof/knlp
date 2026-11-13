@@ -60,7 +60,7 @@ import torch
 from . import kvpath as K
 from . import recon as C
 from . import replay as R
-from .choice import LETTERS, ask
+from .choice import LETTERS, ask, options
 from .qualify import chat, system_block
 from .train import load_reader
 
@@ -165,9 +165,9 @@ def main():
         "lead": {},
     }
 
-    def choose(prefix, ids, keep=None):
+    def choose(prefix, ids, n, keep=None):
         mask.keep = keep
-        logit = K.forward(model, prefix, ids)[0][-1].float()[letters]
+        logit = K.forward(model, prefix, ids)[0][-1].float()[letters[:n]]
         mask.keep = None
         return int(logit.argmax()), [round(float(x), 3) for x in logit]
 
@@ -241,11 +241,12 @@ def main():
                         min(args.check_rows, source.rows),
                     )
                     worst = {k: max(v, worst.get(k, 0.0)) for k, v in got.items()}
+                n = len(options(q))
                 for cond in conditions:
                     if cond == "none":
-                        pick, logit = choose(None, chat(tok, "", text))
+                        pick, logit = choose(None, chat(tok, "", text), n)
                     else:
-                        pick, logit = choose(source, ids, keeps.get(cond))
+                        pick, logit = choose(source, ids, n, keeps.get(cond))
                     right[cond] += pick == gold
                     rows.append(
                         {

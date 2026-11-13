@@ -80,7 +80,7 @@ from safetensors.torch import load_file, save_file
 from . import kvpath as K
 from . import recon as C
 from . import replay as R
-from .choice import LETTERS, ask
+from .choice import LETTERS, ask, options
 from .qualify import chat, system_block
 from .train import load_reader
 
@@ -406,7 +406,7 @@ def _score(model, tok, prefix, choices, shifts, letters, name, key, rows):
         for shift in shifts:
             text, gold = ask(q, shift)
             ids = chat(tok, "x", text)[stub:]
-            logit = _option_logits(model, prefix, ids, letters)
+            logit = _option_logits(model, prefix, ids, letters[: len(options(q))])
             pick = int(logit.argmax())
             right += pick == gold
             rows.append(

@@ -120,13 +120,20 @@ def record_text(doc: dict, width: int) -> str:
     )
 
 
+def options(q: dict):
+    """The options of a question in their stored order: five for
+    LongHealth, four for a question that has no ``answer_e``."""
+    return [q["answer_" + c] for c in "abcde" if "answer_" + c in q]
+
+
 def ask(q: dict, shift: int):
     """The question text with its options rotated by ``shift``, and
     the place of the right option."""
-    opts = [q["answer_" + c] for c in "abcde"]
+    opts = options(q)
+    assert len(opts) in (4, 5), len(opts)
     gold = opts.index(q["correct"])
     opts = opts[shift:] + opts[:shift]
-    gold = (gold - shift) % 5
+    gold = (gold - shift) % len(opts)
     lines = [q["question"]] + [f"{LETTERS[i]}. {o}" for i, o in enumerate(opts)]
     lines.append("Answer with the letter of the correct option only.")
     return "\n".join(lines), gold
@@ -234,8 +241,8 @@ def cmd_score(args):
         "args": vars(args),
     }
 
-    def choose(prefix, ids):
-        logit = K.forward(model, prefix, ids)[0][-1].float()[letters]
+    def choose(prefix, ids, n):
+        logit = K.forward(model, prefix, ids)[0][-1].float()[letters[:n]]
         return int(logit.argmax()), [round(float(x), 3) for x in logit]
 
     for fam in C._families(manifest, args.split, args.documents):
@@ -277,11 +284,12 @@ def cmd_score(args):
                 if not checked:
                     assert ids == chat(tok, record, text)[len(block) :]
                     checked = True
+                n = len(options(q))
                 for cond in conditions:
                     if cond == "none":
-                        pick, logit = choose(None, chat(tok, "", text))
+                        pick, logit = choose(None, chat(tok, "", text), n)
                     else:
-                        pick, logit = choose(prefixes[cond], ids)
+                        pick, logit = choose(prefixes[cond], ids, n)
                     right[cond] += pick == gold
                     rows.append(
                         {
