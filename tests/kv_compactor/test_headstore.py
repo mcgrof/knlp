@@ -241,3 +241,24 @@ def test_ask_rotates_four_or_five_options():
             assert len(lines) == n and lines[gold].endswith(". c")
     text, gold = ask(five, 4)
     assert gold == 3 and text.split("\n")[1] == "A. e"
+
+
+def test_kept_scores_are_written_once_and_read_back(tmp_path, monkeypatch):
+    from research.kv_compactor import recon as C
+
+    calls = []
+
+    def fake(model, source, ids, chunk):
+        calls.append(1)
+        return torch.rand(2, 3, source.rows)
+
+    monkeypatch.setattr(C, "recon_scores", fake)
+    source = type("S", (), {"rows": 5})()
+    path = tmp_path / "s" / "rec.pt"
+    first, a = C.kept_scores(None, source, [1], 0, "record", path)
+    again, b = C.kept_scores(None, source, [1], 0, "record", path)
+    assert len(calls) == 1 and a == b and torch.equal(first, again)
+    with pytest.raises(AssertionError):
+        C.kept_scores(None, source, [1], 0, "another record", path)
+    fresh, c = C.kept_scores(None, source, [1], 0, "record", None)
+    assert len(calls) == 2 and c != a

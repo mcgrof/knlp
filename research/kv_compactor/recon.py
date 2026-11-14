@@ -234,6 +234,29 @@ def recon_scores(model, source: K.Prefix, ids, chunk: int = 0) -> torch.Tensor:
     return torch.stack(out).cpu()
 
 
+def kept_scores(model, source: K.Prefix, ids, chunk: int, record: str, path):
+    """``recon_scores`` kept in a file. The pass over a long record is
+    not bit-repeatable on every GPU stack, so a run that must repeat
+    another reads the scores of the first run. With ``path`` None the
+    scores are computed. Otherwise ``path`` holds the scores and the
+    SHA-256 of ``record``: they are read if the file is there and
+    written if it is not. Returns the scores and the SHA-256 of their
+    bytes."""
+    digest = hashlib.sha256(record.encode()).hexdigest()
+    if path is not None and Path(path).exists():
+        kept = torch.load(path, map_location="cpu", weights_only=True)
+        assert kept["record_sha256"] == digest, f"{path}: another record"
+        scores = kept["scores"]
+        assert scores.shape[-1] == source.rows, (path, scores.shape, source.rows)
+    else:
+        scores = recon_scores(model, source, ids, chunk).cpu()
+        if path is not None:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            torch.save({"scores": scores, "record_sha256": digest}, path)
+    raw = scores.float().contiguous().numpy().tobytes()
+    return scores, hashlib.sha256(raw).hexdigest()
+
+
 def scored_index(scores, protected, budget: int) -> torch.Tensor:
     """[layers, heads, budget] rows: the template rows and the best
     scored other rows, in source order. Equal scores keep the earlier

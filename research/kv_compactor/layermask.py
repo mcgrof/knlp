@@ -38,11 +38,14 @@ template rows stay in every layer.
 way of ``rowpick``. ``--lead FILE=NAME`` puts a short text of the
 record, text NAME of a ``textnote`` file, before every question in
 the user turn, so that a condition reads the text and its rows
-together; ``none`` then reads the text alone. ``--check N`` compares
-the masked reader with stored rows on the first N questions of every
-record. The two agree to rounding: about 1e-4 of a logit with
-``--float32``, and up to about one logit at the 16-bit precision of
-the normal reader.
+together; ``none`` then reads the text alone. ``--repeat-scores
+DIR`` reads the repeat score of each record from ``DIR/<record>.pt``
+and writes it there first if the file is not there (see
+``recon.kept_scores``), so that two runs keep the same rows.
+``--check N`` compares the masked reader with stored rows on the
+first N questions of every record. The two agree to rounding:
+about 1e-4 of a logit with ``--float32``, and up to about one logit
+at the 16-bit precision of the normal reader.
 
   python -m research.kv_compactor.layermask --manifest M.json \
       --model NAME --revision REV --conds 0-4,12-16,0-28:2048 \
@@ -129,6 +132,7 @@ def main():
     ap.add_argument("--check-tol", type=float, default=0.0, metavar="LOGIT")
     ap.add_argument("--float32", action="store_true")
     ap.add_argument("--lead", default="", metavar="FILE=NAME")
+    ap.add_argument("--repeat-scores", default="", metavar="DIR")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -179,8 +183,10 @@ def main():
         assert block == system_block(tok, record)
         source = K.full_prefix(model, block)
         request, document = C.recon_ids(tok, record, block, protected)
-        repeat = C.recon_scores(model, source, request + document, args.score_chunk)
-        repeat = repeat.cpu()
+        kept = Path(args.repeat_scores, f"{name}.pt") if args.repeat_scores else None
+        repeat, repeat_sha = C.kept_scores(
+            model, source, request + document, args.score_chunk, record, kept
+        )
         heads = repeat.shape[1]
         keeps = {
             c: C.cond_mask(c, repeat, protected)
@@ -193,6 +199,7 @@ def main():
             "rows": source.rows,
             "template_rows": len(protected),
             "record_sha256": hashlib.sha256(record.encode()).hexdigest(),
+            "repeat_sha256": repeat_sha,
             "kept": {c: int(k.sum()) for c, k in keeps.items() if k.dim() == 2},
             "head_cells": {
                 c: int(k.sum()) * (heads if k.dim() == 2 else 1)

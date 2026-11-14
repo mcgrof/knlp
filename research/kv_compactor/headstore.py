@@ -475,13 +475,16 @@ def cmd_cut(args):
             torch.cuda.synchronize()
         prefill = time.time() - t1
         request, document = C.recon_ids(tok, record, block, protected)
-        scores = C.recon_scores(model, source, request + document, args.score_chunk)
-        scores = scores.cpu()
+        kept = Path(args.repeat_scores, f"{name}.pt") if args.repeat_scores else None
+        scores, scores_sha = C.kept_scores(
+            model, source, request + document, args.score_chunk, record, kept
+        )
         (root / name).mkdir(exist_ok=True)
         entry = index["stores"][name] = {
             "rows": source.rows,
             "template_rows": len(protected),
             "prefill_seconds": round(prefill, 3),
+            "repeat_sha256": scores_sha,
             "files": {},
         }
         for cond in conditions:
@@ -640,6 +643,7 @@ def main():
     p.add_argument("--conds", required=True)
     p.add_argument("--coders", default="bf16")
     p.add_argument("--score-chunk", type=int, default=512)
+    p.add_argument("--repeat-scores", default="", metavar="DIR")
     p.add_argument("--check", type=int, default=0, metavar="N")
     p.add_argument("--check-tol", type=float, default=0.0, metavar="LOGIT")
     p.add_argument("--float32", action="store_true")
