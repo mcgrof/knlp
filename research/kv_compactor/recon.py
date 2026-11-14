@@ -342,7 +342,7 @@ def cond_mask(cond: str, scores, protected, seed: int = 0):
 
 
 HEAD_RULES = ("top", "low", "rnd", "own", "deal")
-CELL_RULES = ("each", "cell", "grid", "spot", "peak")
+CELL_RULES = ("each", "cell", "grid", "cap", "spot", "peak")
 
 
 def head_spec(spec: str, layers: int):
@@ -387,6 +387,16 @@ def cell_mask(band, document, rows: int, rule: str, count: int):
         assert count <= heads, f"{count} of {heads} heads"
         index = s.reshape(-1).topk(rows * count * layers).indices
         keep.view(-1)[index] = True
+    elif rule == "cap":
+        # the highest cells under a limit of R cells in each head: a
+        # cell below rank R in its own head is never kept, so the
+        # greedy choice is the highest of the top R cells of each head
+        assert count <= heads, f"{count} of {heads} heads"
+        top = s.topk(rows, dim=2)
+        index = top.values.reshape(-1).topk(rows * count * layers).indices
+        flat = torch.zeros(layers * heads * rows, dtype=torch.bool)
+        flat[index] = True
+        keep.view(-1, d).scatter_(1, top.indices.view(-1, rows), flat.view(-1, rows))
     elif rule == "spot":
         assert count <= layers * heads, f"{count} of {layers * heads} cells"
         chosen = s.mean((0, 1)).topk(rows).indices
@@ -430,6 +440,8 @@ def head_mask(spec: str, scores, protected, seed: int = 0):
       celln  every layer keeps its R*n highest cells
       gridn  the part keeps its R*n*layers highest cells, so the
              layers hold different counts
+      capn   as gridn, but no head keeps more than R cells, so no
+             head is longer than in ownn
       spotn  the R rows with the largest mean score over the part;
              each is kept in its n highest cells of all layers and
              heads of the part (n up to layers*heads)

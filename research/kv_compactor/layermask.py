@@ -27,7 +27,7 @@ template rows stay in every layer.
   A-B:R@CELLn   the storage of A-B:R@ownn, R rows times n heads in
                 every layer, given to the cells (one row in one head
                 of one layer) by another rule. CELL is each, cell,
-                grid, spot or peak (see ``recon.head_mask``)
+                grid, cap, spot or peak (see ``recon.head_mask``)
   ~COND, ^COND  as COND, with the score in a form that gives every
                 head of a layer the same weight before the rows are
                 chosen: ``~`` divides by the mean of the head, ``^``

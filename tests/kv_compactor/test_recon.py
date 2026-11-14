@@ -520,6 +520,9 @@ def test_cell_rules_keep_the_storage_of_own():
         assert float(doc[i][cell[i]].min()) > float(doc[i][~cell[i]].max())
     grid = RC.head_mask("0-2:20@grid2", scores, protected)[:2][:, :, document]
     assert float(doc[grid].min()) > float(doc[~grid].max())
+    # no head holds more than 16 cells, so with this score cap is grid
+    cap = RC.head_mask("0-2:20@cap2", scores, protected)[:2][:, :, document]
+    assert int(grid.sum(2).max()) <= 16 and torch.equal(cap, grid)
     spot = RC.head_mask("0-2:20@spot4", scores, protected)[:2][:, :, document]
     rows = doc.mean((0, 1)).topk(16).indices
     held = spot.sum((0, 1))
@@ -545,6 +548,35 @@ def test_cell_rules_keep_the_storage_of_own():
     assert torch.equal(both[:2][:, :, document], cell)
     assert torch.equal(both[2:], RC.head_mask("2-4:20@own2", scores, protected)[2:])
     assert RC.head_spec("0-2:20@spot32", 4) == [(0, 2, 20, "spot", 32)]
+
+
+def test_cap_limits_each_head_and_keeps_the_greedy_cells():
+    torch.manual_seed(7)
+    layers, heads, n = 4, 8, 60
+    protected = [0, 1, 58, 59]
+    scores = torch.rand(layers, heads, n)
+    scores[:, 0] *= 50.0
+    document = torch.ones(n, dtype=torch.bool)
+    document[torch.tensor(protected)] = False
+    doc = scores[:2][:, :, document]
+    grid = RC.head_mask("0-2:20@grid2", scores, protected)[:2][:, :, document]
+    cap = RC.head_mask("0-2:20@cap2", scores, protected)[:2][:, :, document]
+    # the grid rule gives head 0 more than 16 cells; cap does not
+    assert int(grid.sum(2).max()) > 16
+    assert int(cap.sum(2).max()) == 16
+    assert int(cap.sum()) == int(grid.sum()) == 2 * 2 * 16
+    # the cells of a greedy choice under the same limit
+    want = torch.zeros_like(cap)
+    held = torch.zeros(2, heads, dtype=torch.long)
+    for k in doc.reshape(-1).argsort(descending=True).tolist():
+        i, h, r = k // (heads * 56), (k // 56) % heads, k % 56
+        if held[i, h] < 16:
+            want[i, h, r] = True
+            held[i, h] += 1
+        if int(held.sum()) == 64:
+            break
+    assert torch.equal(cap, want)
+    assert RC.head_spec("0-16:8192@cap2", 28) == [(0, 16, 8192, "cap", 2)]
 
 
 def test_score_forms_give_each_head_the_same_weight():
