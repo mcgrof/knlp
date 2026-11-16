@@ -182,6 +182,59 @@ def test_padding_rows_do_not_reach_the_reader():
     assert torch.allclose(a, b, atol=1e-5)
 
 
+@pytest.mark.parametrize("coder", ["bf16", "k8v4r", "p4v4r"])
+def test_layer_rows_read_as_equal_rows(coder):
+    m = _model()
+    ids = list(range(3, 43))
+    protected = [0, 1, 29]
+    with torch.no_grad():
+        source = K.full_prefix(m, ids[:30])
+        keep = _ragged(3, 2, 30, protected)
+        t = H.cut(source, keep, protected, coder, K.rope_theta(m.config))
+        equal = H.to_prefix(t, coder, "cpu", torch.float32)
+        short = H.to_prefix(t, coder, "cpu", torch.float32, layer_rows=True)
+        want, _ = K.forward(m, equal, ids[30:])
+        have, _ = K.forward(m, short, ids[30:])
+        said = K.greedy(m, equal, ids[30:], 6, set())
+        assert K.greedy(m, short, ids[30:], 6, set()) == said
+    counts = keep.sum(2) - len(protected)
+    rows = [k.shape[2] for k, _ in short.layers]
+    assert rows == [len(protected) + int(c.max()) for c in counts]
+    assert rows[-1] == len(protected) and len(set(rows)) == 3, rows
+    assert all(k.shape[2] == equal.rows for k, _ in equal.layers)
+    assert sum(rows) < 3 * equal.rows
+    assert [int(b.sum()) for b in short.band] == keep.sum((1, 2)).tolist()
+    for (k, v), b, (ke, ve), be in zip(
+        short.layers, short.band, equal.layers, equal.band
+    ):
+        assert tuple(b.shape) == tuple(k.shape[1:3])
+        # the same cells in the same order, without the last zero rows
+        assert torch.equal(k, ke[:, :, : k.shape[2]])
+        assert torch.equal(v, ve[:, :, : v.shape[2]])
+        assert torch.equal(b, be[:, : b.shape[1]])
+        assert not bool(be[:, b.shape[1] :].any())
+    assert torch.allclose(want, have, atol=1e-4)
+
+
+def test_layer_rows_padding_does_not_reach_the_reader():
+    m = _model()
+    ids = list(range(3, 43))
+    protected = [0, 1, 29]
+    with torch.no_grad():
+        source = K.full_prefix(m, ids[:30])
+        t = H.cut(source, _ragged(3, 2, 30, protected), protected, "bf16")
+        prefix = H.to_prefix(t, "bf16", "cpu", torch.float32, layer_rows=True)
+        a, _ = K.forward(m, prefix, ids[30:])
+        holes = 0
+        for (k, v), b in zip(prefix.layers, prefix.band):
+            hole = ~b[None, :, :, None].expand_as(k)
+            k[hole], v[hole] = 5.0, -5.0
+            holes += int((~b).sum())
+        b, _ = K.forward(m, prefix, ids[30:])
+    assert holes > 0, "no head is shorter than its layer"
+    assert torch.allclose(a, b, atol=1e-5)
+
+
 @pytest.mark.parametrize(
     "coder",
     [

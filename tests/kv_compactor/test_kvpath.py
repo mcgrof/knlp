@@ -143,6 +143,44 @@ def test_band_closes_rows_by_layer():
         assert torch.equal(K.forward(m, pre, ids[25:])[0], whole)
 
 
+def test_layers_can_hold_different_row_counts():
+    m = _model()
+    ids = list(range(3, 40))
+    pre = K.full_prefix(m, ids[:25])
+    kept = torch.tensor([0, 1, 22, 23, 24])
+    closed = torch.zeros(len(pre.layers), 25, dtype=torch.bool)
+    closed[:, kept] = True
+    closed[0] = True
+    with torch.no_grad():
+        banded = K.Prefix(pre.layers, None, pre.start, band=closed)
+        want = K.forward(m, banded, ids[25:])[0]
+        said = K.greedy(m, banded, ids[25:], 6, set())
+    # the same reading with the closed rows of each layer left out
+    pairs = [(k[:, :, c], v[:, :, c]) for (k, v), c in zip(pre.layers, closed)]
+    assert [k.shape[2] for k, _ in pairs] == [25, 5]
+    band = [torch.ones(k.shape[2], dtype=torch.bool) for k, _ in pairs]
+    short = K.Prefix(pairs, None, pre.start, band=band)
+    assert short.rows == 25
+    with torch.no_grad():
+        assert torch.allclose(K.forward(m, short, ids[25:])[0], want, atol=1e-4)
+        assert K.greedy(m, short, ids[25:], 6, set()) == said
+    # the order of the layers does not matter: the short layer first
+    pairs = [(k[:, :, c], v[:, :, c]) for (k, v), c in zip(pre.layers, closed.flip(0))]
+    band = [torch.ones(k.shape[2], dtype=torch.bool) for k, _ in pairs]
+    short = K.Prefix(pairs, None, pre.start, band=band)
+    flipped = K.Prefix(pre.layers, None, pre.start, band=closed.flip(0))
+    assert short.rows == 5
+    with torch.no_grad():
+        want = K.forward(m, flipped, ids[25:])[0]
+        assert torch.allclose(K.forward(m, short, ids[25:])[0], want, atol=1e-4)
+        said = K.greedy(m, flipped, ids[25:], 6, set())
+        assert K.greedy(m, short, ids[25:], 6, set()) == said
+    # a band whose width is not that of its layer is refused
+    short.band[1] = torch.ones(7, dtype=torch.bool)
+    with pytest.raises(AssertionError):
+        K.forward(m, short, ids[25:])
+
+
 def test_mask_closes_rows_by_head():
     m = _model()
     ids = list(range(3, 40))

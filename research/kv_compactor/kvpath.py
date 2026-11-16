@@ -48,10 +48,14 @@ class Prefix:
     # needs no storage in that layer.
     # [layers, heads, rows] bool closes a row in chosen key-value
     # heads of a layer.
-    band: torch.Tensor | None = None
+    # A list with one [rows] or [heads, rows] bool tensor for each
+    # layer: the layers hold different numbers of rows.
+    band: torch.Tensor | list[torch.Tensor] | None = None
 
     @property
     def rows(self) -> int:
+        """The rows of the first layer. The reader counts its cached
+        rows there, also when the layers hold different numbers."""
         return int(self.layers[0][0].shape[2])
 
 
@@ -140,8 +144,11 @@ class LayerMask:
     mask with the hidden rows of that layer closed. ``keep`` can also
     be [layers, key-value heads, prefix rows]: a row is then closed in
     chosen heads of a layer, for every query head that reads that
-    key-value head. ``extra`` is the number of cached rows that follow
-    the prefix."""
+    key-value head. ``keep`` can also be a list with one such tensor
+    for each layer, when the layers hold different numbers of prefix
+    rows; every layer then gets a causal mask of its own width, because
+    the mask of the reader has the width of the first layer. ``extra``
+    is the number of cached rows that follow the prefix."""
 
     def __init__(self, model):
         self.keep, self.extra = None, 0
@@ -156,17 +163,18 @@ class LayerMask:
             if self.keep is None:
                 return None
             hidden = args[0] if args else kwargs["hidden_states"]
-            t, p = hidden.shape[1], self.keep.shape[-1]
+            col = self.keep[i]
+            t, p = hidden.shape[1], col.shape[-1]
             old = p + self.extra
             mask = kwargs.get("attention_mask")
-            if mask is None:
+            if mask is None or not torch.is_tensor(self.keep):
                 low = torch.finfo(hidden.dtype).min
                 mask = torch.zeros(1, 1, t, old + t, dtype=hidden.dtype)
                 later = torch.ones(t, t, dtype=torch.bool).triu(1)
                 mask[..., old:].masked_fill_(later, low)
                 mask = mask.to(hidden.device)
             assert mask.shape[-2:] == (t, old + t), (tuple(mask.shape), t, old)
-            col = self.keep[i].to(mask.device)
+            col = col.to(mask.device)
             if col.dim() == 2:
                 group = self.heads // col.shape[0]
                 col = col.repeat_interleave(group, 0)[None, :, None, :]
@@ -195,8 +203,12 @@ def banded(model, prefix: Prefix | None, extra: int = 0):
     if band is None:
         yield
         return
-    assert band.shape[0] == len(prefix.layers), band.shape
-    assert band.shape[-1] == prefix.rows and band.dim() in (2, 3), band.shape
+    assert len(band) == len(prefix.layers), len(band)
+    if torch.is_tensor(band):
+        assert band.shape[-1] == prefix.rows and band.dim() in (2, 3), band.shape
+    else:
+        for col, (k, _) in zip(band, prefix.layers):
+            assert col.shape[-1] == k.shape[2] and col.dim() in (1, 2), col.shape
     mask = getattr(model, "_row_band", None)
     if mask is None:
         mask = model._row_band = LayerMask(model)

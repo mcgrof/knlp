@@ -50,9 +50,12 @@ before they scale it (the rotation is undone in 32-bit floats), and
 turn it to its own position again at load. They store the position
 of every cell as a 16-bit integer and the rotation base of the reader.
 
-The reader takes the same number of rows in every layer and head.
-``to_prefix`` fills every head up to the largest count with zero
-rows; the band of the prefix closes them.
+The reader takes the same number of rows in every head of a layer.
+``to_prefix`` fills every head up to the largest count of the store
+with zero rows; the band of the prefix closes them. With
+``layer_rows`` it fills a head only up to the largest count of its
+own layer, so a layer with shorter heads holds fewer rows and a layer
+without cells holds the template rows only (``read --layer-rows``).
 
   python -m research.kv_compactor.headstore cut --manifest M.json \
       --model NAME --revision REV --conds 0-16:8192@own2 \
@@ -325,20 +328,23 @@ def cut(
     return t
 
 
-def to_prefix(t: dict, coder: str, device, dtype=torch.bfloat16) -> K.Prefix:
+def to_prefix(
+    t: dict, coder: str, device, dtype=torch.bfloat16, layer_rows=False
+) -> K.Prefix:
     """The store as rows of equal count: template rows, then the cells
-    of the head, then zero rows that the band closes."""
+    of the head, then zero rows that the band closes. The count is
+    that of the longest head of the store or, with ``layer_rows``, of
+    the longest head of each layer."""
     kbits, vbits = CODERS[coder]
     counts = t["counts"].long().cpu()
     layers, heads = counts.shape
     fixed = t["fixed.key.0"].shape[1]
-    most = int(counts.max())
-    slot = torch.arange(most)[None] < counts[:, :, None]
-    band = torch.cat(
-        [torch.ones(layers, heads, fixed, dtype=torch.bool), slot.bool()], dim=2
-    )
-    pairs = []
+    ones = torch.ones(heads, fixed, dtype=torch.bool)
+    pairs, band = [], []
     for i in range(layers):
+        most = int(counts[i].max() if layer_rows else counts.max())
+        slot = torch.arange(most)[None] < counts[i][:, None]
+        band.append(torch.cat([ones, slot], dim=1))
         pair = []
         for name, bits in (("key", kbits), ("value", vbits)):
             head = t[f"fixed.{name}.{i}"].to(device=device, dtype=dtype)
@@ -356,9 +362,11 @@ def to_prefix(t: dict, coder: str, device, dtype=torch.bfloat16) -> K.Prefix:
                 pos = t[f"key.pos.{i}"].long()
                 x = rotate(x, pos, float(t["rope_theta"][0])).to(dtype)
             body = torch.zeros(heads, most, head.shape[2], device=device, dtype=dtype)
-            body[slot[i].to(device)] = x
+            body[slot.to(device)] = x
             pair.append(torch.cat([head, body], dim=1)[None])
         pairs.append(tuple(pair))
+    if not layer_rows:
+        band = torch.stack(band)
     return K.Prefix(pairs, None, int(t["start"][0]), band=band)
 
 
@@ -576,6 +584,10 @@ def cmd_read(args):
     del manifest, families
     tok, model, _ = load_reader(args.model, args.revision, args.device)
     assert R.identity(model, tok, args.revision) == index["identity"], "reader"
+    if args.float32:
+        model.float()
+    dtype = torch.float32 if args.float32 else torch.bfloat16
+    cuda = model.device.type == "cuda"
     letters = _letters(tok)
     shifts = [int(s) for s in args.shifts.split(",")]
     rows, t0 = [], time.time()
@@ -583,6 +595,7 @@ def cmd_read(args):
         "manifest_digest": index["manifest_digest"],
         "identity": index["identity"],
         "args": vars(args),
+        "reader_bytes": torch.cuda.memory_allocated() if cuda else None,
         "cells": {},
     }
     for name, choices in asked.items():
@@ -594,24 +607,36 @@ def cmd_read(args):
             path = root / files[key]["file"]
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             assert digest == files[key]["sha256"], f"{path}: file changed"
-            if model.device.type == "cuda":
+            if cuda:
                 torch.cuda.synchronize()
+                torch.cuda.reset_peak_memory_stats()
             t1 = time.time()
             t, meta = load(path)
-            prefix = to_prefix(t, meta["coder"], model.device)
-            if model.device.type == "cuda":
+            prefix = to_prefix(t, meta["coder"], model.device, dtype, args.layer_rows)
+            if cuda:
                 torch.cuda.synchronize()
-            out["cells"][name][key] = {
-                "load_seconds": round(time.time() - t1, 3),
+            t2 = time.time()
+            pairs = prefix.layers
+            cell = out["cells"][name][key] = {
+                "load_seconds": round(t2 - t1, 3),
                 "rows": prefix.rows,
+                # the rows that the reader holds, counted for every head
+                "head_rows": sum(k.shape[1] * k.shape[2] for k, _ in pairs),
+                "prefix_bytes": sum(
+                    x.numel() * x.element_size() for pair in pairs for x in pair
+                ),
                 "file_bytes": files[key]["file_bytes"],
                 "head_cells": files[key]["head_cells"],
             }
             right[key] = _score(
                 model, tok, prefix, choices, shifts, letters, name, key, rows
             )
-            del prefix, t
-            if model.device.type == "cuda":
+            if cuda:
+                torch.cuda.synchronize()
+                cell["peak_bytes"] = torch.cuda.max_memory_allocated()
+            cell["score_seconds"] = round(time.time() - t2, 3)
+            del prefix, t, pairs
+            if cuda:
                 torch.cuda.empty_cache()
         print(
             name,
@@ -653,6 +678,12 @@ def main():
     p.add_argument("--stores", required=True)
     p.add_argument("--names", default="")
     p.add_argument("--shifts", default="0,1,2,3,4")
+    p.add_argument("--float32", action="store_true")
+    p.add_argument(
+        "--layer-rows",
+        action="store_true",
+        help="fill a head only up to the longest head of its own layer",
+    )
     args = ap.parse_args()
     torch.set_grad_enabled(False)
     {"cut": cmd_cut, "read": cmd_read}[args.cmd](args)
