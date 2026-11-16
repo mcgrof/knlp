@@ -55,7 +55,10 @@ The reader takes the same number of rows in every head of a layer.
 with zero rows; the band of the prefix closes them. With
 ``layer_rows`` it fills a head only up to the largest count of its
 own layer, so a layer with shorter heads holds fewer rows and a layer
-without cells holds the template rows only (``read --layer-rows``).
+without cells holds the template rows only. ``read`` uses the layer
+counts; ``read --equal-rows`` fills every layer to the store count.
+In 32-bit floats the two give the same logits. In 16-bit floats the
+logits differ by a rounding step, and a near tie can change its pick.
 
   python -m research.kv_compactor.headstore cut --manifest M.json \
       --model NAME --revision REV --conds 0-16:8192@own2 \
@@ -578,6 +581,8 @@ def cmd_read(args):
     root = Path(args.stores)
     index = json.loads((root / "index.json").read_text())
     assert index["manifest_digest"] == manifest["digest"], "another manifest"
+    # kept with the arguments in the output
+    args.layer_rows = not args.equal_rows
     families = C._families(manifest, args.split, args.documents)
     # the questions only: this command must not see a record
     asked = {f["family_id"]: f["versions"][0]["choices"] for f in families}
@@ -680,9 +685,9 @@ def main():
     p.add_argument("--shifts", default="0,1,2,3,4")
     p.add_argument("--float32", action="store_true")
     p.add_argument(
-        "--layer-rows",
+        "--equal-rows",
         action="store_true",
-        help="fill a head only up to the longest head of its own layer",
+        help="fill every head up to the longest head of the store",
     )
     args = ap.parse_args()
     torch.set_grad_enabled(False)
