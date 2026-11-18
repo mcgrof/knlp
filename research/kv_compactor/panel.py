@@ -23,6 +23,7 @@ the padding of shorter prompts, and later tokens.
 """
 
 import argparse
+import gc
 import hashlib
 import json
 import os
@@ -247,7 +248,9 @@ def cmd_layers(args):
                 )
             entry["right"][name] = right
             print("LAYERS", p.patient_id, name, c, right, len(conts), flush=True)
-        del source, scores
+        # the masked prefixes hold the record's cache too
+        del source, scores, prefix
+        gc.collect()
         torch.cuda.empty_cache()
         Path(args.out).write_text(json.dumps(out, indent=1))
     total = {}
@@ -352,8 +355,9 @@ def cmd_cut(args):
                 round(apart, 3),
                 flush=True,
             )
-            del prefix
+            del prefix, masked, keep, t
         del source, scores
+        gc.collect()
         torch.cuda.empty_cache()
         (root / "index.json").write_text(json.dumps(index, indent=1))
     print("CUT", len(index["stores"]), "patients", flush=True)
@@ -597,7 +601,7 @@ def main():
         p.add_argument("--out", required=True)
     for name in ("layers", "cut"):
         sub.choices[name].add_argument("--layer-cuts", required=True)
-        sub.choices[name].add_argument("--chunk", type=int, default=256)
+        sub.choices[name].add_argument("--chunk", type=int, default=128)
     sub.choices["cut"].add_argument("--carts", required=True, metavar="PID=PATH ...")
     p = sub.choices["answer"]
     p.add_argument("--stores", default="", help="cut output; none: no record")
