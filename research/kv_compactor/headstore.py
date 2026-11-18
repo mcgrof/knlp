@@ -71,18 +71,27 @@ manifest and the cells from the files.
 ``cut --score`` also asks every question through the mask on the
 whole record, so one process gives the counts that the files must
 match.
+
+The cut scores the cells with the repeat pass of ``recon`` by
+default. ``cut --scorer gate --gate FILE`` scores them with the gate
+of ``gate`` during the prefill, with no second pass. ``--window 2%``
+gives the last 2% of the document rows the highest score before the
+cut, for either scorer. ``--scores-out DIR`` keeps the scores that
+the cut used.
 """
 
 import argparse
 import hashlib
 import json
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import torch
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
+from . import gate as G
 from . import kvpath as K
 from . import recon as C
 from . import replay as R
@@ -463,6 +472,12 @@ def cmd_cut(args):
     stub = len(system_block(tok, "x"))
     root = Path(args.out)
     root.mkdir(parents=True, exist_ok=True)
+    gate = None
+    if args.scorer == "gate":
+        assert args.gate and not args.repeat_scores, "a gate scorer needs --gate only"
+        gate = G.load(args.gate, model.device)
+    else:
+        assert not args.gate, "--gate needs --scorer gate"
     mask = K.LayerMask(model)
     index = {
         "manifest_digest": manifest["digest"],
@@ -481,21 +496,38 @@ def cmd_cut(args):
         if model.device.type == "cuda":
             torch.cuda.synchronize()
         t1 = time.time()
-        source = K.full_prefix(model, block)
+        with G.scoring(model, gate) if gate else nullcontext({}) as seen:
+            source = K.full_prefix(model, block)
         if model.device.type == "cuda":
             torch.cuda.synchronize()
         prefill = time.time() - t1
         request, document = C.recon_ids(tok, record, block, protected)
-        kept = Path(args.repeat_scores, f"{name}.pt") if args.repeat_scores else None
-        scores, scores_sha = C.kept_scores(
-            model, source, request + document, args.score_chunk, record, kept
-        )
+        if gate is None:
+            kept = (
+                Path(args.repeat_scores, f"{name}.pt") if args.repeat_scores else None
+            )
+            scores, scores_sha = C.kept_scores(
+                model, source, request + document, args.score_chunk, record, kept
+            )
+        else:
+            scores = G.stack(seen)
+            scores_sha = hashlib.sha256(
+                scores.contiguous().numpy().tobytes()
+            ).hexdigest()
+        scores, window = G.window(scores, protected, args.window)
+        if args.scores_out:
+            digest = hashlib.sha256(record.encode()).hexdigest()
+            path = Path(args.scores_out, f"{name}.pt")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            torch.save({"scores": scores, "record_sha256": digest}, path)
         (root / name).mkdir(exist_ok=True)
         entry = index["stores"][name] = {
             "rows": source.rows,
             "template_rows": len(protected),
             "prefill_seconds": round(prefill, 3),
-            "repeat_sha256": scores_sha,
+            f"{args.scorer}_sha256": scores_sha,
+            "scorer": args.scorer,
+            "window_rows": window,
             "files": {},
         }
         for cond in conditions:
@@ -674,6 +706,10 @@ def main():
     p.add_argument("--coders", default="bf16")
     p.add_argument("--score-chunk", type=int, default=512)
     p.add_argument("--repeat-scores", default="", metavar="DIR")
+    p.add_argument("--scorer", choices=("repeat", "gate"), default="repeat")
+    p.add_argument("--gate", default="", metavar="FILE")
+    p.add_argument("--window", default="0", metavar="ROWS|SHARE%")
+    p.add_argument("--scores-out", default="", metavar="DIR")
     p.add_argument("--check", type=int, default=0, metavar="N")
     p.add_argument("--check-tol", type=float, default=0.0, metavar="LOGIT")
     p.add_argument("--float32", action="store_true")

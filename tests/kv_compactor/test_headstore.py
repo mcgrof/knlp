@@ -315,3 +315,57 @@ def test_kept_scores_are_written_once_and_read_back(tmp_path, monkeypatch):
         C.kept_scores(None, source, [1], 0, "another record", path)
     fresh, c = C.kept_scores(None, source, [1], 0, "record", None)
     assert len(calls) == 2 and c != a
+
+
+def _gate(layers, heads, hidden, dim=8, queries=2, base=4):
+    g = torch.Generator().manual_seed(5)
+    r = lambda *s: torch.randn(*s, generator=g)
+    out = {}
+    for i in range(layers):
+        out[i] = {
+            "q_proj.weight": r(heads * queries * dim, hidden) / hidden**0.5,
+            "q_proj.bias": r(heads * queries * dim) * 0.1,
+            "k_proj.weight": r(heads * dim, hidden) / hidden**0.5,
+            "q_norm.weight": 1 + 0.1 * r(dim),
+            "k_norm.weight": 1 + 0.1 * r(dim),
+            "b": r(heads, 1, queries) * 0.1,
+            "k_base": r(heads, 1, base, dim),
+        }
+    return out
+
+
+def test_gate_scores_the_attention_input_of_the_one_prefill():
+    from research.kv_compactor import gate as G
+
+    m = _model()
+    cfg = m.config
+    gate = _gate(cfg.num_hidden_layers, cfg.num_key_value_heads, cfg.hidden_size)
+    ids = list(range(3, 40))
+    with G.scoring(m, gate) as seen:
+        K.full_prefix(m, ids)
+    got = G.stack(seen)
+    assert got.shape == (cfg.num_hidden_layers, cfg.num_key_value_heads, len(ids))
+    hs = m(input_ids=torch.tensor([ids]), output_hidden_states=True).hidden_states
+    for i, layer in enumerate(m.model.layers):
+        want = G.score(gate[i], layer.input_layernorm(hs[i])[0])
+        assert torch.allclose(got[i], want, atol=1e-6)
+    assert ((got > 0) & (got < 1)).all()
+    with G.scoring(m, gate) as seen:
+        pass
+    assert not seen
+    assert all(not layer.self_attn._forward_pre_hooks for layer in m.model.layers)
+
+
+def test_window_gives_the_last_document_rows_the_highest_score():
+    from research.kv_compactor import gate as G
+
+    s = torch.rand(2, 3, 110)
+    protected = [0, 1, 2, 107, 108, 109]
+    got, count = G.window(s, protected, "2%")
+    assert count == 2
+    top = s[:, :, 3:107].max()
+    assert (got[:, :, 105:107] == top).all()
+    assert torch.equal(got[:, :, :105], s[:, :, :105])
+    assert torch.equal(got[:, :, 107:], s[:, :, 107:])
+    assert torch.equal(G.window(s, protected, "0")[0], s)
+    assert G.window(s, protected, "5")[1] == 5
