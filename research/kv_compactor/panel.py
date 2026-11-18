@@ -1,0 +1,615 @@
+# SPDX-License-Identifier: MIT
+"""A head store of a LongHealth record, read on the cartridge panel.
+
+The panel of ``cas_eval_table15`` gives a frozen reader the Table 15
+system prompt and a user turn that holds the record, then the
+question and its five options. The reader thinks and answers with the
+option text in answer tags. The store here holds the rows of that
+same prompt up to the end of the record, so the question continues it
+at its own positions, as in the panel's full-record mode. The template
+rows (the system turn and the user header) stay in every head. The
+repeat pass of ``recon`` scores the record rows, a cell rule of
+``recon`` keeps the best of them, and ``headstore`` stores them.
+
+  layers  which layer cut to use: the option whose answer text the
+          reader finds most likely, with thinking off, through a mask
+          on the whole record, on patients that the test does not read
+  cut     a store of each test patient at the bytes of its cartridge
+  answer  the panel answers through a store, or with no record
+
+The ``answer`` sampler runs a batch of questions after one prefix. Its
+attention mask closes the rows that a store does not hold in a head,
+the padding of shorter prompts, and later tokens.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+
+from . import headstore as H
+from . import kvpath as K
+from . import recon as C
+from .train import load_reader
+
+HERE = Path(__file__).resolve().parents[1] / "cartridges_cas" / "scripts"
+sys.path.insert(0, str(HERE))
+import cas_eval_table15 as ev  # noqa: E402
+
+CODER = "k8v4r"
+
+
+def patients(path, ids, max_q=20):
+    data = json.loads(Path(path).read_text())
+    out = []
+    for pid in ids:
+        row = data[pid]
+        qs = [
+            SimpleNamespace(question_id=f"{pid}_{q['No']}", **q)
+            for q in row["questions"][:max_q]
+        ]
+        record = "\n\n".join(row["texts"].values())
+        out.append(SimpleNamespace(patient_id=pid, record=record, questions=qs))
+    return out
+
+
+def render(tok, record, body, think):
+    return tok.apply_chat_template(
+        [
+            {"role": "system", "content": ev.SYSTEM_PROMPT},
+            {"role": "user", "content": f"{record}\n\n{body}"},
+        ],
+        tokenize=False,
+        add_generation_prompt=True,
+        enable_thinking=think,
+    )
+
+
+def layout(tok, record, bodies, think=True):
+    """The source tokens, its template rows, and the tokens of every
+    prompt that follow the source. The source is the longest run of
+    tokens that every prompt shares and that ends inside the record:
+    the tokenizer can join the last characters of the record with the
+    text after it, and those tokens then belong to each prompt."""
+    first = render(tok, record, bodies[0], think)
+    assert first.count(record) == 1, "record not rendered exactly once"
+    lo = first.index(record)
+    hi = lo + len(record)
+    enc = tok(first, add_special_tokens=False, return_offsets_mapping=True)
+    full, spans = list(enc["input_ids"]), [tuple(x) for x in enc["offset_mapping"]]
+    n = sum(1 for a, b in spans if b <= hi)
+    prompts = []
+    for body in bodies:
+        ids = tok(render(tok, record, body, think), add_special_tokens=False)
+        ids = list(ids["input_ids"])
+        same = next((k for k, (a, b) in enumerate(zip(ids, full)) if a != b), len(ids))
+        n = min(n, same)
+        prompts.append(ids)
+    assert hi - spans[n - 1][1] < 8, "the source ends far from the record end"
+    block = full[:n]
+    protected = [i for i in range(n) if not (spans[i][0] < hi and spans[i][1] > lo)]
+    assert protected and protected[0] == 0, "first row is not a template row"
+    return block, protected, [ids[n:] for ids in prompts]
+
+
+def repeat_ids(tok, block, protected):
+    """The request to repeat the record, then the record as the reply."""
+    request = tok(
+        f"\n\n{C.REQUEST}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+        add_special_tokens=False,
+    )["input_ids"]
+    keep = set(protected)
+    return request + [t for i, t in enumerate(block) if i not in keep]
+
+
+def unique(q):
+    options = [q.answer_a, q.answer_b, q.answer_c, q.answer_d, q.answer_e]
+    return sum(ev._norm(o) == ev._norm(q.correct) for o in options) == 1
+
+
+def cart_tokens(path):
+    """Rows that a cartridge file serves: the frozen sink and the trained rows."""
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+    fk = ck.get("frozen_keys") or []
+    sink = torch.as_tensor(getattr(fk[0], "data", fk[0])).shape[2] if fk else 0
+    tk = ck["trainable_keys"][0]
+    return sink + torch.as_tensor(getattr(tk, "data", tk)).shape[2]
+
+
+def kv_bytes(model, rows):
+    """Bytes of ``rows`` rows of the reader's cache at 16 bits."""
+    c = model.config
+    dim = getattr(c, "head_dim", c.hidden_size // c.num_attention_heads)
+    return rows * c.num_hidden_layers * c.num_key_value_heads * dim * 2 * 2
+
+
+def cond(layers, cells, heads):
+    """The grid rule that keeps ``cells`` cells in layers 0 to ``layers``."""
+    rows = cells // (heads * layers)
+    return f"0-{layers}:{rows}@grid{heads}"
+
+
+@torch.no_grad()
+def prefill(model, ids):
+    """``K.full_prefix`` without the output layer, whose logits for a
+    long record do not fit next to an 8B reader on a 24 GB card."""
+    from transformers import DynamicCache
+
+    cache = DynamicCache()
+    model.model(
+        input_ids=torch.tensor([ids], device=model.device),
+        past_key_values=cache,
+        position_ids=torch.arange(len(ids), device=model.device)[None],
+        use_cache=True,
+    )
+    layers = [K._layer(cache, i) for i in range(model.config.num_hidden_layers)]
+    return K.Prefix(layers, torch.arange(len(ids)), len(ids))
+
+
+def chat_ids(tok, user, think):
+    ids = tok.apply_chat_template(
+        [
+            {"role": "system", "content": ev.SYSTEM_PROMPT},
+            {"role": "user", "content": user},
+        ],
+        tokenize=True,
+        add_generation_prompt=True,
+        enable_thinking=think,
+    )
+    if not isinstance(ids, list):
+        ids = list(ids["input_ids"])
+    return [int(t) for t in ids]
+
+
+def source_and_scores(model, tok, record, bodies, chunk, think=True):
+    block, protected, conts = layout(tok, record, bodies, think)
+    source = prefill(model, block)
+    t0 = time.time()
+    scores = C.recon_scores(model, source, repeat_ids(tok, block, protected), chunk)
+    return block, protected, conts, source, scores, time.time() - t0
+
+
+def option_ids(tok, q):
+    options = [q.answer_a, q.answer_b, q.answer_c, q.answer_d, q.answer_e]
+    return [
+        tok(f"<answer> {o} </answer>", add_special_tokens=False)["input_ids"]
+        for o in options
+    ]
+
+
+def option_pick(model, prefix, ids, replies):
+    """The option whose answer the reader gives the highest mean
+    log-probability, with thinking off, as the panel's answer reads."""
+    best = []
+    for r in replies:
+        logits = K.forward(model, prefix, ids + r)[0][len(ids) - 1 : -1].float()
+        lp = torch.log_softmax(logits, -1).gather(
+            1, torch.tensor(r, device=logits.device)[:, None]
+        )
+        best.append(float(lp.mean()))
+    return int(torch.tensor(best).argmax()), best
+
+
+def cmd_layers(args):
+    tok, model, _ = load_reader(args.model, args.revision, args.device)
+    heads = model.config.num_key_value_heads
+    cuts = [int(x) for x in args.layer_cuts.split(",")]
+    out = {"args": vars(args), "patients": {}, "rows": []}
+    for p in patients(args.data, args.patients.split(), args.max_q):
+        # a question whose right text matches two options has no single answer
+        p.questions = [q for q in p.questions if unique(q)]
+        bodies = [ev.user_prompt(q) for q in p.questions]
+        block, protected, conts, source, scores, secs = source_and_scores(
+            model, tok, p.record, bodies, args.chunk, think=False
+        )
+        alone = [chat_ids(tok, b, False) for b in bodies]
+        rows = len(block) // 20
+        cells = int((kv_bytes(model, rows) - kv_bytes(model, len(protected))) / 196)
+        conds = {"none": None, "full": "full"}
+        conds.update({f"L{n}": cond(n, cells, heads) for n in cuts})
+        entry = out["patients"][p.patient_id] = {
+            "rows": len(block),
+            "template_rows": len(protected),
+            "cart_rows": rows,
+            "cells": cells,
+            "conds": conds,
+            "repeat_seconds": round(secs, 1),
+            "right": {},
+        }
+        for name, c in conds.items():
+            prefix = None if c is None else source
+            if c not in (None, "full"):
+                keep = C.cond_mask(c, scores, protected)
+                prefix = K.Prefix(source.layers, None, source.start, band=keep)
+            right = 0
+            for k, q in enumerate(p.questions):
+                ids = alone[k] if prefix is None else conts[k]
+                pick, lp = option_pick(model, prefix, ids, option_ids(tok, q))
+                gold = ev.correct_index(q)
+                right += pick == gold
+                out["rows"].append(
+                    {
+                        "patient": p.patient_id,
+                        "question": q.question_id,
+                        "condition": name,
+                        "gold": gold,
+                        "pick": pick,
+                        "correct": pick == gold,
+                        "logprob": [round(x, 4) for x in lp],
+                    }
+                )
+            entry["right"][name] = right
+            print("LAYERS", p.patient_id, name, c, right, len(conts), flush=True)
+        del source, scores
+        torch.cuda.empty_cache()
+        Path(args.out).write_text(json.dumps(out, indent=1))
+    total = {}
+    for e in out["patients"].values():
+        for name, n in e["right"].items():
+            total[name] = total.get(name, 0) + n
+    out["total"] = total
+    Path(args.out).write_text(json.dumps(out, indent=1))
+    print("LAYERS total", json.dumps(total), flush=True)
+
+
+def cmd_cut(args):
+    tok, model, _ = load_reader(args.model, args.revision, args.device)
+    heads = model.config.num_key_value_heads
+    carts = dict(kv.split("=", 1) for kv in args.carts.split())
+    root = Path(args.out)
+    root.mkdir(parents=True, exist_ok=True)
+    index = {"args": vars(args), "stores": {}}
+    for p in patients(args.data, args.patients.split(), args.max_q):
+        bodies = [ev.user_prompt(q) for q in p.questions]
+        block, protected, conts, source, scores, secs = source_and_scores(
+            model, tok, p.record, bodies, args.chunk
+        )
+        n = cart_tokens(carts[p.patient_id])
+        target = kv_bytes(model, n)
+        entry = index["stores"][p.patient_id] = {
+            "rows": len(block),
+            "template_rows": len(protected),
+            "cart_rows": n,
+            "cart_bytes": target,
+            "repeat_seconds": round(secs, 1),
+            "scores_sha256": hashlib.sha256(
+                scores.contiguous().numpy().tobytes()
+            ).hexdigest(),
+            "conts": conts,
+            "files": {},
+        }
+        for layers in [int(x) for x in args.layer_cuts.split(",")]:
+            # set the cell count from the bytes of a first cut, then
+            # correct it from the bytes of the last one
+            cells, size = 100_000, None
+            for _ in range(4):
+                c = cond(layers, cells, heads)
+                keep = C.cond_mask(c, scores, protected)
+                t = H.cut(source, keep, protected, CODER)
+                size = sum(v.numel() * v.element_size() for v in t.values())
+                if 0.98 * target <= size <= 0.995 * target:
+                    break
+                per = H.cell_bytes(t) / int(t["counts"].sum())
+                cells += int((0.99 * target - size) / per)
+            path = root / p.patient_id / f"L{layers}.{CODER}.safetensors"
+            path.parent.mkdir(exist_ok=True)
+            digest = H.save(path, t, {"condition": c, "coder": CODER})
+            size = path.stat().st_size
+            assert 0.97 * target <= size <= target, (p.patient_id, layers, size, target)
+            entry["files"][f"L{layers}"] = {
+                "file": str(path.relative_to(root)),
+                "condition": c,
+                "sha256": digest,
+                "file_bytes": size,
+                "head_cells": int(t["counts"].sum()),
+                "largest_head": int(t["counts"].max()),
+                "layer_cells": t["counts"].sum(1).tolist(),
+            }
+            # the store reads as the mask of its cells on the whole record,
+            # and the batch sampler reads the store as one prompt alone does
+            masked = K.Prefix(source.layers, None, source.start, band=keep)
+            prefix = H.to_prefix(t, CODER, model.device, layer_rows=True)
+            got = entry["files"][f"L{layers}"]
+            same, worst = [], 0.0
+            for ids in conts[:2]:
+                want = K.forward(model, masked, ids)[0].float()
+                have = K.forward(model, prefix, ids)[0].float()
+                same.append(float((want.argmax(-1) == have.argmax(-1)).float().mean()))
+                worst = max(worst, float((want - have).abs().max()))
+            got["mask_same_top"] = [round(x, 4) for x in same]
+            got["mask_largest"] = round(worst, 3)
+            batch = []
+            sample(model, prefix, conts[:3], [0, 1, 2], 1, set(), logits_out=batch)
+            alone, apart = [], 0.0
+            for j, ids in enumerate(conts[:3]):
+                one = K.forward(model, prefix, ids)[0][-1].float().cpu()
+                alone.append(int(one.argmax()) == int(batch[0][j].argmax()))
+                apart = max(apart, float((one - batch[0][j]).abs().max()))
+            got["batch_same_top"] = alone
+            got["batch_largest"] = round(apart, 3)
+            assert min(same) >= 0.9 and all(alone) and apart <= 2.0, got
+            print(
+                "CUT",
+                p.patient_id,
+                c,
+                "bytes",
+                size,
+                "of",
+                target,
+                "cells",
+                int(t["counts"].sum()),
+                "mask",
+                got["mask_same_top"],
+                round(worst, 3),
+                "batch",
+                round(apart, 3),
+                flush=True,
+            )
+            del prefix
+        del source, scores
+        torch.cuda.empty_cache()
+        (root / "index.json").write_text(json.dumps(index, indent=1))
+    print("CUT", len(index["stores"]), "patients", flush=True)
+
+
+@contextmanager
+def batch_mask(model, bands, state):
+    """Attention masks for a batch that reads one prefix. ``bands`` holds
+    a [key-value heads, rows] bool tensor for each layer (the prefix
+    rows that the layer reads in each head). ``state["keep"]`` is the
+    [batch, columns] bool of the rows after the prefix that are real
+    tokens, through the tokens of this step."""
+    heads = model.config.num_attention_heads
+    cols = [b.repeat_interleave(heads // b.shape[0], 0) for b in bands]
+
+    def hook(i):
+        def fn(module, args, kwargs):
+            h = args[0] if args else kwargs["hidden_states"]
+            b, t = h.shape[:2]
+            keep = state["keep"]
+            s = keep.shape[1]
+            later = torch.ones(t, s, dtype=torch.bool, device=h.device).tril(s - t)
+            after = (keep[:, None, None, :] & later[None, None]).expand(b, heads, t, s)
+            before = cols[i][None, :, None, :].expand(b, heads, t, -1)
+            ok = torch.cat([before, after], dim=-1)
+            mask = torch.zeros(ok.shape, dtype=h.dtype, device=h.device)
+            kwargs["attention_mask"] = mask.masked_fill_(~ok, torch.finfo(h.dtype).min)
+            return args, kwargs
+
+        return fn
+
+    handles = [
+        layer.register_forward_pre_hook(hook(i), with_kwargs=True)
+        for i, layer in enumerate(model.model.layers)
+    ]
+    try:
+        yield
+    finally:
+        for h in handles:
+            h.remove()
+
+
+def prefix_bands(model, prefix):
+    if prefix is None:
+        kv = model.config.num_key_value_heads
+        empty = torch.ones(kv, 0, dtype=torch.bool, device=model.device)
+        return [empty] * model.config.num_hidden_layers, 0
+    out = []
+    for i, (k, _) in enumerate(prefix.layers):
+        band = prefix.band[i] if isinstance(prefix.band, list) else None
+        if band is None:
+            band = torch.ones(k.shape[1], k.shape[2], dtype=torch.bool)
+        assert band.shape == (k.shape[1], k.shape[2]), (i, band.shape, k.shape)
+        out.append(band.to(model.device))
+    return out, prefix.start
+
+
+def draw(probs, gen, top_k, top_p):
+    """Top-k, then nucleus, as the panel's sampler draws."""
+    vals, idx = torch.topk(probs, min(top_k, probs.numel()))
+    keep = (torch.cumsum(vals, dim=-1) - vals) < top_p
+    keep[0] = True
+    vals = vals * keep
+    return int(idx[torch.multinomial(vals / vals.sum(), 1, generator=gen)])
+
+
+@torch.no_grad()
+def sample(
+    model,
+    prefix,
+    prompts,
+    seeds,
+    cap,
+    eos,
+    temperature=0.6,
+    top_k=20,
+    top_p=0.95,
+    logits_out=None,
+):
+    """Sampled continuations of ``prompts`` after one prefix, as one
+    batch. Prompts are padded on the left; every real token keeps its
+    own position. With ``logits_out`` a list, the first step's logits
+    are appended to it and nothing is sampled."""
+    from transformers import DynamicCache
+
+    dev = model.device
+    bands, start = prefix_bands(model, prefix)
+    b, width = len(prompts), max(len(p) for p in prompts)
+    cache = DynamicCache()
+    if prefix is not None:
+        for i, (k, v) in enumerate(prefix.layers):
+            cache.update(
+                k.expand(b, -1, -1, -1).contiguous(),
+                v.expand(b, -1, -1, -1).contiguous(),
+                i,
+            )
+    phys = prefix.rows if prefix is not None else 0
+    x = torch.zeros(b, width, dtype=torch.long, device=dev)
+    pos = torch.zeros(b, width, dtype=torch.long, device=dev)
+    keep = torch.zeros(b, width, dtype=torch.bool, device=dev)
+    for j, p in enumerate(prompts):
+        pad = width - len(p)
+        x[j, pad:] = torch.tensor(p, device=dev)
+        pos[j, pad:] = torch.arange(start, start + len(p), device=dev)
+        keep[j, pad:] = True
+    nxt = torch.tensor([start + len(p) for p in prompts], device=dev)
+    gens = [torch.Generator().manual_seed(int(s)) for s in seeds]
+    state = {"keep": keep}
+    done, got = [False] * b, [[] for _ in prompts]
+    with batch_mask(model, bands, state):
+        for _ in range(cap):
+            n = x.shape[1]
+            logits = model(
+                input_ids=x,
+                past_key_values=cache,
+                position_ids=pos,
+                cache_position=torch.arange(phys, phys + n, device=dev),
+                use_cache=True,
+                logits_to_keep=1,
+            ).logits[:, -1]
+            if logits_out is not None:
+                logits_out.append(logits.float().cpu())
+                return None
+            phys += n
+            probs = torch.softmax(logits.float() / temperature, dim=-1).cpu()
+            picks = []
+            for j in range(b):
+                t = 0 if done[j] else draw(probs[j], gens[j], top_k, top_p)
+                if not done[j]:
+                    if t in eos:
+                        done[j] = True
+                    else:
+                        got[j].append(t)
+                picks.append(t)
+            if all(done):
+                break
+            x = torch.tensor(picks, device=dev)[:, None]
+            pos = nxt[:, None].clone()
+            nxt = nxt + 1
+            alive = torch.tensor([not d for d in done], device=dev)[:, None]
+            state["keep"] = torch.cat([state["keep"], alive], dim=1)
+    return got
+
+
+def cmd_answer(args):
+    tok, model, _ = load_reader(args.model, args.revision, args.device)
+    eos = set(model.generation_config.eos_token_id)
+    pts = patients(args.data, args.patients.split(), args.max_q)
+    index = (
+        json.loads(Path(args.stores, "index.json").read_text()) if args.stores else None
+    )
+    raw, per, t0, ntok = [], {}, time.time(), 0
+    for p in pts:
+        if index is None:
+            prefix = None
+            prompts = [chat_ids(tok, ev.user_prompt(q), True) for q in p.questions]
+        else:
+            entry = index["stores"][p.patient_id]
+            f = entry["files"][args.layers]
+            t, _ = H.load(Path(args.stores, f["file"]))
+            prefix = H.to_prefix(t, CODER, model.device, layer_rows=True)
+            prompts = entry["conts"]
+        # the runs of one question answer at similar length, so a batch
+        # of them waits less for its longest answer
+        jobs = [(run, k) for k in range(len(p.questions)) for run in range(args.runs)]
+        for at in range(0, len(jobs), args.batch):
+            part = jobs[at : at + args.batch]
+            seeds = [args.seed * 1_000_000 + run * 10_000 + k for run, k in part]
+            got = sample(
+                model, prefix, [prompts[k] for _, k in part], seeds, args.cap, eos
+            )
+            for (run, k), ids in zip(part, got):
+                q = p.questions[k]
+                text = tok.decode(ids, skip_special_tokens=True)
+                correct, tag = ev.score_response(text, q)
+                ntok += len(ids)
+                per.setdefault(p.patient_id, {}).setdefault(run, []).append(
+                    (correct, tag)
+                )
+                raw.append(
+                    dict(
+                        run=run,
+                        patient=p.patient_id,
+                        qid=q.question_id,
+                        correct=correct,
+                        tag_found=tag,
+                        n_tokens=len(ids),
+                        text=text,
+                    )
+                )
+            print(
+                "ANSWER",
+                p.patient_id,
+                at + len(part),
+                len(jobs),
+                f"{time.time() - t0:.0f}s",
+                flush=True,
+            )
+            Path(args.out + ".raw.json").write_text(json.dumps(raw))
+        del prefix
+        torch.cuda.empty_cache()
+    summary = {
+        pid: ev.aggregate(
+            [
+                (sum(c for c, _ in r), len(r), sum(1 for _, g in r if not g))
+                for _, r in sorted(runs.items())
+            ]
+        )
+        for pid, runs in per.items()
+    }
+    for pid, s in summary.items():
+        print(f"ANSWER,{pid},acc={s['acc_mean']:.4f}+/-{s['acc_std']:.4f}", flush=True)
+    res = dict(
+        args=vars(args),
+        generate_s=round(time.time() - t0, 1),
+        generated_tokens=ntok,
+        summary=summary,
+    )
+    Path(args.out).write_text(json.dumps(res, indent=1))
+    peak = torch.cuda.max_memory_allocated() / 2**30 if torch.cuda.is_available() else 0
+    print(
+        "ANSWER_DONE",
+        f"{time.time() - t0:.0f}s",
+        ntok,
+        f"peak {peak:.1f} GiB",
+        flush=True,
+    )
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("layers", "cut", "answer"):
+        p = sub.add_parser(name)
+        p.add_argument("--data", required=True, help="LongHealth benchmark_v5.json")
+        p.add_argument("--patients", required=True)
+        p.add_argument("--max-q", type=int, default=20)
+        p.add_argument("--model", required=True)
+        p.add_argument("--revision", required=True)
+        p.add_argument("--device", default="cuda")
+        p.add_argument("--out", required=True)
+    for name in ("layers", "cut"):
+        sub.choices[name].add_argument("--layer-cuts", required=True)
+        sub.choices[name].add_argument("--chunk", type=int, default=256)
+    sub.choices["cut"].add_argument("--carts", required=True, metavar="PID=PATH ...")
+    p = sub.choices["answer"]
+    p.add_argument("--stores", default="", help="cut output; none: no record")
+    p.add_argument("--layers", default="")
+    p.add_argument("--runs", type=int, default=3)
+    p.add_argument("--cap", type=int, default=4096)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--batch", type=int, default=4)
+    args = ap.parse_args()
+    torch.set_grad_enabled(False)
+    {"layers": cmd_layers, "cut": cmd_cut, "answer": cmd_answer}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()
