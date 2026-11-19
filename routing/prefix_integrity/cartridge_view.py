@@ -42,15 +42,18 @@ def dtype_bytes(dtype: str) -> int:
     return _DTYPE_BYTES.get(str(dtype).lower().replace("torch.", ""), 2)
 
 
-def _resolve(path: str):
+def _resolve(path: str, *, require_tensors: bool = True):
     """Return (cartridge_pt_path, meta_path_or_None, prefix_ids_path_or_None)."""
     if os.path.isdir(path):
         pt = os.path.join(path, "cartridge.pt")
         if not os.path.exists(pt):
             cands = [f for f in os.listdir(path) if f.endswith(".pt")]
-            if not cands:
+            if not cands and (
+                require_tensors or not os.path.isfile(os.path.join(path, "meta.json"))
+            ):
                 raise FileNotFoundError(f"no .pt in cartridge dir {path}")
-            pt = os.path.join(path, sorted(cands)[0])
+            if cands:
+                pt = os.path.join(path, sorted(cands)[0])
         meta = os.path.join(path, "meta.json")
         ids = os.path.join(path, "prefix_token_ids.json")
         return (
@@ -102,7 +105,7 @@ def load_identity(path: str, block_size: int = 16) -> PrefixIdentity:
     """Build PrefixIdentity from meta.json when present (no torch), else by
     inspecting the saved tensors.
     """
-    pt, meta_path, ids_path = _resolve(path)
+    pt, meta_path, ids_path = _resolve(path, require_tensors=False)
     meta = None
     if meta_path:
         with open(meta_path) as f:

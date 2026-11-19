@@ -14,12 +14,13 @@ feeds the same invariant gate via kl / top1_agreement.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Optional
 
 from . import metrics as M
 from .adapters import load_adapter
 from .cartridge_view import dtype_bytes, load_identity
-from .datatypes import BlockManifest, PrefixIntegrityResult
+from .datatypes import BlockManifest, BlockStatus, PrefixIntegrityResult
 from .invariants import InvariantInput, Thresholds, evaluate
 
 
@@ -39,21 +40,56 @@ def _manifest(adapter, request, num_blocks, budget_k, block_size):
     """
     fn = getattr(adapter, "manifest", None)
     if callable(fn):
-        return fn(request, num_blocks, budget_k, block_size)
-    sel = adapter.select_blocks(request, num_blocks, budget_k)
-    return BlockManifest.from_selected(num_blocks, sel, block_size=block_size)
+        man = fn(deepcopy(request), num_blocks, budget_k, block_size)
+    else:
+        sel = adapter.select_blocks(deepcopy(request), num_blocks, budget_k)
+        man = BlockManifest.from_selected(num_blocks, sel, block_size=block_size)
+    if not isinstance(man, BlockManifest):
+        raise TypeError("adapter must return a BlockManifest")
+    if man.num_blocks != num_blocks or man.block_size != block_size:
+        raise ValueError("adapter manifest geometry differs from the input prefix")
+    # Validate again and snapshot lists: an adapter may mutate/reuse its manifest
+    # instance on its next call. Earlier observations must remain unchanged.
+    return BlockManifest(
+        num_blocks=man.num_blocks,
+        status=list(man.status),
+        selected=list(man.selected),
+        block_size=man.block_size,
+        retained_positions=(
+            list(man.retained_positions) if man.retained_positions is not None else None
+        ),
+    )
 
 
 def _digest(man: BlockManifest) -> str:
-    """Content digest of a manifest: the kept blocks plus which are partial.
-    Two manifests that keep the same blocks but differ in partial pattern hash
-    differently, so a token-level method that shifts its cut is seen as a new
-    stored object.
+    """Hash observed geometry and selection, not unobserved KV payload bytes.
+
+    Whole blocks imply their token positions. Partial blocks need an explicit
+    token mask to distinguish different selections inside the same block.
+    Per-head layouts and transformed tensor content are outside this digest.
     """
     import hashlib
+    import json
 
-    sig = ",".join(f"{b}:{man.status[b].value[0]}" for b in sorted(set(man.selected)))
-    return hashlib.sha256(sig.encode()).hexdigest()[:16]
+    partial_positions = None
+    if man.retained_positions is not None:
+        partial_positions = [
+            token
+            for token in man.retained_positions
+            if man.status[token // man.block_size] == BlockStatus.PARTIAL
+        ]
+    elif BlockStatus.PARTIAL not in man.status:
+        partial_positions = []
+    sig = {
+        "num_blocks": man.num_blocks,
+        "block_size": man.block_size,
+        "selected": man.selected,
+        "status": [st.value for st in man.status],
+        "partial_positions": partial_positions,
+    }
+    return hashlib.sha256(
+        json.dumps(sig, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def run_validate(
@@ -67,6 +103,8 @@ def run_validate(
     adapter_config: Optional[dict] = None,
     thresholds: Optional[Thresholds] = None,
     semantic: Optional[dict] = None,
+    *,
+    adapter=None,
 ) -> dict:
     """Run the selector-mode integrity suite. `queries` is a list of dicts with
     at least an 'id' or 'query'. `semantic` optionally carries {kl, top1,
@@ -76,7 +114,10 @@ def run_validate(
 
     identity = load_identity(cartridge, block_size=block_size)
     num_blocks = identity.num_blocks
-    adapter = load_adapter(adapter_spec, adapter_config)
+    if adapter is None:
+        adapter = load_adapter(adapter_spec, adapter_config)
+    elif adapter_config is not None:
+        raise ValueError("adapter_config cannot accompany an instantiated adapter")
     policy, cache_key_fields, custom_restore, shape_preserved = _adapter_decl(adapter)
 
     pin = parse_pins(pins) or (1, 2, 0)
@@ -89,18 +130,25 @@ def run_validate(
     per_query_manifests = []
     per_query_selected = []
     per_query_digests = []
+    per_query_observed_digests = []
     same_query_digest_counts = []
+    token_positions_observed = True
     for q in queries:
         digs = set()
         man0 = None
         for _ in range(max(1, repeats)):
             man = _manifest(adapter, q, num_blocks, budget_k, block_size)
             digs.add(_digest(man))
+            token_positions_observed = token_positions_observed and (
+                man.retained_positions is not None
+                or BlockStatus.PARTIAL not in man.status
+            )
             if man0 is None:
                 man0 = man
         per_query_manifests.append(man0)
         per_query_selected.append(sorted(set(man0.selected)))
-        per_query_digests.append(sorted(digs)[0])
+        per_query_digests.append(_digest(man0))
+        per_query_observed_digests.append(sorted(digs))
         same_query_digest_counts.append(len(digs))
 
     manifest_stab = M.manifest_stability(per_query_selected)
@@ -200,8 +248,23 @@ def run_validate(
         "violations": result.violations,
         "warnings": result.warnings,
         "recommendations": result.recommendations,
+        "observation_granularity": (
+            "token_positions" if token_positions_observed else "block_status_only"
+        ),
         "block_survival": M.block_survival_rows(rep),
         "per_query_selected": per_query_selected,
+        "per_query_manifests": [
+            {
+                "num_blocks": man.num_blocks,
+                "block_size": man.block_size,
+                "selected": man.selected,
+                "status": [st.value for st in man.status],
+                "retained_positions": man.retained_positions,
+            }
+            for man in per_query_manifests
+        ],
+        "per_query_manifest_digests": per_query_digests,
+        "per_query_observed_manifest_digests": per_query_observed_digests,
     }
 
 

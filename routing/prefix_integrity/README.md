@@ -19,6 +19,15 @@ boundaries, so it is a cheap, reproducible prefix object you can run an algorith
 against without rerunning prefill. It does not require LMCache or distributed
 serving.
 
+## Algorithm registry and MCP service
+
+The optional [CPU evaluation service](SERVICE.md) adds versioned algorithm
+registrations, bounded workers, saved evidence, and a local MCP interface.
+New adapters use the same tools without changing the transport. Registrations
+distinguish synthetic controls, design emulations and actual implementations.
+The service does not turn the existing emulations into paper reproductions or
+launch model-quality evaluations.
+
 ## What it measures
 
 The harness runs a candidate algorithm against a cartridge in one of three

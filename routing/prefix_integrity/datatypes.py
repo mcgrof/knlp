@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from numbers import Integral
 from typing import Optional
 
 
@@ -95,12 +96,50 @@ class BlockManifest:
     status: list  # list[BlockStatus], length == num_blocks
     selected: list  # list[int], block ids kept/loaded (subset of range)
     block_size: int = 1
+    # Exact original token positions, when supplied by a token selector. A block
+    # status alone cannot distinguish two different cuts of one partial block.
+    retained_positions: Optional[list] = None
 
     def __post_init__(self):
+        _dimension(self.num_blocks, "num_blocks", minimum=0)
+        _dimension(self.block_size, "block_size", minimum=1)
         if len(self.status) != self.num_blocks:
             raise ValueError(
                 f"status length {len(self.status)} != num_blocks {self.num_blocks}"
             )
+        self.status = [BlockStatus(st) for st in self.status]
+        self.selected = _indices(self.selected, self.num_blocks, "selected blocks")
+        if len(set(self.selected)) != len(self.selected):
+            raise ValueError("selected blocks must be unique")
+        expected = {b for b, st in enumerate(self.status) if st != BlockStatus.MISSING}
+        if set(self.selected) != expected:
+            raise ValueError("selected blocks do not match non-missing block statuses")
+        if self.retained_positions is not None:
+            positions = _indices(
+                self.retained_positions,
+                self.num_blocks * self.block_size,
+                "retained token positions",
+            )
+            if len(set(positions)) != len(positions):
+                raise ValueError("retained token positions must be unique")
+            self.retained_positions = sorted(positions)
+            counts = [0] * self.num_blocks
+            for token in positions:
+                counts[token // self.block_size] += 1
+            expected_status = [
+                (
+                    BlockStatus.MISSING
+                    if count == 0
+                    else (
+                        BlockStatus.INTACT
+                        if count == self.block_size
+                        else BlockStatus.PARTIAL
+                    )
+                )
+                for count in counts
+            ]
+            if self.status != expected_status:
+                raise ValueError("retained token positions do not match block statuses")
 
     def count(self, st: BlockStatus) -> int:
         return sum(1 for s in self.status if s == st)
@@ -108,9 +147,12 @@ class BlockManifest:
     @classmethod
     def from_selected(cls, num_blocks: int, selected, block_size: int = 1):
         """Selector that keeps a set of whole blocks: kept=INTACT, rest=MISSING."""
-        sel = sorted(set(int(b) for b in selected))
+        _dimension(num_blocks, "num_blocks", minimum=0)
+        _dimension(block_size, "block_size", minimum=1)
+        sel = sorted(set(_indices(selected, num_blocks, "selected blocks")))
+        selected_set = set(sel)
         status = [
-            BlockStatus.INTACT if b in set(sel) else BlockStatus.MISSING
+            BlockStatus.INTACT if b in selected_set else BlockStatus.MISSING
             for b in range(num_blocks)
         ]
         return cls(
@@ -125,7 +167,11 @@ class BlockManifest:
         block partial = some but not all retained
         block missing = none retained
         """
-        kept = set(int(t) for t in kept_tokens)
+        _dimension(num_blocks, "num_blocks", minimum=0)
+        _dimension(block_size, "block_size", minimum=1)
+        kept = set(
+            _indices(kept_tokens, num_blocks * block_size, "retained token positions")
+        )
         status = []
         selected = []
         for b in range(num_blocks):
@@ -144,7 +190,25 @@ class BlockManifest:
             status=status,
             selected=selected,
             block_size=block_size,
+            retained_positions=sorted(kept),
         )
+
+
+def _dimension(value, name, minimum):
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+
+
+def _indices(values, limit, name):
+    result = list(values)
+    if any(
+        isinstance(value, bool)
+        or not isinstance(value, Integral)
+        or not 0 <= value < limit
+        for value in result
+    ):
+        raise ValueError(f"{name} must contain integer indices in [0, {limit})")
+    return [int(value) for value in result]
 
 
 @dataclass

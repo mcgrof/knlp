@@ -270,8 +270,9 @@ _BUILTINS = {
 
 def load_adapter(spec: str, config: Optional[dict] = None):
     """Resolve an adapter from a built-in name or a 'package.module:factory'
-    spec. The factory is called with **config (filtered to its needs by the
-    caller). Built-ins that need args (kri_prior) read them from config.
+    spec. The factory receives **config. Unknown parameters and constructor
+    errors propagate: silently replacing requested settings with defaults can
+    make an evaluation describe a different algorithm than the caller asked for.
     """
     config = config or {}
     if ":" in spec:
@@ -282,18 +283,12 @@ def load_adapter(spec: str, config: Optional[dict] = None):
     key = spec.lower()
     if key in _BUILTINS:
         ctor = _BUILTINS[key]
-        try:
-            return ctor(**config) if config else ctor()
-        except TypeError:
-            return ctor()
+        return ctor(**config) if config else ctor()
     # Published-method library (SnapKV, H2O, StreamingLLM, ...).
     from .library_adapters import LIBRARY
 
     if key in LIBRARY:
         ctor = LIBRARY[key]
-        try:
-            return ctor(**config) if config else ctor()
-        except TypeError:
-            return ctor()
+        return ctor(**config) if config else ctor()
     known = sorted(_BUILTINS) + sorted(LIBRARY)
     raise KeyError(f"unknown adapter '{spec}'; known: {known}")

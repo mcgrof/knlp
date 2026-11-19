@@ -1,0 +1,2 @@
+-r requirements-service.txt
+mcp==1.29.0
