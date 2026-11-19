@@ -15,7 +15,14 @@ repeat pass of ``recon`` scores the record rows, a cell rule of
           reader finds most likely, with thinking off, through a mask
           on the whole record, on patients that the test does not read
   cut     a store of each test patient at the bytes of its cartridge
-  answer  the panel answers through a store, or with no record
+  answer  the panel answers through a store, a cartridge, or with no
+          record
+
+A cartridge holds its frozen sink and its trained rows at positions 0
+to S-1, and the prompt without the record follows at position S, as
+the vLLM connector serves it. ``cut --cart-coder`` also stores each
+cartridge with the store's coder (the sink stays at 16 bits, as the
+template rows of a store do) and sets the store's bytes to that file.
 
 The ``answer`` sampler runs a batch of questions after one prefix. Its
 attention mask closes the rows that a store does not hold in a head,
@@ -122,6 +129,40 @@ def cart_tokens(path):
     sink = torch.as_tensor(getattr(fk[0], "data", fk[0])).shape[2] if fk else 0
     tk = ck["trainable_keys"][0]
     return sink + torch.as_tensor(getattr(tk, "data", tk)).shape[2]
+
+
+def cart_source(path):
+    """A cartridge as a prefix: the frozen sink, then the trained rows,
+    at positions 0 to S-1, with the prompt at S. Returns the prefix and
+    the sink rows."""
+    ck = torch.load(path, map_location="cpu", weights_only=False)
+
+    def t(x):
+        return torch.as_tensor(getattr(x, "data", x)).to(torch.bfloat16)
+
+    fk, fv = ck.get("frozen_keys") or [], ck.get("frozen_values") or []
+    layers = []
+    for i, (k, v) in enumerate(zip(ck["trainable_keys"], ck["trainable_values"])):
+        if fk:
+            k, v = torch.cat([t(fk[i]), t(k)], 2), torch.cat([t(fv[i]), t(v)], 2)
+        layers.append((t(k), t(v)))
+    sink = t(fk[0]).shape[2] if fk else 0
+    n = layers[0][0].shape[2]
+    return K.Prefix(layers, torch.arange(n), n), list(range(sink))
+
+
+def cart_coded(path, coder):
+    """The tensors of a cartridge stored by ``coder``: every trained
+    row in every head, the sink at 16 bits."""
+    source, sink = cart_source(path)
+    assert sink, "a coded cartridge keeps its sink at 16 bits"
+    keep = torch.ones(len(source.layers), source.rows, dtype=torch.bool)
+    return H.cut(source, keep, sink, coder)
+
+
+def to_device(prefix, device):
+    layers = [(k.to(device), v.to(device)) for k, v in prefix.layers]
+    return K.Prefix(layers, prefix.positions, prefix.start, band=prefix.band)
 
 
 def kv_bytes(model, rows):
@@ -276,6 +317,10 @@ def cmd_cut(args):
         )
         n = cart_tokens(carts[p.patient_id])
         target = kv_bytes(model, n)
+        coded = None
+        if args.cart_coder:
+            coded = cart_coded(carts[p.patient_id], args.cart_coder)
+            target = sum(v.numel() * v.element_size() for v in coded.values())
         entry = index["stores"][p.patient_id] = {
             "rows": len(block),
             "template_rows": len(protected),
@@ -288,6 +333,58 @@ def cmd_cut(args):
             "conts": conts,
             "files": {},
         }
+        if coded is not None:
+            path = root / p.patient_id / f"cart.{args.cart_coder}.safetensors"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            digest = H.save(path, coded, {"coder": args.cart_coder})
+            # the coded cartridge against its 16-bit rows, and the batch
+            # sampler against one read, on cartridge prompts
+            plain, _ = cart_source(carts[p.patient_id])
+            plain = to_device(plain, model.device)
+            prefix = H.to_prefix(coded, args.cart_coder, model.device, layer_rows=True)
+            asked = [chat_ids(tok, b, True) for b in bodies[:3]]
+            same, worst = [], 0.0
+            for ids in asked[:2]:
+                want = K.forward(model, plain, ids)[0].float()
+                have = K.forward(model, prefix, ids)[0].float()
+                same.append(float((want.argmax(-1) == have.argmax(-1)).float().mean()))
+                worst = max(worst, float((want - have).abs().max()))
+            batch = []
+            sample(model, prefix, asked, [0, 1, 2], 1, set(), logits_out=batch)
+            alone, apart = [], 0.0
+            for j, ids in enumerate(asked):
+                one = K.forward(model, prefix, ids)[0][-1].float().cpu()
+                alone.append(int(one.argmax()) == int(batch[0][j].argmax()))
+                apart = max(apart, float((one - batch[0][j]).abs().max()))
+            entry["files"]["cart"] = {
+                "file": str(path.relative_to(root)),
+                "kind": "cart",
+                "coder": args.cart_coder,
+                "sha256": digest,
+                "file_bytes": target,
+                "cart_16bit_bytes": kv_bytes(model, n),
+                "cart_same_top": [round(x, 4) for x in same],
+                "cart_largest": round(worst, 3),
+                "batch_same_top": alone,
+                "batch_largest": round(apart, 3),
+            }
+            assert all(alone) and apart <= 2.0, entry["files"]["cart"]
+            print(
+                "CART",
+                p.patient_id,
+                args.cart_coder,
+                "bytes",
+                target,
+                "of",
+                kv_bytes(model, n),
+                "16-bit",
+                [round(x, 4) for x in same],
+                round(worst, 3),
+                "batch",
+                round(apart, 3),
+                flush=True,
+            )
+            del plain, prefix, coded
         for layers in [int(x) for x in args.layer_cuts.split(",")]:
             # set the cell count from the bytes of a first cut, then
             # correct it from the bytes of the last one
@@ -509,17 +606,23 @@ def cmd_answer(args):
     index = (
         json.loads(Path(args.stores, "index.json").read_text()) if args.stores else None
     )
+    carts = dict(kv.split("=", 1) for kv in args.carts.split())
+    assert not (carts and index), "a store or 16-bit cartridges, not both"
     raw, per, t0, ntok = [], {}, time.time(), 0
     for p in pts:
         if index is None:
             prefix = None
             prompts = [chat_ids(tok, ev.user_prompt(q), True) for q in p.questions]
+            if carts:
+                prefix = to_device(cart_source(carts[p.patient_id])[0], model.device)
         else:
             entry = index["stores"][p.patient_id]
             f = entry["files"][args.layers]
             t, _ = H.load(Path(args.stores, f["file"]))
             prefix = H.to_prefix(t, CODER, model.device, layer_rows=True)
             prompts = entry["conts"]
+            if f.get("kind") == "cart":
+                prompts = [chat_ids(tok, ev.user_prompt(q), True) for q in p.questions]
         # the runs of one question answer at similar length, so a batch
         # of them waits less for its longest answer
         jobs = [(run, k) for k in range(len(p.questions)) for run in range(args.runs)]
@@ -603,9 +706,15 @@ def main():
         sub.choices[name].add_argument("--layer-cuts", required=True)
         sub.choices[name].add_argument("--chunk", type=int, default=128)
     sub.choices["cut"].add_argument("--carts", required=True, metavar="PID=PATH ...")
+    sub.choices["cut"].add_argument(
+        "--cart-coder",
+        default="",
+        help="also store each cartridge so; the store takes its bytes",
+    )
     p = sub.choices["answer"]
     p.add_argument("--stores", default="", help="cut output; none: no record")
-    p.add_argument("--layers", default="")
+    p.add_argument("--layers", default="", help="a cut of the store, or cart")
+    p.add_argument("--carts", default="", help="PID=PATH ...: 16-bit cartridges")
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--cap", type=int, default=4096)
     p.add_argument("--seed", type=int, default=0)
