@@ -310,13 +310,14 @@ def cmd_cut(args):
     root = Path(args.out)
     root.mkdir(parents=True, exist_ok=True)
     index = {"args": vars(args), "stores": {}}
+    assert not (args.cart_coder and args.store_scale != 1.0), "one size rule"
     for p in patients(args.data, args.patients.split(), args.max_q):
         bodies = [ev.user_prompt(q) for q in p.questions]
         block, protected, conts, source, scores, secs = source_and_scores(
             model, tok, p.record, bodies, args.chunk
         )
         n = cart_tokens(carts[p.patient_id])
-        target = kv_bytes(model, n)
+        target = int(kv_bytes(model, n) * args.store_scale)
         coded = None
         if args.cart_coder:
             coded = cart_coded(carts[p.patient_id], args.cart_coder)
@@ -326,6 +327,7 @@ def cmd_cut(args):
             "template_rows": len(protected),
             "cart_rows": n,
             "cart_bytes": target,
+            "store_scale": args.store_scale,
             "repeat_seconds": round(secs, 1),
             "scores_sha256": hashlib.sha256(
                 scores.contiguous().numpy().tobytes()
@@ -710,6 +712,12 @@ def main():
         "--cart-coder",
         default="",
         help="also store each cartridge so; the store takes its bytes",
+    )
+    sub.choices["cut"].add_argument(
+        "--store-scale",
+        type=float,
+        default=1.0,
+        help="the store takes this share of the 16-bit cartridge's bytes",
     )
     p = sub.choices["answer"]
     p.add_argument("--stores", default="", help="cut output; none: no record")
