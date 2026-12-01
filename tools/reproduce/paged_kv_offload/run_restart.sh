@@ -65,9 +65,9 @@
 #                   PKV_ROOT/cache-CONFIG, which this script removes
 #                   before and after the run.
 #   PKV_TRACER_DIR  built checkout of
-#                   https://github.com/SamsungDS/ebpf-syscall, branch
-#                   2026-11-23-nvme-tp-opcode-decode, commit ef6f169 or
-#                   later: it holds nvme_tp_monitor and syscall_monitor
+#                   https://github.com/SamsungDS/ebpf-syscall, main at
+#                   commit ef6f169 or later: it holds nvme_tp_monitor
+#                   and syscall_monitor
 #   PKV_CLIENT_PY   a Python that has the requests package
 #   PKV_ENV_MAX, PKV_ENV_MAX_MAIN, PKV_ENV_VLLM, PKV_ENV_LMCACHE,
 #   PKV_ENV_SGLANG, PKV_ENV_SGLANG_MAIN

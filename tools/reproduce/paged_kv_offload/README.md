@@ -42,8 +42,8 @@ stream uses `fio`.
 Two tracers from [ebpf-syscall](https://github.com/SamsungDS/ebpf-syscall)
 run beside every engine: `nvme_tp_monitor` records each NVMe command
 of one namespace, and `syscall_monitor` records the file calls of the
-serving process tree. Use branch `2026-11-23-nvme-tp-opcode-decode` at
-commit `ef6f169` or later, and build it with `make`. The tracers load
+serving process tree. Use its main branch at commit `ef6f169` or
+later, and build it with `make`. The tracers load
 BPF programs, so the scripts use `sudo -n` to start them, to stop
 them and to hand their output files to the user. That is the only use
 of root in the serving tests. The serving tests use ordinary file I/O
