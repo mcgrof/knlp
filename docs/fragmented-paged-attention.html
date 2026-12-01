@@ -2085,11 +2085,11 @@ environment and on the command line.</p>
   returning user at a time. Every engine gave 23 of 24 there, and the
   same conversation failed in every engine's first pass, so that one
   is the probe. With overlapping requests the check is not equally
-  reliable in every engine: in one of them the exact code changed
-  with request batching, also with no cache tier configured. That is
-  not a storage effect and its cause is not established. The tables
-  for load therefore report waits and restored volume, not answer
-  correctness.</li>
+  reliable in every engine: in one of them the exact code changes
+  when requests share a batch, also with no cache tier configured,
+  and it is right again with one request in a batch. That is not a
+  storage effect. The tables for load therefore report waits and
+  restored volume, not answer correctness.</li>
 <li>We did not compare the bytes delivered to the GPU with the bytes
   each engine stored. Answers, log-probabilities, file digests and
   the damage test support restore correctness without that.</li>
