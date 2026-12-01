@@ -1997,7 +1997,7 @@ in flight between a KV stream and any other stream.</p>
 <tr>
 <td>Linux kernel</td>
 <td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-11-06-dmabuf-io-async-release">2026-11-06-dmabuf-io-async-release</a> at <a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/commit/?id=a7c2fb31d587738afec3fe514f0d2b87eedc80b9">a7c2fb31</a></td>
-<td>Linux 7.3-rc2 with the io_uring DMA-BUF series queued for Linux 7.4, file system support, and patches that let DMA-BUF reads use the drive's largest command, 2 MiB on the raw-device host. Both hosts ran it. Only the tests without host memory need it</td>
+<td>Linux 7.3-rc2 with the io_uring DMA-BUF series queued for Linux 7.4, file system support, and patches that let DMA-BUF reads use the drive's largest command, 2 MiB on the raw-device host. Both hosts ran this branch. The serving runs of the first day and the first object-size runs on the raw drive ran it without its last two patches, which release a DMA-BUF registration without a wait. Only the tests without host memory need it</td>
 </tr>
 <tr>
 <td>Tracers</td>
