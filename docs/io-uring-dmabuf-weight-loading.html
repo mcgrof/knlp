@@ -270,7 +270,7 @@ open kernel modules; we have not run the copier on one.</li>
 <tbody>
 <tr><td>NVIDIA data-center GPUs</td><td>Code path written; not run</td><td>The main deployment target</td></tr>
 <tr><td>arm64 hosts</td><td>The io_uring rings use acquire and release ordering for arm64; not run</td><td>Grace-based systems use arm64</td></tr>
-<tr><td>More than one drive</td><td>Not run</td><td>This is where the value is; see below</td></tr>
+<tr><td>More than one drive</td><td>Not run; the tools are ready (<a href="#several-drives">below</a>)</td><td>This is where the value is; see below</td></tr>
 <tr><td>Several GPUs (tensor parallel)</td><td>Device selection is fixed for every GPU index; not run</td><td>Large models use several GPUs</td></tr>
 <tr><td>PCIe Gen5 drives and GPUs</td><td>Not run</td><td>Twice the bandwidth per drive and per GPU link</td></tr>
 <tr><td>ext4</td><td>Kernel support only on the test branch; the copier was not run on ext4</td><td>A common file system</td></tr>
@@ -347,11 +347,10 @@ loads this four-shard model in 2.11 to 2.14 s, about 70 ms faster;
 <code>nogds</code> is unchanged at 2.27 to 2.36 s. We recommend that
 branch.</span></div>
 <div class="step"><strong>Put the checkpoint on XFS on a PCIe NVMe namespace</strong><span>Only
-PCIe NVMe namespaces implement DMA-BUF I/O today. Software RAID (md),
-device-mapper volumes and NVMe multipath devices do not. To test several
-drives, make one XFS file system on each drive, spread the shard files
-across them, and link them into one model directory with symbolic
-links.</span></div>
+a namespace driven by the NVMe PCI driver implements DMA-BUF I/O today.
+Software RAID (md), device-mapper volumes, NVMe drives behind an HBA or
+RAID controller and NVMe multipath devices refuse it. For several
+drives, see <a href="#several-drives">Testing several drives</a>.</span></div>
 <div class="step"><strong>Install the fastsafetensors branch</strong><span><code>git clone -b 2026-10-28-iouring-dma-buf https://github.com/mcgrof/fastsafetensors</code>
 and then <code>pip install ./fastsafetensors</code> in the Python
 environment that has PyTorch for your GPU. This builds a small C++
@@ -366,6 +365,26 @@ each trial in a new process, and checks every tensor against the file on
 the first trial. Add <code>--readers nogds,dmabuf,gds</code> on an NVIDIA
 system with cuFile to include GPUDirect Storage. The model must fit in
 one GPU with room for two shards.</span></div>
+<div class="step" id="several-drives"><strong>Testing several drives</strong><span>No
+RAID layer can carry DMA-BUF reads, so the loader does the striping.
+Make one XFS file system on each drive. A PCIe switch, a switch
+backplane or a bifurcation adapter is fine: each drive below it is
+still its own NVMe PCI controller. An HBA is not: it presents the
+drives as SCSI disks, which refuse DMA-BUF I/O. Dual-port drives need
+<code>nvme_core.multipath=N</code>. Then run
+<a href="https://github.com/mcgrof/knlp/blob/main/scripts/weight_io/multi_drive.py">multi_drive.py</a>:
+<code>sudo python3 multi_drive.py check /mnt/d0 /mnt/d1 --probe</code> checks
+each file system with a real DMA-BUF read, shows the path to the GPU and
+the PCIe links the drives share, and
+<code>multi_drive.py spread --model /models/M --to /mnt/d0 /mnt/d1 --out /models/M-2drives</code>
+spreads the shards and builds a model directory of links. Run the
+benchmark on that directory with <code>--files-at-once 2</code>: vLLM's
+loading loop reads one shard at a time on one GPU, so without it only
+one drive works at a time. Lift the 128 KiB limit on ordinary NVMe
+commands first, as <a href="#clamp-lifted">described above</a>, or the
+comparison measures that limit instead of the host copy. The
+<a href="https://github.com/mcgrof/knlp/blob/main/scripts/weight_io/README.md#testing-several-drives">README</a>
+has the details.</span></div>
 <div class="step"><strong>Optional: start vLLM with it</strong><span><code>FASTSAFETENSORS_USE_DMABUF=1 FASTSAFETENSORS_DMABUF_STRICT=1 vllm serve MODEL --load-format fastsafetensors</code>.
 Compare the "Model loading took" line and the KV cache size in the log
 with a start without the two variables.</span></div>
@@ -381,8 +400,9 @@ and attach <code>result.json</code>. Please also tell us:</p>
 <li>the CPU architecture (x86-64 or arm64) and the number of GPUs and drives;</li>
 <li>whether each drive and GPU are below the same PCIe switch
 (<code>lspci -tv</code> shows this);</li>
-<li>for a multi-drive run, how you spread the shards and, if you can,
-host memory bandwidth during the load;</li>
+<li>for a multi-drive run, the <code>check.json</code> that
+<code>multi_drive.py check --json</code> writes and, if you can, host
+memory bandwidth during the load;</li>
 <li>the full error text for any reader that failed.</li>
 </ul>
 <p>Failures are useful too: a refused export or registration tells us

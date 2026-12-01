@@ -129,6 +129,104 @@ python3 analyze_intent.py /data/intent > intent_summary.json
 python3 inventory_sizes.py stageA/inventory.jsonl > inventory_sizes.json
 ```
 
+## Testing several drives
+
+On one drive the DMA-BUF copier and the `nogds` reader load equally
+fast once Linux's 128 KiB limit on ordinary NVMe commands is lifted.
+Whether skipping the host copy pays off can only be seen when several
+drives feed one GPU, so that the host copy has more bytes to carry.
+[`multi_drive.py`](multi_drive.py) prepares that test and
+`dmabuf_load_bench.py --files-at-once` runs it.
+
+**Which hardware works.** In the kernel series, the block layer asks
+the disk's driver to set up DMA-BUF I/O, and only the NVMe PCI driver
+(nvme-pci) does. Every other layer refuses the registration with
+`EOPNOTSUPP`:
+
+- software RAID (md) and device-mapper volumes (LVM, dm-raid,
+  dm-crypt);
+- NVMe drives behind a tri-mode HBA (host bus adapter) or a RAID
+  controller. The controller presents them as SCSI disks through its
+  own driver, which has no DMA-BUF support, and a hardware RAID volume
+  hides the drives completely. An HBA does not make the drives
+  transparent to this path; it takes them out of it;
+- NVMe multipath head devices. A dual-port datacenter drive reports
+  several controllers, and with `nvme_core.multipath=Y`, the default
+  in most distributions, the kernel puts a head device on top of the
+  namespace. Boot with `nvme_core.multipath=N` to use the namespace
+  directly;
+- a namespace formatted with protection information (an integrity
+  checksum). Choose an LBA format without metadata;
+- NVMe over TCP, RDMA or Fibre Channel.
+
+A PCIe switch, a switch backplane, a bifurcation adapter or a retimer
+is transparent: each drive below it is still its own nvme-pci
+controller. Because no RAID layer can be used, the loader does the
+striping. Each drive gets its own XFS (or ext4, on a kernel with the
+ext4 patches) file system, the shard files are spread across them,
+and a model directory of symbolic links ties them together.
+
+**Steps.**
+
+```
+# 1. Check each drive's file system. --probe registers a udmabuf (host
+#    memory, no GPU) against a small file and reads it back; it needs
+#    root or access to /dev/udmabuf and the fastsafetensors branch.
+sudo python3 multi_drive.py check /mnt/d0 /mnt/d1 /mnt/d2 /mnt/d3 \
+    --probe --json check.json
+
+# 2. Spread the shards, balanced by bytes, and build a model directory.
+python3 multi_drive.py spread --model /models/Qwen2.5-7B-Instruct \
+    --to /mnt/d0 /mnt/d1 /mnt/d2 /mnt/d3 --out /models/qwen-4drives
+
+# 3. Load it, reading four shards at once, and once more the way vLLM
+#    reads on one GPU (one shard at a time).
+sudo python3 dmabuf_load_bench.py --model /models/qwen-4drives \
+    --files-at-once 4 --trials 3 --out four-at-once.json
+sudo python3 dmabuf_load_bench.py --model /models/qwen-4drives \
+    --trials 3 --out one-at-once.json
+```
+
+`check` reports, for each directory, how the drive is attached, the
+largest DMA-BUF read and ordinary read command, the PCIe link (and
+whether it trained below its maximum), the IOMMU mode, the path to each
+GPU, and the links that several drives share. A shared link caps the
+drives below it: four drives behind one PCIe Gen4 x4 uplink cannot
+deliver more than about 7.9 GB/s together.
+
+`--files-at-once N` matters. fastsafetensors' `ParallelLoader` on one
+GPU reads one shard at a time, so it keeps one drive busy however the
+shards are spread. With `--files-at-once N` the benchmark hands N
+shards at a time to one `SafeTensorsFileLoader`, which submits the
+reads of all N before it waits for any; the shards are ordered so that
+each group comes from different drives. The GPU must hold the model
+plus N shards. With tensor parallelism each rank already reads its own
+shard, so spreading shards across drives helps there without this
+option.
+
+**A fair baseline.** With the IOMMU translating addresses (`DMA` or
+`DMA-FQ` in the check), nvme-pci limits ordinary reads to
+`dma_opt_mapping_size()`, which is 128 KiB with the kernel's IOMMU
+DMA layer, while DMA-BUF reads use the drive's full command size. On
+our test host that limit, not the host copy, gave the copier its
+earlier 7-8% lead on one drive. Lift it
+before comparing: boot with `nvme.lift_dma_opt_clamp=1` on the test
+kernel branch, or with `iommu.passthrough=1`. `check` prints the
+ordinary-read limit it finds.
+
+**What to look at.** Compare each reader's GB/s with the sum of the
+drives' rates and with the GPU's PCIe link. Each trial also records
+`cpu_s`, the CPU time of the loading process and its threads: the
+host-bounce reader spends CPU and memory bandwidth on the copy that
+the copier does not. On one drive, loading a 27 GB checkpoint with the limit
+lifted, both readers took 3.7-3.9 s, and `nogds` used 2.85-2.99 s of
+CPU against 0.18-0.23 s for the copier. If you can, record host memory bandwidth during
+the load with a counter tool such as Intel PCM or AMD uProf. When a
+drive and the GPU sit below the same PCIe switch, the copier's data can
+stay inside the switch, but only if the switch's downstream ports do
+not redirect peer traffic to the CPU (PCIe ACS, often enabled with the
+IOMMU); `lspci -vvv` shows the `ACSCtl` setting.
+
 ## What to publish
 
 A reproducibility claim needs the device's geometry, not its identity:
