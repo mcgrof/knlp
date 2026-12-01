@@ -16,6 +16,16 @@ iterator does on one GPU and copies each tensor into a preallocated
 parameter, as vLLM's model loader does. The model must fit in one GPU
 with room for two shards.
 
+Several drives. ParallelLoader on one GPU reads one shard at a time, so
+it keeps only one drive busy however the shards are spread. With
+--files-at-once N the worker instead hands N shards at a time to one
+SafeTensorsFileLoader, which submits the reads of all N before it waits
+for any, and then copies their tensors into the parameters. Shards are
+ordered so that each group of N takes its files from different block
+devices where it can. The model must then fit in one GPU with room for
+N shards. Spread the shards first with multi_drive.py, which also checks
+that each directory sits on a drive that can do DMA-BUF reads.
+
 Readers:
   nogds   ParallelLoader(nogds=True): host bounce buffers.
   dmabuf  ParallelLoader(nogds=False) with FASTSAFETENSORS_USE_DMABUF=1,
@@ -41,6 +51,7 @@ import hashlib
 import json
 import os
 import platform
+import resource
 import statistics
 import struct
 import subprocess
@@ -172,6 +183,32 @@ def one_file_per_device(files):
     return list(seen.values())
 
 
+def whole_disk(path):
+    node = sysfs_block(path)
+    if node is None:
+        return "?"
+    return (node.parent if (node / "partition").exists() else node).name
+
+
+def interleave_by_device(files):
+    """Order shards so that consecutive shards sit on different drives."""
+    queues = {}
+    for f in files:
+        queues.setdefault(whole_disk(f), []).append(f)
+    out = []
+    while any(queues.values()):
+        for q in queues.values():
+            if q:
+                out.append(q.pop(0))
+    return out
+
+
+def cpu_seconds():
+    """CPU time of this process and all its threads, io_uring workers included."""
+    r = resource.getrusage(resource.RUSAGE_SELF)
+    return r.ru_utime + r.ru_stime
+
+
 def drop_caches():
     os.sync()
     try:
@@ -251,28 +288,36 @@ def worker(args):
     devs = one_file_per_device(files)
     before = [sectors_read(f) for f in devs]
     out["t0_mono_ns"] = time.monotonic_ns()
+    cpu0 = cpu_seconds()
     t0 = time.perf_counter()
-    pl = ParallelLoader(
-        pg=SingleGroup(),
-        hf_weights_files=files,
-        queue_size=0,
-        use_tqdm_on_load=False,
-        device=str(device),
-        nogds=args.reader == "nogds",
-    )
-    if copier_class_of is not None:
-        out["copier"] = copier_class_of(pl.loader.copier_constructor).__name__
-    try:
-        for name, tensor in pl.iterate_weights():
-            params[name].copy_(tensor)
-    finally:
-        pl.close()
+    if args.files_at_once > 1:
+        out["copier"] = load_groups(args, files, device, params, copier_class_of)
+    else:
+        pl = ParallelLoader(
+            pg=SingleGroup(),
+            hf_weights_files=files,
+            queue_size=0,
+            use_tqdm_on_load=False,
+            device=str(device),
+            nogds=args.reader == "nogds",
+        )
+        if copier_class_of is not None:
+            out["copier"] = copier_class_of(pl.loader.copier_constructor).__name__
+        try:
+            for name, tensor in pl.iterate_weights():
+                params[name].copy_(tensor)
+        finally:
+            pl.close()
     sync()
     out["load_s"] = time.perf_counter() - t0
+    out["cpu_s"] = cpu_seconds() - cpu0
     out["t1_mono_ns"] = time.monotonic_ns()
     after = [sectors_read(f) for f in devs]
     if None not in before and None not in after:
         out["drive_bytes_read"] = sum(a - b for a, b in zip(after, before))
+        out["drive_bytes_read_by_device"] = {
+            whole_disk(f): a - b for f, a, b in zip(devs, after, before)
+        }
     out["bytes"] = sum(t.nbytes for t in params.values())
     gc.collect()
     if device.type == "cuda":
@@ -288,6 +333,35 @@ def worker(args):
         out["verified"] = len(params)
         out["mismatched"] = bad
     print("RESULT " + json.dumps(out), flush=True)
+
+
+def load_groups(args, files, device, params, copier_class_of):
+    """Load N shards at a time: all N are submitted before any is waited on.
+
+    Returns the copier's class name, which closing the loader forgets.
+    """
+    from fastsafetensors import SafeTensorsFileLoader, SingleGroup
+
+    loader = SafeTensorsFileLoader(
+        SingleGroup(), str(device), nogds=args.reader == "nogds"
+    )
+    copier = None
+    if copier_class_of is not None:
+        copier = copier_class_of(loader.copier_constructor).__name__
+    try:
+        n = args.files_at_once
+        for i in range(0, len(files), n):
+            loader.add_filenames({0: files[i : i + n]})
+            fb = loader.copy_files_to_device()
+            try:
+                for name in loader.get_keys():
+                    params[name].copy_(fb.get_tensor(name))
+            finally:
+                fb.close()
+                loader.reset()
+    finally:
+        loader.close()
+    return copier
 
 
 # Driver.
@@ -318,6 +392,7 @@ def run_trial(args, reader, ref):
     cold = drop_caches() if args.drop_caches else False
     cmd = [sys.executable, os.path.abspath(__file__), "--worker", reader]
     cmd += ["--device", args.device] + (["--ref", ref] if ref else [])
+    cmd += ["--files-at-once", str(args.files_at_once)]
     r = subprocess.run(cmd + args.files, env=env, capture_output=True, text=True)
     line = next(
         (x for x in r.stdout.splitlines()[::-1] if x.startswith("RESULT ")), None
@@ -344,6 +419,15 @@ def main():
         help="check tensors against the file on the first trial of each "
         "reader (default), on every trial, or never",
     )
+    ap.add_argument(
+        "--files-at-once",
+        type=int,
+        default=1,
+        metavar="N",
+        help="read N shards at once, taken from different drives where "
+        "possible (default 1: ParallelLoader, one shard at a time, as vLLM "
+        "loads on one GPU)",
+    )
     ap.add_argument("--no-drop-caches", dest="drop_caches", action="store_false")
     ap.add_argument("--out", default="dmabuf-load-bench.json")
     ap.add_argument("--worker", help=argparse.SUPPRESS)
@@ -356,7 +440,11 @@ def main():
     if not args.model:
         ap.error("--model is required")
 
+    if args.files_at_once < 1:
+        ap.error("--files-at-once must be at least 1")
     args.files = shard_files(args.model)
+    if args.files_at_once > 1:
+        args.files = interleave_by_device(args.files)
     readers = [r.strip() for r in args.readers.split(",") if r.strip()]
     report = {
         "schema": "knlp-dmabuf-load-bench-v1",
@@ -369,6 +457,8 @@ def main():
             "shards": len(args.files),
             "bytes": sum(os.path.getsize(f) for f in args.files),
         },
+        "files_at_once": args.files_at_once,
+        "drives": sorted({whole_disk(f) for f in args.files}),
         "storage": {Path(f).name: storage_info(f) for f in args.files},
         "trials": [],
     }
@@ -399,7 +489,7 @@ def main():
                     continue
                 print(
                     f"trial {t} {reader:7s} {res['load_s']:7.3f} s "
-                    f"{res['gb_per_s']:6.2f} GB/s "
+                    f"{res['gb_per_s']:6.2f} GB/s cpu {res['cpu_s']:6.2f} s "
                     f"copier={res.get('copier', '?')} cold={res['cold']}"
                     + (
                         f" mismatched={len(res['mismatched'])}/{res['verified']}"
@@ -425,6 +515,7 @@ def main():
                 if ok
                 else None
             ),
+            "cpu_s_median": statistics.median(r["cpu_s"] for r in ok) if ok else None,
             "mismatched_tensors": sum(len(r.get("mismatched", [])) for r in ok),
             "all_cold": all(r["cold"] for r in ok) if ok else None,
         }
