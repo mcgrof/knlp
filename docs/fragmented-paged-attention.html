@@ -1,0 +1,2109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="How vLLM, LMCache, SGLang and Modular MAX turn the scattered GPU pages of a KV cache into objects on an NVMe drive, measured on the same model, GPU and drive: copy rates, restore times, load, shared drives, host memory, GPU-direct reads and what scales.">
+<title>Paged attention meets storage: how four inference engines move a scattered KV cache to a drive — knlp</title>
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<style>
+td,th{font-size:13.5px}
+caption{caption-side:top}
+blockquote{margin:18px 0;padding:4px 18px;border-left:3px solid var(--line);color:var(--muted)}
+section h3{font-size:20px}
+.figure{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 18px 8px;margin:24px 0;overflow-x:auto}
+.figure figcaption strong{display:block;color:var(--text);font-size:15px}
+.figure figcaption span{display:block;color:var(--muted);font-size:13.5px;margin:2px 0 10px;max-width:900px}
+.figure svg{min-width:700px}
+.viz text{font-family:var(--sans)}
+.viz .name{fill:var(--text);font-size:13.5px;font-weight:650}
+.viz .sub{fill:var(--muted);font-size:11.5px}
+.viz .val{fill:var(--text);font-size:12.5px;font-variant-numeric:tabular-nums}
+.viz .tick{fill:var(--muted);font-size:11px;font-variant-numeric:tabular-nums}
+.viz .grid{stroke:var(--line);stroke-width:1}
+.viz .axis{stroke:#3a4d42;stroke-width:1}
+.viz .bar{fill:#3987e5}
+.viz .ref{fill:#62736a}
+.viz .link{stroke:#3987e5;stroke-opacity:.45;stroke-width:2;stroke-linecap:round}
+.viz .dot{stroke:#101914;stroke-width:2}
+.viz .dot.before{fill:#9ec5f4}
+.viz .dot.after{fill:#3987e5}
+.viz .hit{fill:transparent}
+.viz .row:hover .hit{fill:rgba(255,255,255,.035)}
+.viz .row:hover .bar,.viz .row:hover .dot.after{fill:#5598e7}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--muted);margin:0 0 6px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages">
+<a class="logo" href="https://knlp.io/">knlp</a><span class="spacer"></span>
+<a href="fragmented-paged-attention.html" aria-current="page">Paged attention and storage</a>
+<a href="io-uring-dmabuf.html">DMA-BUF + io_uring</a>
+<a href="io-uring-dmabuf-weight-io-sizes.html">Weight-loading I/O sizes</a>
+<a href="kvtide.html">KVTide</a>
+</nav></header>
+<main id="content">
+<div class="hero">
+<span class="eyebrow">KV cache offload · Paged attention · Updated 30 November 2026</span>
+<h1>Paged attention meets storage</h1>
+<p class="lead"><strong>The page mechanism is not what separates the engines today. The stored object, the reader and the host memory tier are.</strong> vLLM, LMCache, SGLang and Modular MAX keep the attention key and value (KV) cache in fixed-size GPU pages, and each turns the scattered pages of a sequence into something a drive can store in a different way. We ran all four on the same model, GPU and NVMe drive, with each engine's own code. With host memory in the path all four copy at the rate of the GPU link, and with its best storage backend each restores a 10,000-token conversation in 0.17 to 0.23 s, against 0.72 to 0.75 s to compute it again. The designs part when host memory leaves the path, and at the smaller pieces of a model split over 8 GPUs.</p>
+<div class="decision"><b>What scales</b><span>A stored object of 2 MiB or more whatever the GPU page, tens of MiB in flight with direct I/O, a copy that overlaps the reads, a host tier that admits overlapping restores and keeps copies for repeated returns, no sync per block and a check of each stored block. With no host memory in the path, the choice is between large contiguous GPU blocks and small pages gathered into a staging buffer in GPU memory.</span></div>
+<nav class="toc" aria-label="On this page"><a href="#problem">The problem</a><a href="#designs">Three designs</a><a href="#setup">What was measured</a><a href="#copy">GPU to host copy</a><a href="#stored-object">The stored object</a><a href="#load">Under load</a><a href="#shared-drive">A shared drive</a><a href="#gpu-direct">No host memory</a><a href="#page-cost">Page cost</a><a href="#drive-view">What the drive receives</a><a href="#damage">Damage</a><a href="#scales">What scales</a><a href="#stack">Software and kernel</a><a href="#reproduce">Reproduce</a><a href="#limits">Limits</a></nav>
+</div>
+
+<section id="problem">
+<h2>The problem</h2>
+<p>Inference engines keep the attention key and value (KV) cache in
+fixed-size GPU pages, so that many requests can share GPU memory. The
+pages of one sequence end up scattered across the pool. To move a
+sequence off the GPU, to host memory, to an NVMe drive or to another
+server, an engine must first turn those scattered pages into
+something it can copy and store. vLLM, LMCache, SGLang and Modular
+MAX each solved this in a different way. It is not obvious which way
+holds up as contexts grow and as storage takes the place of host
+memory. We measured all four on the same model, GPU and drive, with
+each engine's own code.</p>
+<p>The answer has three parts. The designs act at different places, but
+for this model on one GPU they are equal at the copy between GPU and
+host: each copies at the rate of the GPU link from 4-token pages up.
+They separate at the smaller pieces that a model split over 8 GPUs
+gives. What separates the engines today is not the page mechanism. It
+is whether the GPU page becomes the stored object, which storage
+backend reads it, how much host memory stands in front of the drive,
+and how many bytes a reader keeps in flight. A 1-token page as the
+stored object cost 2.7 times the wait of a 64-token page with the best
+backend we ran, and about 40 times with each of two file backends. The
+page mechanism starts to matter when host memory leaves the path. A
+design then needs large contiguous GPU blocks, or a gather into a
+staging buffer in GPU memory, or a reader that keeps many small reads
+in flight and pays CPU time for each one.</p>
+
+</section>
+
+<section id="designs">
+<h2>Three ways to move scattered pages</h2>
+<p>Read from the source and the run logs of the versions that ran. The
+model is Qwen3-4B in BF16: 36 layers and 147,456 bytes of KV per
+token, so one token of one layer is 4 KiB.</p>
+<div class="scroll"><table>
+<caption>How each engine turns the scattered GPU pages of a sequence into a stored object</caption>
+<thead>
+<tr>
+<th scope="col">Step</th>
+<th scope="col">vLLM 0.34.0, native offload</th>
+<th scope="col">LMCache 0.5.8 on vLLM 0.33.0</th>
+<th scope="col">SGLang 0.5.23 hierarchical cache</th>
+<th scope="col">MAX 26.7.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GPU page</td>
+<td>64 tokens, the default from 0.34.0 (16 before). One tensor per layer, so a page is 36 pieces of 256 KiB</td>
+<td>16 tokens: 36 pieces of 64 KiB</td>
+<td>1 token by default; the documentation recommends 64 with a storage backend</td>
+<td>128 tokens with all layers in one contiguous block of 18 MiB</td>
+</tr>
+<tr>
+<td>How pages reach host memory</td>
+<td>One batch of copy descriptors for the GPU driver, one per page per layer. A GPU kernel only for loading pieces under 28 KiB</td>
+<td>16 pages form a 256-token chunk. A batched driver copy per chunk for pieces of 32 KiB or more, else a GPU kernel that gathers into a staging buffer in GPU memory</td>
+<td>A GPU kernel with about two thousand threads moves token rows. A load reads pinned host memory directly from the GPU. A store with the default host layout first rearranges the pages in a staging buffer in GPU memory, then sends them by driver copies: one batched call for pages of 128 KiB or more, two copies per page below that</td>
+<td>Nothing is gathered. One GPU block is one driver copy to one host row</td>
+</tr>
+<tr>
+<td>Stored object</td>
+<td>The page: a 9 MiB file</td>
+<td>The chunk: a 36 MiB file</td>
+<td>The page: one or two files per page, 144 KiB at the default page</td>
+<td>The block: an 18 MiB file; on the main branch an 18 MiB slot in one file</td>
+</tr>
+<tr>
+<td>Where the design acts</td>
+<td>A larger GPU page</td>
+<td>A large transfer unit above small pages</td>
+<td>The copy between GPU and host</td>
+<td>The page itself, with one identity on GPU, host and drive</td>
+</tr>
+</tbody>
+</table></div>
+<p>vLLM and LMCache hide small pages behind a large unit. SGLang's
+<a href="https://www.sglang.io/blog/hicache">hierarchical cache</a>, the Strata
+design, keeps small pages and moves them with
+a GPU kernel. MAX removes the problem at the page: a block is large
+and contiguous from the start. All four pass through host memory on
+the way to the drive, and that is the only thing they share.</p>
+<p>The engines also differ in how they find a stored prefix. vLLM,
+LMCache and MAX keep a hash per unit, chained to the hash of the
+unit before it: a 64-token block, a 256-token chunk and a 128-token
+block. SGLang walks a radix tree over the token sequence, and each
+node records where its pages are on the GPU, in host memory and in
+storage. For storage all four end with one name per stored unit that
+is made from the content before it, so the index does not change
+what the drive sees; the unit does. vLLM, LMCache and SGLang put the
+tensor-parallel rank in that name, so each GPU of a split model
+stores its own, smaller objects.</p>
+<p>The <a href="https://www.usenix.org/conference/osdi26/presentation/xie-zhiqiang">Strata paper</a>
+names the problem: "paging causes data
+fragmentation, as the KV cache for a given sequence is spread across
+multiple non-contiguous pages. This leads to small data transfers,
+sometimes only a few kilobytes, which fail to saturate PCIe
+bandwidth." Its baseline was an engine that copied page by page.
+That baseline no longer exists: vLLM now submits all pieces in one
+batched driver call, and LMCache does the same and keeps its kernel
+for small pieces.</p>
+
+</section>
+
+<section id="setup">
+<h2>What was measured</h2>
+<div class="scroll"><table>
+<caption>Test setup</caption>
+<thead>
+<tr>
+<th scope="col">Part</th>
+<th scope="col">What ran</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Engines, simplest file tier</td>
+<td>vLLM 0.34.0 offloading connector with its file tier; LMCache 0.5.8 multiprocess server with the <code>fs</code> adapter and direct I/O, behind vLLM 0.33.0; SGLang 0.5.23 with the <code>file</code> backend and a 64-token page; MAX 26.7.0 with its open-source tiered connector built at the release tag</td>
+</tr>
+<tr>
+<td>Engines, documented settings</td>
+<td>vLLM with the 32 read threads of its documentation example; LMCache with its native file adapter; SGLang with its NIXL backend (POSIX plugin, io_uring, direct I/O); MAX with two host-to-GPU copy lanes. Also SGLang main at commit 96869231 with its <code>fast_file</code> backend</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Qwen3-4B, BF16, 36 layers, 8 KV heads, head dimension 128</td>
+</tr>
+<tr>
+<td>Serving host</td>
+<td>one 24 GiB NVIDIA GPU on a PCIe 4.0 x16 link; an NVMe SSD on PCIe 5.0, XFS, 512-byte blocks, 512 KiB per-command limit</td>
+</tr>
+<tr>
+<td>Raw-device host</td>
+<td>one 48 GiB AMD GPU; a PCIe 4.0 x4 NVMe SSD used as a raw device, 128 KiB per-command limit for ordinary I/O and 2 MiB for registered dma-buf I/O</td>
+</tr>
+<tr>
+<td>Workload</td>
+<td>24 conversations of about 10,000 tokens, 1.38 GiB of KV each. Each starts with a code found nowhere else and ends with a question for it. A first pass stores every conversation. A second pass resumes each one after the GPU and host tiers have evicted it</td>
+</tr>
+<tr>
+<td>Host memory</td>
+<td>every engine has 12 GiB of host memory in front of the drive unless a table says otherwise</td>
+</tr>
+<tr>
+<td>Tracing</td>
+<td>eBPF records of every file system call of the serving processes and of every NVMe command, from the tracers of the <a href="https://github.com/SamsungDS/ebpf-syscall">ebpf-syscall</a> project. No records were lost in any run</td>
+</tr>
+<tr>
+<td>Kernel</td>
+<td>Linux 7.3-rc2 with the io_uring DMA-BUF series on both hosts, <a href="#stack">named below</a>. The engines use ordinary file I/O. Only the tests <a href="#gpu-direct">without host memory</a> use the DMA-BUF support</td>
+</tr>
+</tbody>
+</table></div>
+<p>An answer counts as correct only if it contains the conversation's
+own code. For engines that read through the page cache, the cache
+was written back and dropped between the passes, so that a resume
+had to read the drive.</p>
+
+</section>
+
+<section id="copy">
+<h2>The copy between GPU and host memory</h2>
+<p>A test with no model and no drive moved one 10,240-token sequence
+(1.51 GB) between scattered GPU pages and pinned host memory, with
+each engine's own code. Rates are in GB/s on the serving host.</p>
+<div class="scroll"><table>
+<caption>Copy rate in GB/s between scattered GPU pages and pinned host memory, by GPU page size</caption>
+<thead>
+<tr>
+<th scope="col">GPU page</th>
+<th scope="col">One piece</th>
+<th scope="col">vLLM, GPU to host</th>
+<th scope="col">vLLM, host to GPU</th>
+<th scope="col">LMCache kernel, GPU to host</th>
+<th scope="col">LMCache kernel, host to GPU</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 token</td>
+<td>4 KiB</td>
+<td>13 to 18</td>
+<td>25 to 26, its GPU kernel</td>
+<td>26.1</td>
+<td>26.7</td>
+</tr>
+<tr>
+<td>4 tokens</td>
+<td>16 KiB</td>
+<td>25.0</td>
+<td>26.7, its GPU kernel</td>
+<td>26.2</td>
+<td>26.7</td>
+</tr>
+<tr>
+<td>16 tokens</td>
+<td>64 KiB</td>
+<td>25.7</td>
+<td>26.1</td>
+<td>26.2</td>
+<td>26.7</td>
+</tr>
+<tr>
+<td>64 tokens</td>
+<td>256 KiB</td>
+<td>25.7</td>
+<td>26.2</td>
+<td>25.4 to 25.7</td>
+<td>26.7</td>
+</tr>
+<tr>
+<td>One contiguous copy: the link</td>
+<td>1.51 GB</td>
+<td>26.4</td>
+<td>26.9</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>One copy per 18 MiB block, as MAX does</td>
+<td>18 MiB</td>
+<td>26.4</td>
+<td>26.8</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<p>From 4-token pages up, every mechanism is within 5% of the link, and
+a restore of 10,000 tokens spends 0.057 s on the copy in any design.
+Only at 1-token pages does the batched driver copy fall, to between
+half and two thirds of the link, while a kernel stays at the link
+rate. That is the case the Strata kernel was made for, and it is the
+only one here where a kernel is needed. Scattered and adjacent pages
+gave the same rate for each of these mechanisms.</p>
+<p>SGLang's own pools and kernel, on the same sequence, each direction
+on its own GPU stream as in its transfer engine. It keeps K and V
+apart, so its pieces are half as large. Each column is one
+combination of its two settings, the host layout and the backend:</p>
+<div class="scroll"><table>
+<caption>SGLang copy rate in GB/s, store to host / load to GPU, for four combinations of host layout and backend</caption>
+<thead>
+<tr>
+<th scope="col">GPU page</th>
+<th scope="col">Default (page-first layout, kernel backend): store to host / load to GPU</th>
+<th scope="col">Layer-first layout, kernel backend: to host / to GPU</th>
+<th scope="col">Page-first-direct layout (the <code>direct</code> backend with the default layout): to host / to GPU</th>
+<th scope="col">Layer-first layout, <code>direct</code> backend, scattered pages: to host / to GPU</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 token (default)</td>
+<td>19.6 / 26.8</td>
+<td>26.4 / 26.8</td>
+<td>7.0 to 7.3 / 7.9 to 8.0</td>
+<td>0.87 / 0.87</td>
+</tr>
+<tr>
+<td>2 tokens</td>
+<td>24.9 / 26.8</td>
+<td>26.4 / 26.8</td>
+<td>13.5 to 14.8 / 15.4 to 15.9</td>
+<td>1.75 / 1.75</td>
+</tr>
+<tr>
+<td>16 tokens</td>
+<td>24.9 / 26.8</td>
+<td>26.4 / 26.8</td>
+<td>24.8 to 24.9 / 26.7</td>
+<td>12.6 / 13.0</td>
+</tr>
+<tr>
+<td>64 tokens (documented)</td>
+<td>24.9 / 26.8</td>
+<td>26.4 / 26.8</td>
+<td>25.1 to 25.4 / 26.8</td>
+<td>20.2 / 21.3</td>
+</tr>
+<tr>
+<td>128 tokens</td>
+<td>24.9 / 26.8</td>
+<td>26.4 / 26.8</td>
+<td>25.8 / 26.8</td>
+<td>22.8 / 23.6</td>
+</tr>
+</tbody>
+</table></div>
+<p>SGLang's kernel holds the link rate at every page size when it reads
+or writes host memory directly: every load, and a store with the
+layer-first layout. A store with the default layout works in two
+steps. A kernel gathers the pages into a staging buffer inside GPU
+memory, and driver copies then carry each page as a K part and a V
+part. The copies go as one batched driver call when the K part of a
+page is 128 KiB or more, and the store then gets 24.9 GB/s at every
+page size; the 3.4 to 3.6 ms it adds is the gather. Below that limit
+each page costs two separate driver calls of 0.80 microseconds. With
+this model a 1-token page holds 72 KiB of K, so the default store
+gets 19.6 GB/s.</p>
+<p>The two columns with the <code>direct</code> backend have no kernel. With one
+batched driver call (page-first-direct) the store holds 24.8 to 25.8
+GB/s from 16-token pages and falls at smaller ones, as vLLM's batched
+copy does. With one copy for each run of adjacent tokens and layer
+(layer-first), scattered 1-token pages move at 0.87 GB/s, 30 times
+below the kernel. That is the problem the Strata paper describes. A
+larger page alone does not close the gap, since that combination
+still loses 21% to 23% at 64-token pages. vLLM at 64-token pages
+loses 3%, because it sends all pieces in one batched driver call.</p>
+<p>The three GPU kernels are not alike. vLLM's has 12 programs that each
+take their pieces one after the other and read host memory across the
+link; it serves loads of pieces under 28 KiB. LMCache's gives every
+piece its own thread block and works inside GPU memory; whole chunks
+then cross the link. SGLang's has two thread blocks of 1,024 threads
+that move token rows to or from host memory.</p>
+<h3 id="one-head">With one KV head: the pieces of a model split over 8 GPUs</h3>
+<p>Under
+8-way tensor parallelism each GPU holds one of the 8 KV heads, so
+every piece is 8 times smaller. The same test with one KV head and 8
+times the tokens moves the same 1.51 GB on one GPU:</p>
+<div class="scroll"><table>
+<caption>Copy rate in GB/s with one KV head: the piece sizes of a model split over 8 GPUs</caption>
+<thead>
+<tr>
+<th scope="col">Piece</th>
+<th scope="col">GPU page that gives it</th>
+<th scope="col">vLLM store, batched driver copy</th>
+<th scope="col">vLLM load</th>
+<th scope="col">LMCache kernel, store / load</th>
+<th scope="col">SGLang default, store / load</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>32 KiB</td>
+<td>64 tokens</td>
+<td>25.1</td>
+<td>25.5, batched driver copy</td>
+<td>25.7 / 26.3</td>
+<td>24.9 / 26.8</td>
+</tr>
+<tr>
+<td>8 KiB</td>
+<td>16 tokens</td>
+<td>21.7 to 23.2</td>
+<td>26.7, its kernel</td>
+<td>25.8 / 26.2</td>
+<td>24.8 to 24.9 / 26.8</td>
+</tr>
+<tr>
+<td>2 KiB</td>
+<td>4 tokens</td>
+<td>8.0 to 9.0</td>
+<td>14.6, its kernel</td>
+<td>25.6 / 26.1</td>
+<td>not run; 19.6 / 26.8 at 8 tokens</td>
+</tr>
+<tr>
+<td>512 bytes</td>
+<td>1 token</td>
+<td>2.2 to 2.3</td>
+<td>4.4, its kernel</td>
+<td>25.3 / 25.8</td>
+<td>7.8 to 7.9 / 26.8</td>
+</tr>
+</tbody>
+</table></div>
+<p>The piece is the bytes of one layer of one GPU page, K and V
+together. SGLang keeps K and V apart, so its pieces are half that.</p>
+<p>vLLM's 64-token default holds 95% of the link under such a split. A
+16-token page costs its store 12% to 18%, and it has no kernel for
+that direction. Its load kernel covers the 8 to 28 KiB range it was
+tuned for and falls below it. LMCache's kernel has no cost per piece:
+1.3 to 2.7 ms in all for 46,000 to 2.9 million pieces. SGLang's
+loads and its layer-first store stay at the link rate for 1-token
+pages of 256 bytes per piece. Its default store needs 128 KiB of K
+in a page for its batched call, which with one KV head of this model
+is a page of 15 tokens or more: 24.8 to 24.9 GB/s from 16-token
+pages, 19.6 at 8 tokens and 7.8 to 7.9 at the 1-token default. One
+copy per 128-token block of all layers, 2.25 MiB with one head,
+stays at 26.1 and 26.5 GB/s. This run used one GPU; it shows the
+piece sizes of the split, not 8 GPUs at work.</p>
+<p>How the copies are issued sets their cost, and a run that timed each
+engine's call against the whole transfer shows where the cost falls.
+A GPU kernel has no cost for each piece: the call returns after 0.01
+to 4 ms and the engine's thread is free. One batched driver call
+takes 0.22 to 0.30 microseconds of its calling thread for each entry,
+at every entry size, so one thread moves 3.3 to 4.5 million entries
+per second; with entries of 4 KiB or less that thread is the limit
+and not the link. A separate driver call adds 0.80 microseconds to
+the byte time of its copy, in the driver's queue or the GPU's copy
+engine. The sources of all three engines carry a size below which
+they do not use the batched call: 28 KiB for a piece in vLLM's loads,
+32 KiB for a piece in LMCache, and 128 KiB of K for a page in
+SGLang's default store.</p>
+<p>The loss of a batched call follows one ratio: the CPU time of an
+entry against the time its bytes need on the link. On this link a
+32 KiB entry has a ratio of 0.2 and loses 5%, a 16 KiB entry 0.45 and
+11%, and an 8 KiB entry 0.8 and 14% to 23%. A faster link raises the
+ratio of the same entry. On a link of 50 GB/s a 32 KiB entry would
+have 0.4 and an 8 KiB entry 1.5, where the thread is the limit. Those
+last numbers are a projection and not a measurement on such a link.</p>
+
+</section>
+
+<section id="stored-object">
+<h2>The drive: when the page becomes the stored object</h2>
+<p>One returning user at a time, so that no two restores overlap. Each
+engine computes the same prompt with no cache in 0.72 to 0.75 s.</p>
+<figure class="figure" id="fig-restore-wait">
+<figcaption><strong>Wait for the first token when one stored conversation returns</strong><span>Seconds, median of 24 conversations of 10,000 tokens, one returning user at a time. The gray bar is the same prompt computed with no cache.</span></figcaption>
+<svg class="viz" viewBox="0 0 1000 370" role="img" aria-labelledby="fig-restore-wait-t fig-restore-wait-d">
+<title id="fig-restore-wait-t">Wait for the first token when one stored conversation returns</title>
+<desc id="fig-restore-wait-d">Horizontal bars, one for each engine configuration, sorted by wait.</desc>
+<line class="grid" x1="330.0" y1="14" x2="330.0" y2="336"/>
+<text class="tick" x="330.0" y="360" text-anchor="middle">0 s</text>
+<line class="grid" x1="443.8" y1="14" x2="443.8" y2="336"/>
+<text class="tick" x="443.8" y="360" text-anchor="middle">0.2 s</text>
+<line class="grid" x1="557.5" y1="14" x2="557.5" y2="336"/>
+<text class="tick" x="557.5" y="360" text-anchor="middle">0.4 s</text>
+<line class="grid" x1="671.2" y1="14" x2="671.2" y2="336"/>
+<text class="tick" x="671.2" y="360" text-anchor="middle">0.6 s</text>
+<line class="grid" x1="785.0" y1="14" x2="785.0" y2="336"/>
+<text class="tick" x="785.0" y="360" text-anchor="middle">0.8 s</text>
+<g class="row"><title>MAX, 18 MiB files, 32 reads in flight: 0.173 s</title>
+<rect class="hit" x="0" y="14" width="1000" height="46"/>
+<text class="name" x="0" y="34.0">MAX</text>
+<text class="sub" x="0" y="50.0">18 MiB files, 32 reads in flight</text>
+<path class="bar" d="M330,30.0 h94.4 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-94.4 z"/>
+<text class="val" x="437.4" y="41.0">0.173 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend, 64-token page: 0.192 s</title>
+<rect class="hit" x="0" y="60" width="1000" height="46"/>
+<text class="name" x="0" y="80.0">SGLang</text>
+<text class="sub" x="0" y="96.0">NIXL backend, 64-token page</text>
+<path class="bar" d="M330,76.0 h105.2 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-105.2 z"/>
+<text class="val" x="448.2" y="87.0">0.192 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, 36 MiB files: 0.22 s, 17 of 24 restored</title>
+<rect class="hit" x="0" y="106" width="1000" height="46"/>
+<text class="name" x="0" y="126.0">LMCache</text>
+<text class="sub" x="0" y="142.0">fs adapter, 36 MiB files</text>
+<path class="bar" d="M330,122.0 h121.1 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-121.1 z"/>
+<text class="val" x="464.1" y="133.0">0.22 s, 17 of 24 restored</text>
+</g>
+<g class="row"><title>vLLM, file tier, 9 MiB files: 0.232 s</title>
+<rect class="hit" x="0" y="152" width="1000" height="46"/>
+<text class="name" x="0" y="172.0">vLLM</text>
+<text class="sub" x="0" y="188.0">file tier, 9 MiB files</text>
+<path class="bar" d="M330,168.0 h127.9 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-127.9 z"/>
+<text class="val" x="470.9" y="179.0">0.232 s</text>
+</g>
+<g class="row"><title>SGLang, fast_file backend, 64-token page: 0.32 s</title>
+<rect class="hit" x="0" y="198" width="1000" height="46"/>
+<text class="name" x="0" y="218.0">SGLang</text>
+<text class="sub" x="0" y="234.0">fast_file backend, 64-token page</text>
+<path class="bar" d="M330,214.0 h178.0 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-178.0 z"/>
+<text class="val" x="521.0" y="225.0">0.32 s</text>
+</g>
+<g class="row"><title>SGLang, file backend, 64-token page: 0.46 s</title>
+<rect class="hit" x="0" y="244" width="1000" height="46"/>
+<text class="name" x="0" y="264.0">SGLang</text>
+<text class="sub" x="0" y="280.0">file backend, 64-token page</text>
+<path class="bar" d="M330,260.0 h257.6 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-257.6 z"/>
+<text class="val" x="600.6" y="271.0">0.46 s</text>
+</g>
+<g class="row"><title>No cache, the same prompt computed again: 0.72 to 0.75 s</title>
+<rect class="hit" x="0" y="290" width="1000" height="46"/>
+<text class="name" x="0" y="310.0">No cache</text>
+<text class="sub" x="0" y="326.0">the same prompt computed again</text>
+<path class="ref" d="M330,306.0 h422.6 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-422.6 z"/>
+<text class="val" x="765.6" y="317.0">0.72 to 0.75 s</text>
+</g>
+<line class="axis" x1="330" y1="14" x2="330" y2="336"/>
+</svg>
+</figure>
+<div class="scroll"><table>
+<caption>Where the time of one restore goes, one returning user at a time</caption>
+<thead>
+<tr>
+<th scope="col">Per restored conversation</th>
+<th scope="col">MAX</th>
+<th scope="col">vLLM</th>
+<th scope="col">SGLang <code>file</code>, 64-token page</th>
+<th scope="col">SGLang NIXL, 64-token page</th>
+<th scope="col">LMCache <code>fs</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wait for the first token</td>
+<td>0.173 s</td>
+<td>0.232 s</td>
+<td>0.46 s</td>
+<td>0.192 s</td>
+<td>0.22 s for the 17 of 24 it restored</td>
+</tr>
+<tr>
+<td>Drive busy time</td>
+<td>0.125 s</td>
+<td>0.128 s</td>
+<td>0.177 s</td>
+<td>0.114 s, from the device trace</td>
+<td>0.109 s</td>
+</tr>
+<tr>
+<td>Drive rate while reading</td>
+<td>11.0 GiB/s</td>
+<td>10.8 GiB/s</td>
+<td>7.8 GiB/s</td>
+<td>12.1 GiB/s</td>
+<td>12.6 GiB/s</td>
+</tr>
+<tr>
+<td>Reads in flight</td>
+<td>32 of 18 MiB</td>
+<td>1 of 9 MiB</td>
+<td>1 of 9 MiB, buffered</td>
+<td>all pages at once</td>
+<td>1 of 36 MiB</td>
+</tr>
+<tr>
+<td>Copy from host to GPU, engine's counter</td>
+<td>not exposed</td>
+<td>0.057 s</td>
+<td>0.058 s</td>
+<td>0.058 s</td>
+<td>not collected</td>
+</tr>
+</tbody>
+</table></div>
+<p>MAX and vLLM spend the same time on the drive. The 0.059 s between
+them is the copy to the GPU: vLLM reads all files and then copies,
+while MAX copies each block when its read completes, so the copy
+hides behind the reads. SGLang's result is set by its storage
+backend, with the same kernel and layout: 0.46 s with <code>file</code>, which
+its documentation describes as "for demonstration purposes", 0.32 s
+with the <code>fast_file</code> backend of its main branch, and 0.19 s with
+NIXL. LMCache computed 7 of 24 conversations again because its host
+tier refused the allocation; <a href="#load">Under load</a> returns to that.</p>
+<p>For vLLM the GPU page size alone changes nothing, and the stored
+unit does. With the same 9 MiB file, 16-token and 64-token pages give
+the same wait (0.233 and 0.231 s). With 16-token pages stored as
+2.25 MiB files the wait is 0.286 s, and with 36 MiB files 0.217 s:
+its one reader gets 8.0, 10.8 and 12.2 GiB/s from the drive. What
+vLLM gained at the drive from its move to 64-token pages is the
+larger file, and its <code>blocks_per_chunk</code> setting gives the same gain
+without the larger page.</p>
+<p>A restore pays more for a longer context. Against computing the
+prompt again it was 3.2 to 4.2 times faster at 10,000 tokens and 5.5
+to 6.7 times at 30,000 for vLLM and MAX.</p>
+<h3 id="page-per-file">When the page is one file</h3>
+<p>SGLang stores one page per file, and with its NIXL backend two: the
+K part and the V part. At its default 1-token page a conversation
+is 10,080 files of 144 KiB, or 20,160 of 72 KiB. <em>Wait</em> is the
+median wait for the first token of one returning user at a time.</p>
+<div class="scroll"><table>
+<caption>SGLang restore wait by storage backend and page size</caption>
+<thead>
+<tr>
+<th scope="col">SGLang backend</th>
+<th scope="col">Page</th>
+<th scope="col">Stored files for one conversation</th>
+<th scope="col">Wait</th>
+<th scope="col">The same prompt computed again</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>file</code></td>
+<td>1 token</td>
+<td>10,080 of 144 KiB</td>
+<td>20.0 s</td>
+<td>0.80 s</td>
+</tr>
+<tr>
+<td><code>fast_file</code>, 8 read workers</td>
+<td>1 token</td>
+<td>10,080 of 144 KiB</td>
+<td>11.7 s</td>
+<td>0.80 s</td>
+</tr>
+<tr>
+<td>NIXL</td>
+<td>1 token</td>
+<td>20,160 of 72 KiB</td>
+<td>0.51 s</td>
+<td>0.86 s</td>
+</tr>
+<tr>
+<td>NIXL</td>
+<td>16 tokens</td>
+<td>1,260 of 1.125 MiB</td>
+<td>0.20 s</td>
+<td>0.74 s</td>
+</tr>
+<tr>
+<td><code>file</code></td>
+<td>64 tokens</td>
+<td>157 of 9 MiB</td>
+<td>0.46 s</td>
+<td>0.75 s</td>
+</tr>
+<tr>
+<td><code>fast_file</code></td>
+<td>64 tokens</td>
+<td>157 of 9 MiB</td>
+<td>0.32 s</td>
+<td>0.75 s</td>
+</tr>
+<tr>
+<td>NIXL</td>
+<td>64 tokens</td>
+<td>314 of 4.5 MiB</td>
+<td>0.19 s</td>
+<td>0.75 s</td>
+</tr>
+<tr>
+<td>NIXL</td>
+<td>256 tokens</td>
+<td>78 of 18 MiB</td>
+<td>0.19 s</td>
+<td>0.75 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>The GPU kernel copies a conversation to the GPU in 0.058 s at every
+page size, so the copy is not the cause. With the <code>file</code> backend a
+file costs about 2 ms of calls and engine work, of which 0.1 ms is
+the read, and the drive is idle 93% of the time. That is the
+fragmentation reaching the drive: the restore runs more than 100
+times slower than the drive allows. With NIXL, which reads each file
+as one command with direct I/O through io_uring, a file costs about
+16 microseconds with all work for its page included, and the same
+1-token page restores in 0.51 s. Only 0.045 s of the extra 0.32 s is
+drive time; the rest is file calls and work in the engine. So
+most of the 12 to 20 s is the cost of a file in a simple backend.
+The small page still costs with NIXL: 2.7 times the wait of a
+64-token page, a worst wait of 1.17 s at 4 returning users per
+second where larger pages stay under 0.28 s, a cold request that is
+0.11 s slower, and 20,160 files for each conversation. From 16
+tokens up the page size makes no difference with NIXL. vLLM avoids
+the small object with a 64-token page, LMCache with a 256-token
+chunk, MAX with a 128-token block, and SGLang's documentation by
+recommending 64-token pages.</p>
+<p>On the raw-device host, with one read in flight, a 64 KiB object got
+0.6 GiB/s and an object of 2 MiB or more got 5 to 6 GiB/s. Above
+about 9 MiB there was no further gain on that drive; on the faster
+drive of the serving host one reader gained 12% from 9 to 36 MiB.</p>
+
+</section>
+
+<section id="load">
+<h2>Under load</h2>
+<p>Twenty-four stored conversations return on a fixed clock, and a rate
+is the number that return each second. With no disk tier this GPU
+serves about 1.3 per second. The tables give the median wait for the
+first token.</p>
+<figure class="figure" id="fig-load-8">
+<figcaption><strong>Wait for the first token at 8 returning users per second</strong><span>Seconds, median of 24 stored conversations, with 12 GiB of host memory in front of the drive. With no disk tier the wait was 7.5 to 7.7 s at 6 per second.</span></figcaption>
+<svg class="viz" viewBox="0 0 1000 462" role="img" aria-labelledby="fig-load-8-t fig-load-8-d">
+<title id="fig-load-8-t">Wait for the first token at 8 returning users per second</title>
+<desc id="fig-load-8-d">Horizontal bars, one for each engine configuration, sorted by wait.</desc>
+<line class="grid" x1="330.0" y1="14" x2="330.0" y2="428"/>
+<text class="tick" x="330.0" y="452" text-anchor="middle">0 s</text>
+<line class="grid" x1="431.1" y1="14" x2="431.1" y2="428"/>
+<text class="tick" x="431.1" y="452" text-anchor="middle">2 s</text>
+<line class="grid" x1="532.2" y1="14" x2="532.2" y2="428"/>
+<text class="tick" x="532.2" y="452" text-anchor="middle">4 s</text>
+<line class="grid" x1="633.3" y1="14" x2="633.3" y2="428"/>
+<text class="tick" x="633.3" y="452" text-anchor="middle">6 s</text>
+<line class="grid" x1="734.4" y1="14" x2="734.4" y2="428"/>
+<text class="tick" x="734.4" y="452" text-anchor="middle">8 s</text>
+<g class="row"><title>MAX, two copy lanes: 0.215 s</title>
+<rect class="hit" x="0" y="14" width="1000" height="46"/>
+<text class="name" x="0" y="34.0">MAX</text>
+<text class="sub" x="0" y="50.0">two copy lanes</text>
+<path class="bar" d="M330,30.0 h6.9 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-6.9 z"/>
+<text class="val" x="349.9" y="41.0">0.215 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend: 0.245 s</title>
+<rect class="hit" x="0" y="60" width="1000" height="46"/>
+<text class="name" x="0" y="80.0">SGLang</text>
+<text class="sub" x="0" y="96.0">NIXL backend</text>
+<path class="bar" d="M330,76.0 h8.4 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-8.4 z"/>
+<text class="val" x="351.4" y="87.0">0.245 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, host memory as a staging buffer: 0.314 s</title>
+<rect class="hit" x="0" y="106" width="1000" height="46"/>
+<text class="name" x="0" y="126.0">LMCache</text>
+<text class="sub" x="0" y="142.0">fs adapter, host memory as a staging buffer</text>
+<path class="bar" d="M330,122.0 h11.9 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-11.9 z"/>
+<text class="val" x="354.9" y="133.0">0.314 s</text>
+</g>
+<g class="row"><title>vLLM, 32 read threads: 0.406 s</title>
+<rect class="hit" x="0" y="152" width="1000" height="46"/>
+<text class="name" x="0" y="172.0">vLLM</text>
+<text class="sub" x="0" y="188.0">32 read threads</text>
+<path class="bar" d="M330,168.0 h16.5 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-16.5 z"/>
+<text class="val" x="359.5" y="179.0">0.406 s</text>
+</g>
+<g class="row"><title>LMCache, native file adapter, host memory as a staging buffer: 0.435 s</title>
+<rect class="hit" x="0" y="198" width="1000" height="46"/>
+<text class="name" x="0" y="218.0">LMCache</text>
+<text class="sub" x="0" y="234.0">native file adapter, host memory as a staging buffer</text>
+<path class="bar" d="M330,214.0 h18.0 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-18.0 z"/>
+<text class="val" x="361.0" y="225.0">0.435 s</text>
+</g>
+<g class="row"><title>SGLang, file backend, host memory as a staging buffer: 3.76 s</title>
+<rect class="hit" x="0" y="244" width="1000" height="46"/>
+<text class="name" x="0" y="264.0">SGLang</text>
+<text class="sub" x="0" y="280.0">file backend, host memory as a staging buffer</text>
+<path class="bar" d="M330,260.0 h186.1 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-186.1 z"/>
+<text class="val" x="529.1" y="271.0">3.76 s</text>
+</g>
+<g class="row"><title>LMCache, native file adapter, default cache policies: 5.62 s</title>
+<rect class="hit" x="0" y="290" width="1000" height="46"/>
+<text class="name" x="0" y="310.0">LMCache</text>
+<text class="sub" x="0" y="326.0">native file adapter, default cache policies</text>
+<path class="bar" d="M330,306.0 h280.1 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-280.1 z"/>
+<text class="val" x="623.1" y="317.0">5.62 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, default cache policies: 5.7 s</title>
+<rect class="hit" x="0" y="336" width="1000" height="46"/>
+<text class="name" x="0" y="356.0">LMCache</text>
+<text class="sub" x="0" y="372.0">fs adapter, default cache policies</text>
+<path class="bar" d="M330,352.0 h284.2 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-284.2 z"/>
+<text class="val" x="627.2" y="363.0">5.7 s</text>
+</g>
+<g class="row"><title>SGLang, file backend, default cache mode: 7.9 and 8.5 s</title>
+<rect class="hit" x="0" y="382" width="1000" height="46"/>
+<text class="name" x="0" y="402.0">SGLang</text>
+<text class="sub" x="0" y="418.0">file backend, default cache mode</text>
+<path class="bar" d="M330,398.0 h410.6 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-410.6 z"/>
+<text class="val" x="753.6" y="409.0">7.9 and 8.5 s</text>
+</g>
+<line class="axis" x1="330" y1="14" x2="330" y2="428"/>
+</svg>
+</figure>
+<div class="scroll"><table>
+<caption>Median wait for the first token with each engine's simplest file tier, two repeats</caption>
+<thead>
+<tr>
+<th scope="col">Returning users per second</th>
+<th scope="col">MAX</th>
+<th scope="col">vLLM</th>
+<th scope="col">SGLang <code>file</code></th>
+<th scope="col">LMCache <code>fs</code></th>
+<th scope="col">No disk tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one at a time</td>
+<td>0.173 s</td>
+<td>0.232 s</td>
+<td>0.46 s</td>
+<td>0.22 s, 17 of 24 restored</td>
+<td>0.72 to 0.75 s</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0.18 s</td>
+<td>0.25 s</td>
+<td>1.4 and 4.6 s</td>
+<td>3.7 and 4.5 s</td>
+<td>6.7 s</td>
+</tr>
+<tr>
+<td>6</td>
+<td>0.19 s</td>
+<td>0.30 to 0.31 s</td>
+<td>6.6 and 7.4 s</td>
+<td>4.7 and 5.2 s</td>
+<td>7.5 to 7.7 s</td>
+</tr>
+<tr>
+<td>8</td>
+<td>0.20 to 0.21 s</td>
+<td>0.38 and 0.73 s</td>
+<td>7.9 and 8.5 s</td>
+<td>5.7 s</td>
+<td>not run</td>
+</tr>
+</tbody>
+</table></div>
+<div class="scroll"><table>
+<caption>Median wait for the first token with each engine at its documented settings, one repeat</caption>
+<thead>
+<tr>
+<th scope="col">Returning users per second</th>
+<th scope="col">MAX, two copy lanes</th>
+<th scope="col">vLLM, 32 read threads</th>
+<th scope="col">SGLang NIXL</th>
+<th scope="col">LMCache native file adapter</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one at a time</td>
+<td>0.173 s</td>
+<td>0.230 s</td>
+<td>0.192 s</td>
+<td>0.217 s, 16 of 24 restored</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0.180 s</td>
+<td>0.258 s</td>
+<td>0.205 s</td>
+<td>3.70 s</td>
+</tr>
+<tr>
+<td>6</td>
+<td>0.190 s</td>
+<td>0.304 s</td>
+<td>0.210 s</td>
+<td>4.63 s</td>
+</tr>
+<tr>
+<td>8</td>
+<td>0.215 s</td>
+<td>0.406 s</td>
+<td>0.245 s</td>
+<td>5.62 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>SGLang with its documented backend is as good as MAX. Its fall with
+<code>file</code> came from that backend: restores piled up and it then dropped
+most cached tokens at admission. With NIXL nothing was dropped. MAX
+and vLLM do not change with their documented settings. LMCache does
+not change with its native adapter, because its limit is its host
+tier.</p>
+<h3 id="staging">Host memory as a staging buffer</h3>
+<p>LMCache and SGLang each have a setting that stops host memory from
+keeping a copy of what passes through it: LMCache's <code>skip_l1</code> store
+and prefetch policies, and SGLang's <code>buffer_only</code> host memory mode.
+Host memory then holds a conversation only while it moves between
+the GPU and the drive. One repeat, the same 12 GiB. Each <em>cache</em>
+column repeats the same engine from the tables above. <em>Restored</em>
+counts conversations loaded from the drive and used; the others were
+computed again.</p>
+<div class="scroll"><table>
+<caption>Host memory as a staging buffer against host memory as a cache, 12 GiB, median wait for the first token</caption>
+<thead>
+<tr>
+<th scope="col">Returning users per second</th>
+<th scope="col">LMCache <code>fs</code>, staging</th>
+<th scope="col">LMCache <code>fs</code>, cache</th>
+<th scope="col">LMCache native adapter, staging</th>
+<th scope="col">SGLang <code>file</code>, staging</th>
+<th scope="col">SGLang <code>file</code>, cache</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one at a time</td>
+<td>0.223 s</td>
+<td>0.22 s for the 17 of 24 restored</td>
+<td>0.215 s</td>
+<td>0.486 s</td>
+<td>0.46 s</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0.250 s</td>
+<td>3.7 and 4.5 s</td>
+<td>0.237 s</td>
+<td>1.89 s</td>
+<td>1.4 and 4.6 s</td>
+</tr>
+<tr>
+<td>6</td>
+<td>0.264 s</td>
+<td>4.7 and 5.2 s</td>
+<td>0.257 s</td>
+<td>3.31 s</td>
+<td>6.6 and 7.4 s</td>
+</tr>
+<tr>
+<td>8</td>
+<td>0.314 s</td>
+<td>5.7 s</td>
+<td>0.435 s</td>
+<td>3.76 s</td>
+<td>7.9 and 8.5 s</td>
+</tr>
+<tr>
+<td>Restored under load, of 24</td>
+<td>24</td>
+<td>4 to 7</td>
+<td>24</td>
+<td>24</td>
+<td>1 to 6 in five cells, 21 in one</td>
+</tr>
+<tr>
+<td>Time to finish 24 requests at 8 per second</td>
+<td>3.82 s</td>
+<td>16.2 s</td>
+<td>3.84 s</td>
+<td>9.7 s</td>
+<td>18.7 and 19.4 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>With staging LMCache restores every conversation, refuses no
+allocation and holds 8 per second, in the range of the other engines.
+Its earlier failure was the cache policy of its host tier and not its
+design. SGLang with staging restores every conversation at every
+rate. In cache mode under load it read most of the stored data from
+the drive and then, in five cells of six, used 1 to 6 conversations
+of 24; its source defines the counted reason as data that "was no
+longer reusable when cache-mode admission ran". It still falls
+behind with the <code>file</code> backend, which restores about 2.5
+conversations per second. With NIXL the two modes are equal at
+12 GB, 0.21 to 0.25 s at 4 to 8 per second, and they part at small
+host pools, below.
+LMCache's native adapter keeps about 40 reads of 36 MiB in flight
+and is not faster than one reader on this drive.</p>
+<p>What staging gives up is a return served from host memory when a
+conversation comes back again;
+<a href="#repeat-returns">the last part of this section</a> measures it. LMCache's documented buffer-only mode also sets
+<code>--eviction-policy noop</code>, which this run did not; a run with that
+combination gave the same at 12 GiB.</p>
+<h3 id="host-memory">How much host memory an engine needs</h3>
+<p>Host memory decides whether an engine holds a rate at all. One
+conversation is 1.38 GiB. To hold 4 returning users per second:</p>
+<div class="scroll"><table>
+<caption>Host memory an engine needs to hold 4 returning users per second</caption>
+<thead>
+<tr>
+<th scope="col">Engine</th>
+<th scope="col">Needs</th>
+<th scope="col">Fails at</th>
+<th scope="col">How it fails</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX</td>
+<td>3 GiB</td>
+<td>2 GiB</td>
+<td>reads 53 to 69% of the stored data and computes the rest again</td>
+</tr>
+<tr>
+<td>vLLM</td>
+<td>4 GiB</td>
+<td>3 GiB</td>
+<td>median wait 2.6 s; blocks it cannot place are read a second time</td>
+</tr>
+<tr>
+<td>LMCache, default policies</td>
+<td>24 GiB</td>
+<td>12 and 16 GiB</td>
+<td>its host tier refuses allocations; it restores 6 to 16 of 24</td>
+</tr>
+<tr>
+<td>LMCache, buffer-only mode</td>
+<td>3 GiB; 6 GiB for 8 per second</td>
+<td>2 GiB; 4 GiB at 8 per second</td>
+<td>a restore that finds no room is refused as a whole and computed again; it restores 4 of 24 at 2 GiB</td>
+</tr>
+<tr>
+<td>SGLang NIXL, staging mode</td>
+<td>2 GB; 3 GB for 8 per second</td>
+<td>not found; 2 GB was the smallest pool run</td>
+<td>below 3 GB a restore waits: worst wait 0.42 s, all tokens loaded</td>
+</tr>
+<tr>
+<td>SGLang NIXL, cache mode (default)</td>
+<td>12 GB, also for 8 per second</td>
+<td>3, 4 and 6 GB</td>
+<td>loads 1% to 2% of the tokens and computes the rest again</td>
+</tr>
+</tbody>
+</table></div>
+<p>MAX and vLLM need room for the restores that overlap, about (arrival
+rate x restore time + 1) conversations at 4 per second. That is not
+a sizing law: at 8 per second MAX still held with 3 GiB, and vLLM
+failed with 6 GiB, where it read 2.4 times the stored volume and
+computed 54% of the tokens again. What an engine needs is the bytes
+a restore holds, for as long as it holds them: MAX copies each
+block when its read completes, and vLLM reads all files of a
+request before it copies. LMCache's host tier keeps
+what it loads and frees space by watermark, so with its default
+policies it must be much larger than the restores in flight. In its
+buffer-only mode it needs what the same rule gives, 2.7 GiB at 4 per
+second and 4.7 GiB at 8: 3 and 6 GiB held, 2 and 4 GiB failed. Below
+its need an engine can make a returning user wait longer than no
+disk tier would. LMCache 0.5.8 does not make a restore wait for
+room: it refuses the restore as a whole, the prompt is computed and
+stored again, and the next restores find less room. SGLang's
+staging mode makes the restore wait, and at 4 per second it held
+with less memory than any other engine here. Its cache mode needs a
+host pool larger than
+its GPU pool: with a pool of that size or smaller it restored
+almost nothing under load, and its default is twice the GPU pool.</p>
+<h3 id="repeat-returns">When a conversation returns again</h3>
+<p>A staging buffer reads the drive for every return. A host tier that
+keeps copies can answer a return from host memory. To measure the
+difference, three of the 24 conversations returned seven times each
+and the other 21 once, a cold one and a hot one in turn, with
+12 GiB of host memory in front of 33 GiB of stored KV. The GPU holds
+four conversations, so a conversation that returns is no longer on
+the GPU. <em>Cold</em> is the median wait for the first token of the 21
+conversations that return once. <em>Repeat</em> is the median wait of the
+second to seventh return of the other three. <em>Drive reads</em> is the
+volume read from the drive, as a multiple of one read of all 24
+conversations: 1.0 means that each conversation was read once, and
+1.75 that every return read the drive. One repeat.</p>
+<figure class="figure" id="fig-repeat-returns">
+<figcaption><strong>A repeated return against a cold return</strong><span>Seconds to the first token, one returning user at a time, with 12 GiB of host memory in front of 33 GiB of stored KV. Three conversations return seven times each and 21 return once.</span></figcaption>
+<div class="legend"><span><i style="background:#9ec5f4"></i>Repeated return, median of 18</span><span><i style="background:#3987e5"></i>Cold return, median of 21</span></div>
+<svg class="viz" viewBox="0 0 1000 324" role="img" aria-labelledby="fig-repeat-returns-t fig-repeat-returns-d">
+<title id="fig-repeat-returns-t">A repeated return against a cold return</title>
+<desc id="fig-repeat-returns-d">For each engine and host memory mode, a dot for the wait of a repeated return and a dot for the wait of a cold return.</desc>
+<line class="grid" x1="330.0" y1="14" x2="330.0" y2="290"/>
+<text class="tick" x="330.0" y="314" text-anchor="middle">0 s</text>
+<line class="grid" x1="481.7" y1="14" x2="481.7" y2="290"/>
+<text class="tick" x="481.7" y="314" text-anchor="middle">0.1 s</text>
+<line class="grid" x1="633.3" y1="14" x2="633.3" y2="290"/>
+<text class="tick" x="633.3" y="314" text-anchor="middle">0.2 s</text>
+<line class="grid" x1="785.0" y1="14" x2="785.0" y2="290"/>
+<text class="tick" x="785.0" y="314" text-anchor="middle">0.3 s</text>
+<g class="row"><title>MAX, host tier keeps copies: 0.102 and 0.173 s</title>
+<rect class="hit" x="0" y="14" width="1000" height="46"/>
+<text class="name" x="0" y="34.0">MAX</text>
+<text class="sub" x="0" y="50.0">host tier keeps copies</text>
+<line class="link" x1="484.7" y1="37.0" x2="592.4" y2="37.0"/>
+<circle class="dot before" cx="484.7" cy="37.0" r="6.5"/>
+<circle class="dot after" cx="592.4" cy="37.0" r="6.5"/>
+<text class="val" x="606.4" y="41.0">0.102 and 0.173 s</text>
+</g>
+<g class="row"><title>vLLM, host tier keeps copies: 0.099 and 0.236 s</title>
+<rect class="hit" x="0" y="60" width="1000" height="46"/>
+<text class="name" x="0" y="80.0">vLLM</text>
+<text class="sub" x="0" y="96.0">host tier keeps copies</text>
+<line class="link" x1="480.1" y1="83.0" x2="687.9" y2="83.0"/>
+<circle class="dot before" cx="480.1" cy="83.0" r="6.5"/>
+<circle class="dot after" cx="687.9" cy="83.0" r="6.5"/>
+<text class="val" x="701.9" y="87.0">0.099 and 0.236 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend, cache mode, its default: 0.071 and 0.195 s</title>
+<rect class="hit" x="0" y="106" width="1000" height="46"/>
+<text class="name" x="0" y="126.0">SGLang, NIXL backend</text>
+<text class="sub" x="0" y="142.0">cache mode, its default</text>
+<line class="link" x1="437.7" y1="129.0" x2="625.8" y2="129.0"/>
+<circle class="dot before" cx="437.7" cy="129.0" r="6.5"/>
+<circle class="dot after" cx="625.8" cy="129.0" r="6.5"/>
+<text class="val" x="639.8" y="133.0">0.071 and 0.195 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend, staging mode: 0.188 and 0.193 s</title>
+<rect class="hit" x="0" y="152" width="1000" height="46"/>
+<text class="name" x="0" y="172.0">SGLang, NIXL backend</text>
+<text class="sub" x="0" y="188.0">staging mode</text>
+<line class="link" x1="615.1" y1="175.0" x2="622.7" y2="175.0"/>
+<circle class="dot before" cx="615.1" cy="175.0" r="6.5"/>
+<circle class="dot after" cx="622.7" cy="175.0" r="6.5"/>
+<text class="val" x="636.7" y="179.0">0.188 and 0.193 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, default policies; 4 of 21 cold returns computed again: 0.104 and 0.231 s</title>
+<rect class="hit" x="0" y="198" width="1000" height="46"/>
+<text class="name" x="0" y="218.0">LMCache, fs adapter</text>
+<text class="sub" x="0" y="234.0">default policies; 4 of 21 cold returns computed again</text>
+<line class="link" x1="487.7" y1="221.0" x2="680.4" y2="221.0"/>
+<circle class="dot before" cx="487.7" cy="221.0" r="6.5"/>
+<circle class="dot after" cx="680.4" cy="221.0" r="6.5"/>
+<text class="val" x="694.4" y="225.0">0.104 and 0.231 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, buffer-only mode: 0.229 and 0.229 s</title>
+<rect class="hit" x="0" y="244" width="1000" height="46"/>
+<text class="name" x="0" y="264.0">LMCache, fs adapter</text>
+<text class="sub" x="0" y="280.0">buffer-only mode</text>
+<line class="link" x1="677.3" y1="267.0" x2="677.3" y2="267.0"/>
+<circle class="dot before" cx="677.3" cy="267.0" r="6.5"/>
+<circle class="dot after" cx="677.3" cy="267.0" r="6.5"/>
+<text class="val" x="691.3" y="271.0">0.229 and 0.229 s</text>
+</g>
+<line class="axis" x1="330" y1="14" x2="330" y2="290"/>
+</svg>
+</figure>
+<div class="scroll"><table>
+<caption>Wait for the first token when three of 24 conversations return seven times each</caption>
+<thead>
+<tr>
+<th scope="col">Engine and host memory mode</th>
+<th scope="col">Cold, one at a time</th>
+<th scope="col">Repeat, one at a time</th>
+<th scope="col">Drive reads, one at a time</th>
+<th scope="col">Cold, 4 per second</th>
+<th scope="col">Repeat, 4 per second</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX, keeps copies</td>
+<td>0.173 s</td>
+<td>0.102 s</td>
+<td>0.99</td>
+<td>0.180 s</td>
+<td>0.109 s</td>
+</tr>
+<tr>
+<td>vLLM, keeps copies</td>
+<td>0.236 s</td>
+<td>0.099 s</td>
+<td>0.99</td>
+<td>0.242 s</td>
+<td>0.142 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, cache mode (default)</td>
+<td>0.195 s</td>
+<td>0.071 s</td>
+<td>0.99</td>
+<td>0.197 s</td>
+<td>0.081 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, staging mode</td>
+<td>0.193 s</td>
+<td>0.188 s</td>
+<td>1.73</td>
+<td>0.197 s</td>
+<td>0.205 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, default policies</td>
+<td>0.231 s, and 4 of 21 computed again</td>
+<td>0.104 s</td>
+<td>0.83</td>
+<td>0.68 s</td>
+<td>0.58 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, buffer-only mode</td>
+<td>0.229 s</td>
+<td>0.229 s</td>
+<td>1.75</td>
+<td>0.231 s</td>
+<td>0.234 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>A return from host memory waits 0.07 to 0.10 s, where a return from
+the drive waits 0.17 to 0.24 s. For a conversation of 10,000 tokens
+that saves 0.07 s in MAX and 0.12 to 0.14 s in the other three
+engines, 41% to 64% of the wait. MAX, vLLM and SGLang in cache mode
+give that saving and still restore every cold conversation at their
+usual wait, also at 4 returning users per second. LMCache with its
+default policies gives the same saving on a repeat, but its tier is
+smaller than the working set and it loses cold restores: it computed
+4 of 21 again with one user at a time, and at 4 per second it read
+0.67 of the stored volume and its median wait rose to 0.65 s. In its
+buffer-only mode it restores every return and pays a drive read for
+each repeat, 0.12 s here, as SGLang's staging mode does.</p>
+<p>When the whole working set fits in host memory, here 8 conversations
+of 11 GiB in 16 GiB, a tier that keeps copies reads nothing from the
+drive: every return waited 0.07 s in SGLang and 0.10 s in MAX, vLLM
+and LMCache. In staging mode every return read the drive and waited
+0.19 s in SGLang and 0.23 s in LMCache.</p>
+<p>The cost of a staging buffer is one drive read for each repeated
+return. A host tier that keeps copies is the better
+setting where the engine still admits every restore, as three of the
+four engines did here with 12 GiB. A staging buffer is the safe
+setting where a kept copy can block a restore: LMCache with its
+default policies at this size, and SGLang's cache mode with a host
+pool no larger than its GPU pool.</p>
+
+</section>
+
+<section id="shared-drive">
+<h2>Sharing a drive with another read stream</h2>
+<p>A model server also loads weights, and some load expert blocks on
+demand. We read one conversation straight into GPU memory while a
+second stream kept one 36 MiB read in flight on the same drive
+(raw-device host). Seconds per conversation:</p>
+<div class="scroll"><table>
+<caption>Seconds to read one conversation into GPU memory, alone and beside a second read stream</caption>
+<thead>
+<tr>
+<th scope="col">Piece of the restore</th>
+<th scope="col">In flight</th>
+<th scope="col">Alone</th>
+<th scope="col">Beside the second stream</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>64 KiB</td>
+<td>16</td>
+<td>0.23</td>
+<td>8.45</td>
+</tr>
+<tr>
+<td>256 KiB</td>
+<td>4</td>
+<td>0.23</td>
+<td>8.62</td>
+</tr>
+<tr>
+<td>256 KiB</td>
+<td>64</td>
+<td>0.23</td>
+<td>0.75</td>
+</tr>
+<tr>
+<td>9 MiB</td>
+<td>1</td>
+<td>0.24</td>
+<td>1.17</td>
+</tr>
+<tr>
+<td>18 MiB</td>
+<td>1</td>
+<td>0.23</td>
+<td>0.80</td>
+</tr>
+<tr>
+<td>18 MiB</td>
+<td>4</td>
+<td>0.23</td>
+<td>0.34</td>
+</tr>
+<tr>
+<td>36 MiB</td>
+<td>1</td>
+<td>0.23</td>
+<td>0.46</td>
+</tr>
+</tbody>
+</table></div>
+<p>A drive at its limit divides its throughput in proportion to the
+bytes each stream has in flight. A model with only that rule is
+within 3% of the measurement in 17 of 20 cells. So a restore of
+small pieces at a shallow depth is starved by one large read, and
+any layout recovers when it keeps as many bytes in flight as the
+other stream. Page fragmentation does not reach weights or expert
+blocks, which are large contiguous tensors. They meet KV offload at
+the drive queue, and no engine sets its depth with knowledge of
+another stream.</p>
+<h3 id="engines-shared">The engines beside a second stream</h3>
+<p>We then ran the engines beside the same kind of stream, on the
+serving host: one returning user at a time, while a second process
+kept one direct read of 36 MiB in flight on the same drive. <em>Wait</em>
+is the median wait for the first token. <em>Read rate</em> is the volume an
+engine read, divided by the time in which it had a read outstanding.
+<em>The rule gives</em> is the limit of this drive, 12.6 GiB/s, times the
+engine's bytes in flight, divided by those bytes plus 36 MiB. One
+read of the second stream takes 2.7 ms when the engine is idle.</p>
+<figure class="figure" id="fig-shared-drive">
+<figcaption><strong>A restore beside a second read stream on the same drive</strong><span>Seconds to the first token for one returning user, alone and while a second process keeps one 36 MiB read in flight. Under each engine: what its restore keeps in flight.</span></figcaption>
+<div class="legend"><span><i style="background:#9ec5f4"></i>Restore alone</span><span><i style="background:#3987e5"></i>Beside the second stream</span></div>
+<svg class="viz" viewBox="0 0 1000 324" role="img" aria-labelledby="fig-shared-drive-t fig-shared-drive-d">
+<title id="fig-shared-drive-t">A restore beside a second read stream on the same drive</title>
+<desc id="fig-shared-drive-d">For each engine, a dot for the wait alone and a dot for the wait beside the second stream.</desc>
+<line class="grid" x1="330.0" y1="14" x2="330.0" y2="290"/>
+<text class="tick" x="330.0" y="314" text-anchor="middle">0 s</text>
+<line class="grid" x1="481.7" y1="14" x2="481.7" y2="290"/>
+<text class="tick" x="481.7" y="314" text-anchor="middle">1 s</text>
+<line class="grid" x1="633.3" y1="14" x2="633.3" y2="290"/>
+<text class="tick" x="633.3" y="314" text-anchor="middle">2 s</text>
+<line class="grid" x1="785.0" y1="14" x2="785.0" y2="290"/>
+<text class="tick" x="785.0" y="314" text-anchor="middle">3 s</text>
+<g class="row"><title>MAX, 27 reads of 18 MiB in flight: 0.173 to 0.183 s</title>
+<rect class="hit" x="0" y="14" width="1000" height="46"/>
+<text class="name" x="0" y="34.0">MAX</text>
+<text class="sub" x="0" y="50.0">27 reads of 18 MiB in flight</text>
+<line class="link" x1="356.2" y1="37.0" x2="357.8" y2="37.0"/>
+<circle class="dot before" cx="356.2" cy="37.0" r="6.5"/>
+<circle class="dot after" cx="357.8" cy="37.0" r="6.5"/>
+<text class="val" x="371.8" y="41.0">0.173 to 0.183 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend, all pages of a restore in flight: 0.191 to 0.205 s</title>
+<rect class="hit" x="0" y="60" width="1000" height="46"/>
+<text class="name" x="0" y="80.0">SGLang, NIXL backend</text>
+<text class="sub" x="0" y="96.0">all pages of a restore in flight</text>
+<line class="link" x1="359.0" y1="83.0" x2="361.1" y2="83.0"/>
+<circle class="dot before" cx="359.0" cy="83.0" r="6.5"/>
+<circle class="dot after" cx="361.1" cy="83.0" r="6.5"/>
+<text class="val" x="375.1" y="87.0">0.191 to 0.205 s</text>
+</g>
+<g class="row"><title>LMCache, native file adapter, 31 reads of 36 MiB in flight: 0.223 to 0.218 s</title>
+<rect class="hit" x="0" y="106" width="1000" height="46"/>
+<text class="name" x="0" y="126.0">LMCache, native file adapter</text>
+<text class="sub" x="0" y="142.0">31 reads of 36 MiB in flight</text>
+<line class="link" x1="363.1" y1="129.0" x2="363.8" y2="129.0"/>
+<circle class="dot before" cx="363.8" cy="129.0" r="6.5"/>
+<circle class="dot after" cx="363.1" cy="129.0" r="6.5"/>
+<text class="val" x="377.8" y="133.0">0.223 to 0.218 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, 1 read of 36 MiB in flight: 0.224 to 0.328 s</title>
+<rect class="hit" x="0" y="152" width="1000" height="46"/>
+<text class="name" x="0" y="172.0">LMCache, fs adapter</text>
+<text class="sub" x="0" y="188.0">1 read of 36 MiB in flight</text>
+<line class="link" x1="364.0" y1="175.0" x2="379.7" y2="175.0"/>
+<circle class="dot before" cx="364.0" cy="175.0" r="6.5"/>
+<circle class="dot after" cx="379.7" cy="175.0" r="6.5"/>
+<text class="val" x="393.7" y="179.0">0.224 to 0.328 s</text>
+</g>
+<g class="row"><title>vLLM, file tier, 1 read of 9 MiB in flight: 0.252 to 0.657 s</title>
+<rect class="hit" x="0" y="198" width="1000" height="46"/>
+<text class="name" x="0" y="218.0">vLLM, file tier</text>
+<text class="sub" x="0" y="234.0">1 read of 9 MiB in flight</text>
+<line class="link" x1="368.2" y1="221.0" x2="429.6" y2="221.0"/>
+<circle class="dot before" cx="368.2" cy="221.0" r="6.5"/>
+<circle class="dot after" cx="429.6" cy="221.0" r="6.5"/>
+<text class="val" x="443.6" y="225.0">0.252 to 0.657 s</text>
+</g>
+<g class="row"><title>SGLang, file backend, 1 buffered read of 9 MiB in flight: 0.502 to 2.81 s</title>
+<rect class="hit" x="0" y="244" width="1000" height="46"/>
+<text class="name" x="0" y="264.0">SGLang, file backend</text>
+<text class="sub" x="0" y="280.0">1 buffered read of 9 MiB in flight</text>
+<line class="link" x1="406.1" y1="267.0" x2="756.2" y2="267.0"/>
+<circle class="dot before" cx="406.1" cy="267.0" r="6.5"/>
+<circle class="dot after" cx="756.2" cy="267.0" r="6.5"/>
+<text class="val" x="770.2" y="271.0">0.502 to 2.81 s</text>
+</g>
+<line class="axis" x1="330" y1="14" x2="330" y2="290"/>
+</svg>
+</figure>
+<div class="scroll"><table>
+<caption>Each engine beside a second read stream on the same drive, one returning user at a time</caption>
+<thead>
+<tr>
+<th scope="col">Measure</th>
+<th scope="col">MAX</th>
+<th scope="col">SGLang NIXL</th>
+<th scope="col">LMCache native adapter</th>
+<th scope="col">LMCache <code>fs</code></th>
+<th scope="col">vLLM file tier</th>
+<th scope="col">SGLang <code>file</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>In flight while it reads</td>
+<td>27 reads of 18 MiB</td>
+<td>all pages of a restore at once</td>
+<td>31 reads of 36 MiB</td>
+<td>1 read of 36 MiB</td>
+<td>1 read of 9 MiB</td>
+<td>1 buffered read of 9 MiB</td>
+</tr>
+<tr>
+<td>Wait, alone</td>
+<td>0.173 s</td>
+<td>0.191 s</td>
+<td>0.223 s</td>
+<td>0.224 s</td>
+<td>0.252 s</td>
+<td>0.502 s</td>
+</tr>
+<tr>
+<td>Wait, beside the second stream</td>
+<td>0.183 s</td>
+<td>0.205 s</td>
+<td>0.218 s</td>
+<td>0.328 s</td>
+<td>0.657 s</td>
+<td>2.81 s</td>
+</tr>
+<tr>
+<td>Read rate beside the second stream</td>
+<td>10.3 GiB/s</td>
+<td>10.7 GiB/s, from the device trace</td>
+<td>12.3 GiB/s</td>
+<td>6.6 GiB/s</td>
+<td>2.5 GiB/s</td>
+<td>0.56 GiB/s</td>
+</tr>
+<tr>
+<td>The rule gives</td>
+<td>11.7 GiB/s</td>
+<td></td>
+<td>12.2 GiB/s</td>
+<td>6.3 GiB/s</td>
+<td>2.5 GiB/s</td>
+<td></td>
+</tr>
+<tr>
+<td>Longest read of the second stream</td>
+<td>91 ms</td>
+<td>67 ms</td>
+<td>109 ms</td>
+<td>78 ms</td>
+<td>14 ms</td>
+<td>9 ms</td>
+</tr>
+<tr>
+<td>Device trace: engine's share of the drive while it reads</td>
+<td>93%</td>
+<td>83%</td>
+<td>95%</td>
+<td>51%</td>
+<td>20%</td>
+<td>5%</td>
+</tr>
+<tr>
+<td>Device trace: second stream's rate while the engine reads</td>
+<td>0.72 GiB/s</td>
+<td>2.2 GiB/s</td>
+<td>0.65 GiB/s</td>
+<td>6.2 GiB/s</td>
+<td>9.8 GiB/s</td>
+<td>11.1 GiB/s</td>
+</tr>
+</tbody>
+</table></div>
+<p>The rule carries over to the engines. An engine that reads one
+object at a time loses its restore to one large read: vLLM's wait
+grows 2.6 times and is then 11% under the time to compute the prompt
+again, and SGLang's <code>file</code> backend grows 5.6 times. An engine with a
+deep reader keeps its restore and takes the drive: MAX, SGLang with
+NIXL and LMCache's native adapter change by 7% at most, and the
+longest read of the second stream then takes 67 to 109 ms. A large
+stored object does not protect a restore; the depth of the reader
+does. LMCache ran with its default policies and restored 15 to 17 of
+24 conversations; its waits are for those.</p>
+
+</section>
+
+<section id="gpu-direct">
+<h2>Without host memory in the path</h2>
+<p>Every engine above stages drive I/O through host memory. Reading
+from the drive straight into GPU memory removes that copy and that
+memory. We tested the drive side of such a path with no engine, on a
+development kernel that lets io_uring register GPU memory exported
+as a dma-buf. The <a href="#stack">kernel branch</a> is public, and the
+<a href="io-uring-dmabuf.html">io_uring + DMA-BUF guide</a> describes the path.
+One conversation (1.41 GiB) was read from a raw drive
+into scattered places of one registered GPU buffer, and every piece
+was compared with the drive. Seconds per conversation:</p>
+<div class="scroll"><table>
+<caption>Seconds to read one conversation (1.41 GiB) straight into GPU memory, by piece size and reads in flight</caption>
+<thead>
+<tr>
+<th scope="col">Piece read in place</th>
+<th scope="col">Reads</th>
+<th scope="col">1 in flight</th>
+<th scope="col">4</th>
+<th scope="col">16</th>
+<th scope="col">64</th>
+<th scope="col">256</th>
+<th scope="col">CPU time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4 KiB: a 1-token page of one layer</td>
+<td>368,640</td>
+<td></td>
+<td></td>
+<td></td>
+<td>0.414</td>
+<td>0.327</td>
+<td>0.28 s</td>
+</tr>
+<tr>
+<td>64 KiB: a 16-token page of one layer</td>
+<td>23,040</td>
+<td>0.471</td>
+<td>0.415</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.032 s</td>
+</tr>
+<tr>
+<td>256 KiB: a 64-token page of one layer</td>
+<td>5,760</td>
+<td>0.420</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.009 s</td>
+</tr>
+<tr>
+<td>18 MiB: a 128-token block of all layers</td>
+<td>80</td>
+<td>0.235</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.001 s</td>
+</tr>
+<tr>
+<td>36 MiB: a 256-token chunk, needs a scatter after</td>
+<td>40</td>
+<td>0.232</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.001 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>0.229 s is the limit of that drive. Where the pieces land in GPU
+memory makes no difference, and storing from scattered GPU pages
+gave the same picture. A large contiguous block is read in place
+with one read at a time. Pieces of 64 to 256 KiB need 4 to 16 reads
+in flight to reach the same rate when the restore has the drive to
+itself, and <a href="#shared-drive">the shared-drive test</a> shows what happens
+when it does not. A layout
+of 4 KiB pieces does not reach the limit and uses a full CPU core.</p>
+<h3 id="split-pieces">At the piece sizes of an 8-way split</h3>
+<p>A model split over 8 GPUs makes every piece 8 times smaller, because
+each GPU holds one KV head. We read 1.51 GB, the share of one GPU
+for a conversation of 81,920 tokens, into scattered places of GPU
+memory at those sizes. One GPU ran and stands for one of 8. <em>Reads</em>
+is the number of read calls, <em>N in flight</em> is how many the reader
+keeps outstanding, and <em>CPU time</em> is that of the reading process.
+Seconds for 1.51 GB:</p>
+<div class="scroll"><table>
+<caption>Seconds to read 1.51 GB straight into GPU memory at the piece sizes of an 8-way split</caption>
+<thead>
+<tr>
+<th scope="col">Piece of one GPU</th>
+<th scope="col">Reads</th>
+<th scope="col">1 in flight</th>
+<th scope="col">4</th>
+<th scope="col">16</th>
+<th scope="col">64</th>
+<th scope="col">256</th>
+<th scope="col">CPU time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8 KiB: a 16-token page of one layer</td>
+<td>184,320</td>
+<td>2.06</td>
+<td>0.443</td>
+<td>0.414</td>
+<td>0.232</td>
+<td>0.232</td>
+<td>0.16 to 0.26 s</td>
+</tr>
+<tr>
+<td>32 KiB: a 64-token page of one layer</td>
+<td>46,080</td>
+<td>1.92, not steady</td>
+<td>0.416</td>
+<td>0.237</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.05 to 0.06 s</td>
+</tr>
+<tr>
+<td>2.25 MiB: a 128-token block of all layers</td>
+<td>640</td>
+<td>0.269</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.003 s</td>
+</tr>
+<tr>
+<td>4.5 MiB: a 256-token chunk, needs a scatter after</td>
+<td>320</td>
+<td>0.249</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.002 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>A block of all layers still reads in place at the limit of the
+drive, with 4 reads in flight and 1% of a CPU core. Per-layer pages
+reach the limit only with a deep reader, 16 reads in flight at
+32 KiB and 64 at 8 KiB, and that reader uses 22% to 68% of a core
+for each GPU. The bytes in flight decide the rate, not the piece
+size: with 4 or more reads in flight that together hold 32 to
+256 KiB, this drive gives 0.41 to 0.44 s at every piece size from
+4 KiB to 64 KiB, and it gives its limit from 512 KiB in flight for
+pieces of 8 KiB and more. One cell needed
+three runs to explain: 32 KiB pieces read one at a time into a
+dma-buf took 0.84 to 1.93 s and were not steady, against a steady
+0.72 s into an ordinary host buffer. It is the drive, not the path.
+A delay of 2 microseconds before each read cures it, and the
+ordinary path shows the same slow state at 36 and 40 KiB. For
+sequential reads of 32 to 48 KiB with one in flight this drive
+answers in about 15 or about 45 microseconds, by when the command
+arrives. The columns for one read in flight therefore hold a
+property of this drive at small pieces.</p>
+<h3 id="gather">A gather inside GPU memory</h3>
+<p>The alternative to many reads is a gather inside GPU memory. Moving
+scattered pages into one buffer inside GPU memory ran at 300 to
+450 GB/s on both GPUs, 3 to 5 ms for a conversation, and scattering
+back took 4 to 12 ms. It must be a GPU kernel: the batched driver
+copy used for the same gather fell to 2.7 GB/s at 4 KiB pieces.
+LMCache and SGLang already have such a staging step in their
+kernels. vLLM's native offload path has neither large blocks nor a
+staging step, and its design passes every storage transfer through
+host memory.</p>
+<h3 id="kernel-limits">Two kernel limits for small pieces</h3>
+<p>On this kernel the dma-buf path has two limits for small pieces.
+Its reads and writes are not merged by the block layer: the 4 KiB
+pieces went out as 2.2 million commands where an ordinary registered
+buffer went out as 426,000. And a vectored read is refused for a
+dma-buf, so one command cannot fill several separate GPU pages. For
+pieces of 64 KiB and more the dma-buf path used less CPU time than
+the ordinary path, because it sends commands of up to 2 MiB. With a
+deep reader of large pieces it was also faster: the ordinary path,
+limited to 128 KiB commands on this system, took 0.29 to 0.30 s
+where the dma-buf path stayed at 0.229 s.</p>
+
+</section>
+
+<section id="page-cost">
+<h2>What a larger page costs</h2>
+<p>Computed from the geometry of this model, not measured.</p>
+<div class="scroll"><table>
+<caption>GPU memory left unused, tokens computed again and stored objects, by page size</caption>
+<thead>
+<tr>
+<th scope="col">Page or unit, tokens</th>
+<th scope="col">GPU memory unused at the end of a sequence, average</th>
+<th scope="col">A 300-token request occupies</th>
+<th scope="col">1,000 sequences in flight leave unused</th>
+<th scope="col">Most tokens to compute again after a partial hit</th>
+<th scope="col">Stored objects per TB of KV</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 (SGLang default)</td>
+<td>0</td>
+<td>300 tokens</td>
+<td>0</td>
+<td>0</td>
+<td>6.8 million</td>
+</tr>
+<tr>
+<td>16 (vLLM 0.33.0)</td>
+<td>1.1 MB</td>
+<td>304 tokens</td>
+<td>1.1 GB</td>
+<td>15 tokens</td>
+<td>424,000</td>
+</tr>
+<tr>
+<td>64 (vLLM 0.34.0)</td>
+<td>4.6 MB</td>
+<td>320 tokens, 6% unused</td>
+<td>4.6 GB</td>
+<td>63 tokens</td>
+<td>106,000</td>
+</tr>
+<tr>
+<td>128 (MAX)</td>
+<td>9.4 MB</td>
+<td>384 tokens, 22% unused</td>
+<td>9.4 GB</td>
+<td>127 tokens</td>
+<td>53,000</td>
+</tr>
+<tr>
+<td>256 (LMCache unit, on 16-token pages)</td>
+<td>as for 16</td>
+<td>as for 16</td>
+<td>as for 16</td>
+<td>255 tokens</td>
+<td>26,500</td>
+</tr>
+</tbody>
+</table></div>
+<p>For long conversations a large page costs nothing. For many short
+sequences it costs GPU memory. A design that keeps GPU pages small
+and makes only the stored unit large pays a gather and nothing in
+GPU memory. vLLM moved from that side to the large page in 0.34.0.</p>
+
+</section>
+
+<section id="drive-view">
+<h2>What the drive receives</h2>
+<div class="scroll"><table>
+<caption>What each disk tier hands the drive</caption>
+<thead>
+<tr>
+<th scope="col">Property</th>
+<th scope="col">vLLM file tier</th>
+<th scope="col">LMCache <code>fs</code></th>
+<th scope="col">SGLang <code>file</code></th>
+<th scope="col">MAX 26.7.0</th>
+<th scope="col">MAX main</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stored object</td>
+<td>9 MiB file</td>
+<td>36 MiB file</td>
+<td>144 KiB file by default; 9 MiB at a 64-token page</td>
+<td>18 MiB file</td>
+<td>18 MiB slot in one file</td>
+</tr>
+<tr>
+<td>Files for a 128,000-token context</td>
+<td>2,000</td>
+<td>500</td>
+<td>128,000 by default</td>
+<td>1,000</td>
+<td>none new</td>
+</tr>
+<tr>
+<td>Sync per stored object</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Direct I/O</td>
+<td>yes</td>
+<td>optional</td>
+<td>no</td>
+<td>optional</td>
+<td>optional</td>
+</tr>
+<tr>
+<td>Checks an object on read</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+<td>not tested</td>
+</tr>
+<tr>
+<td>Restores after a restart of the engine</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
+<td>no, by design</td>
+<td>not tested</td>
+</tr>
+</tbody>
+</table></div>
+<p>With stored objects of 9 MiB or more, all four engines send the same
+data commands: each object is cut into commands of the drive's size
+limit. Writes are sequential within an object and objects are
+written once. A resume reads whole objects from the start of a
+prefix up to where the new prompt diverges, and never past it. Over
+a conversation of T equal turns the bytes read are about (T - 1) / 2
+times the bytes written.</p>
+<p>The engines differ in everything else. MAX adds one flush per stored
+block; the others add none. The mean number of drive commands in
+flight on a restore is 3 to 6 for vLLM and LMCache <code>fs</code>, under 1 for
+SGLang <code>file</code>, and 210 to 320 for MAX, SGLang NIXL and LMCache's
+native adapter. Every engine stores every block it computes, so
+write volume equals prefill volume: one GPU of this class prefilling
+this model without pause produces 1.4 to 2.0 GB of KV per second.
+MAX's eviction unlinks a file or punches a hole per block, and
+neither reached the drive as a discard on a file system mounted
+without online discard.</p>
+<p>Three of the four disk tiers outlive the engine process. After a
+stop and a start on the same directory, vLLM and SGLang restored all
+12 stored conversations and LMCache 10 of 12; each finds a stored
+object by a name made from its content. MAX restored none. Its
+source says the disk tier "starts empty every run and never
+warm-starts from a directory a previous process left", so it
+computed every prompt again and wrote the same data again.</p>
+
+</section>
+
+<section id="damage">
+<h2>Damaged cache files, and a tier that is too small</h2>
+<p>We overwrote 1 MiB of random bytes in every 16 MiB of every cache
+file between the store and the resume.</p>
+<div class="scroll"><table>
+<caption>Resume after 1 MiB in every 16 MiB of each cache file was overwritten</caption>
+<thead>
+<tr>
+<th scope="col">Engine</th>
+<th scope="col">Correct answers on resume</th>
+<th scope="col">Wait for the first token</th>
+<th scope="col">Response</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX 26.7.0</td>
+<td>0 of 12</td>
+<td>0.17 s</td>
+<td><code>!!!!!!!!…</code></td>
+</tr>
+<tr>
+<td>vLLM file tier</td>
+<td>0 of 12</td>
+<td>0.24 s</td>
+<td><code>locklocklock…</code></td>
+</tr>
+<tr>
+<td>SGLang <code>file</code></td>
+<td>0 of 24</td>
+<td>0.46 s</td>
+<td><code>!!!!!!!!…</code></td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code></td>
+<td>5 of 24, the five still in host memory</td>
+<td>0.23 s</td>
+<td><code>locklocklock…</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>All four loaded the damaged files at full speed and returned wrong
+text as a normal response. None logged an error or computed the
+prompt again. No tier checks a stored block on read, so the drive's
+own data protection is the only check on this path today.</p>
+<p>A disk tier smaller than the working set can do worse than nothing.
+MAX with a disk budget of half the stored volume, and conversations
+visited in the same order in both passes, read nothing back: each
+store evicted the blocks of the conversation that came next. Every
+conversation was computed again and every byte was written twice.
+This is the worst case for oldest-first eviction, shown on one
+engine.</p>
+
+</section>
+
+<section id="scales">
+<h2>What scales</h2>
+<p>With host memory in the path, as every engine runs today, no page
+mechanism wins. All three ways copy at the link rate for this model,
+and with its best storage backend each engine restores in 0.17 to
+0.23 s. What does not scale is separate from the mechanism:</p>
+<div class="scroll"><table>
+<caption>What does not scale, and where it was seen</caption>
+<thead>
+<tr>
+<th scope="col">Does not scale</th>
+<th scope="col">Seen in</th>
+<th scope="col">Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The GPU page as the stored object</td>
+<td>SGLang at its default page</td>
+<td>12 to 20 s per restore with a file backend; 0.51 s with NIXL, 2.7 times a 64-token page</td>
+</tr>
+<tr>
+<td>One read in flight per restore</td>
+<td>vLLM file tier, SGLang <code>file</code>, LMCache <code>fs</code></td>
+<td>beside one 36 MiB read of another stream the restore is 2.6 times slower in vLLM, 5.6 times in SGLang <code>file</code> and 46% in LMCache <code>fs</code></td>
+</tr>
+<tr>
+<td>A host tier that cannot admit overlapping restores</td>
+<td>all four, at different sizes</td>
+<td>3, 4 and 24 GiB needed at 4 per second</td>
+</tr>
+<tr>
+<td>Kept copies in host memory that block a restore</td>
+<td>LMCache with default policies; SGLang's cache mode with the <code>file</code> backend, or with a host pool no larger than its GPU pool</td>
+<td>restores fail under load at 12 GiB; with the same memory as a staging buffer LMCache holds 8 per second and SGLang drops no hit</td>
+</tr>
+<tr>
+<td>A sync per stored block</td>
+<td>MAX</td>
+<td>one flush per block</td>
+</tr>
+<tr>
+<td>A file per stored block</td>
+<td>vLLM, LMCache, SGLang, MAX release</td>
+<td>thousands of files per context; a deduction, not stressed here</td>
+</tr>
+<tr>
+<td>No check of a stored block</td>
+<td>all four</td>
+<td>damaged files served as text</td>
+</tr>
+</tbody>
+</table></div>
+<p>With no host memory, the unit handed to the drive should be large
+and contiguous, and there are two ways to get it. Small pieces read
+in place do reach the limit of a drive that the restore has to
+itself, with 16 to 64 reads in flight. They pay in CPU time for each
+read, they are not merged, and their share of a busy drive follows
+their bytes in flight. A large GPU block, as in MAX, needs nothing
+more and pays in GPU memory for short sequences. Small pages with a
+gather into a GPU staging buffer, as LMCache and SGLang can do, pay
+3 to 12 ms and the staging memory, and keep small pages. This is
+where the three designs really part.</p>
+<p>For an engine, the properties that scale are: stored objects of
+2 MiB or more whatever the GPU page; tens of MiB in flight with
+direct I/O; a copy that overlaps the reads; a host tier that admits
+overlapping restores, keeps copies for repeated returns and never
+lets a kept copy block a restore; no sync per block; and a check of
+each stored block. For storage, the drive was not the limit in any
+engine we measured. It sees large sequential write-once objects,
+write volume with no admission control, no discard on eviction and
+no integrity check above it, and it shares its throughput by bytes
+in flight between a KV stream and any other stream.</p>
+
+</section>
+
+<section id="stack">
+<h2>Software and kernel</h2>
+<div class="scroll"><table>
+<caption>What the measurements used</caption>
+<thead>
+<tr>
+<th scope="col">Part</th>
+<th scope="col">Version</th>
+<th scope="col">What it does here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>vLLM</td>
+<td>0.34.0, and 0.33.0 under LMCache</td>
+<td>Native KV offload with its file tier</td>
+</tr>
+<tr>
+<td>LMCache</td>
+<td>0.5.8</td>
+<td>Multiprocess server with the <code>fs</code> adapter and the native file adapter</td>
+</tr>
+<tr>
+<td>SGLang</td>
+<td>0.5.23, and main at commit 96869231 for <code>fast_file</code></td>
+<td>Hierarchical cache with the <code>file</code>, <code>fast_file</code> and NIXL backends; NIXL 1.5.2 with its POSIX plugin</td>
+</tr>
+<tr>
+<td>Modular MAX</td>
+<td>26.7.0</td>
+<td>Its open-source tiered KV connector, built from source at the release tag</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Qwen3-4B, BF16</td>
+<td>36 layers, 8 KV heads, 147,456 bytes of KV per token</td>
+</tr>
+<tr>
+<td>Linux kernel</td>
+<td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-11-06-dmabuf-io-async-release">2026-11-06-dmabuf-io-async-release</a> at <a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/commit/?id=a7c2fb31d587738afec3fe514f0d2b87eedc80b9">a7c2fb31</a></td>
+<td>Linux 7.3-rc2 with the io_uring DMA-BUF series queued for Linux 7.4, file system support, and patches that let DMA-BUF reads use the drive's largest command, 2 MiB on the raw-device host. Both hosts ran it. Only the tests without host memory need it</td>
+</tr>
+<tr>
+<td>Tracers</td>
+<td><a href="https://github.com/SamsungDS/ebpf-syscall/tree/2026-11-23-nvme-tp-opcode-decode">ebpf-syscall</a>, branch <code>2026-11-23-nvme-tp-opcode-decode</code> at <a href="https://github.com/SamsungDS/ebpf-syscall/commit/ef6f16958d12dd428f5b71319057189ae2f6778b">ef6f169</a></td>
+<td><code>syscall_monitor</code> records the file system calls of the serving processes. <code>nvme_tp_monitor</code> records every NVMe command with its opcode, size and completion time</td>
+</tr>
+<tr>
+<td>Test tools</td>
+<td>knlp <a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">tools/reproduce/paged_kv_offload</a> at commit <a href="https://github.com/mcgrof/knlp/commit/f9cb0ca7da485c6197c37746a614740fa49a38b4">f9cb0ca7</a></td>
+<td>The engine runner, the client, the analysis, the copy tests and the raw-device tools</td>
+</tr>
+</tbody>
+</table></div>
+<p>The authors of each design describe it in the vLLM post on
+<a href="https://vllm.ai/blog/2026-09-10-tiered-kv-offloading">tiered KV offloading</a>,
+the SGLang post on its
+<a href="https://www.sglang.io/blog/hicache">hierarchical cache</a>, the
+<a href="https://github.com/modular/modular/blob/34af1f28d8a/max/docs/site/releases/v26.7.md">MAX 26.7 release notes</a>
+and the
+<a href="https://www.usenix.org/conference/osdi26/presentation/xie-zhiqiang">Strata paper</a>.
+What this page says about a mechanism comes from the source and the
+run logs of the versions in the table.</p>
+
+</section>
+
+<section id="reproduce">
+<h2>Reproduce</h2>
+<p>The tools are in knlp's
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">tools/reproduce/paged_kv_offload</a>,
+and their
+<a href="https://github.com/mcgrof/knlp/blob/main/tools/reproduce/paged_kv_offload/README.md">README</a>
+gives the command for each test of this page. They are the harness
+that took these measurements, with the paths of our hosts replaced by
+environment variables. After that change, four engine configurations and one raw-drive sweep ran again with this copy, and their waits and times agree with this page. You need one Python environment for
+each engine, the model <code>Qwen/Qwen3-4B</code>, a built ebpf-syscall tree and
+sudo for its two tracers. The engines run as your user and use
+ordinary file I/O, so the serving tests need no special kernel.</p>
+<p>One script runs one engine configuration. It starts the two tracers,
+serves the model and stores 24 conversations, which is more than the
+GPU and the host tier hold. It drops the page cache where an engine
+uses it, and then resumes each conversation.</p>
+<pre><code>git clone https://github.com/mcgrof/knlp
+cd knlp/tools/reproduce/paged_kv_offload
+export PKV_ROOT=/mnt/test-nvme/pkv PKV_DISK=nvme1n1
+export PKV_TRACER_DIR=$HOME/ebpf-syscall
+export PKV_CLIENT_PY=$HOME/venv/client/bin/python
+export PKV_ENV_VLLM=$HOME/venv/vllm PKV_ENV_SGLANG=$HOME/venv/sglang
+PKV_SESSIONS=24 PKV_HOST_GB=12 PKV_DISK_GB=60 PKV_OUT=/mnt/results/pkv/seq \
+    ./run_engines.sh vllm-fs sglang-nixl64
+python3 tab.py /mnt/results/pkv/seq
+</code></pre>
+<p><code>PKV_ROOT</code> is a work directory on the drive under test, and
+<code>PKV_DISK</code> names that drive for the device tracer.
+<code>PKV_RESUME_RATE=4</code> makes the conversations return on a clock at 4
+per second. Other scripts in the directory change the host memory
+size and mode, the page and file size, a second read stream, a
+restart of the engine and repeated returns.
+<code>gather/run_gather.sh</code> runs the copy test with no model and no
+drive.</p>
+<p>The tools in <code>smallobj/</code> read a raw NVMe drive straight into GPU
+memory. They need the kernel branch above, an AMD GPU with the HIP
+runtime and a spare drive. <strong>Their sweeps overwrite the first 8 GiB
+of that drive</strong> and write them back at the end. They refuse a drive
+that has a partition, a file system signature, a mount or an open
+handle, and you must name the drive by its serial number in the
+environment and on the command line.</p>
+
+</section>
+
+<section id="limits">
+<h2>Limits</h2>
+<ul>
+<li>One model, one GPU on each host and consumer NVMe drives. Nothing
+  here ran with more than one GPU, on a faster GPU link, on an
+  enterprise drive or an array, or with a recorded arrival trace.</li>
+<li>Twenty-four conversations in each cell. The tables for the simplest
+  file tier have two repeats, and the others have one.</li>
+<li>The tests without host memory are a synthetic test of the drive
+  side of a GPU-direct path, on a development kernel, with no engine.
+  The 8-way split ran on one GPU at the piece sizes of the split, not
+  on 8 GPUs.</li>
+<li>The test of repeated returns has one repeat, one hot set of three
+  conversations and one visit order.</li>
+<li>Answers were checked against each conversation's code with one
+  returning user at a time. Every engine gave 23 of 24 there, and the
+  same conversation failed in every engine's first pass, so that one
+  is the probe. With overlapping requests the check is not equally
+  reliable in every engine: in one of them the exact code changed
+  with request batching, also with no cache tier configured. That is
+  not a storage effect and its cause is not established. The tables
+  for load therefore report waits and restored volume, not answer
+  correctness.</li>
+<li>We did not compare the bytes delivered to the GPU with the bytes
+  each engine stored. Answers, log-probabilities, file digests and
+  the damage test support restore correctness without that.</li>
+<li>The numbers on this page describe mechanisms. They do not rank the
+  engines and do not predict data-center drive requirements.</li>
+</ul>
+</section>
+
+<footer><a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a> ·
+<a href="https://github.com/SamsungDS/ebpf-syscall/tree/2026-11-23-nvme-tp-opcode-decode">Tracers</a> ·
+<a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-11-06-dmabuf-io-async-release">Kernel branch</a> ·
+<a href="io-uring-dmabuf.html">GPU storage overview</a>
+<p>Experimental evaluation. Measured results apply to the stated engines, GPUs, kernel, drives and file system.</p>
+</footer>
+</main>
+</body>
+</html>

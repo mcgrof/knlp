@@ -136,6 +136,14 @@
           <div class="site-card-links"><a href="dmabuf-tensor-alignment.html#guidance">Which setting</a><a href="dmabuf-tensor-alignment.html#measured">Measured</a><a href="dmabuf-tensor-alignment.html#how">How to set it</a></div>
         </article>
         <article class="site-card">
+          <div class="site-card-kicker">vLLM · LMCache · SGLang · MAX</div>
+          <h3><a href="fragmented-paged-attention.html">Paged attention meets storage</a></h3>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Measured comparison</span><span>KV offload · NVMe · host memory</span></div>
+          <p>Engines keep the KV cache in scattered GPU pages, and four of them turn those pages into objects on an NVMe drive in four different ways. We ran all four on the same model, GPU and drive, with each engine's own code.</p>
+          <p class="site-card-progress"><strong>Finding</strong>The page mechanism does not separate the engines today: all four copy at the rate of the GPU link and restore a 10,000-token conversation in 0.17 to 0.23 s. The stored object, the depth of the reader and the host memory tier do. The designs part when host memory leaves the path.</p>
+          <div class="site-card-links"><a href="fragmented-paged-attention.html#scales">What scales</a><a href="fragmented-paged-attention.html#load">Under load</a><a href="fragmented-paged-attention.html#reproduce">Reproduce</a></div>
+        </article>
+        <article class="site-card">
           <div class="site-card-kicker">Mixture of experts · NVMe offload</div>
           <h3><a href="emo-ifp.html">EMO expert pools from NVMe</a></h3>
           <div class="site-stage"><span class="site-stage-badge evaluation">Experimental R&amp;D</span><span>Prompt-selected pools · prefetch requirements</span></div>
