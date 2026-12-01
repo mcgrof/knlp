@@ -1,0 +1,490 @@
+# Paged KV cache offload: test tools
+
+These tools measure how four inference engines move a key and value
+(KV) cache that sits in scattered GPU pages to host memory and to an
+NVMe drive, and how they bring it back. The engines are vLLM, LMCache
+on vLLM, SGLang with its hierarchical cache (HiCache) and Modular MAX.
+Each runs its own offload code on the same model, GPU and drive. The
+tools record three things for every restore: what the user waits, what
+the engine asked the kernel for, and what the drive received. A second
+group of tools times each engine's copy step with no model and no
+drive, and a third reads a raw NVMe drive straight into GPU memory
+with no host memory in the path. The results are on the page
+[Paged attention meets storage](https://knlp.io/fragmented-paged-attention.html).
+
+The tools write nothing into this repository. Every script takes an
+output directory, and results do not belong in knlp. Keep `PKV_OUT`
+and `PKV_ROOT` outside the tree.
+
+## Contents
+
+1. [What you need](#what-you-need)
+2. [How one run works](#how-one-run-works)
+3. [The serving tests](#the-serving-tests)
+4. [The copy step alone](#the-copy-step-alone)
+5. [A raw drive read straight into GPU memory](#a-raw-drive-read-straight-into-gpu-memory)
+6. [Analysis](#analysis)
+7. [Limits](#limits)
+
+## What you need
+
+The serving tests need one host with a GPU and an NVMe drive, the
+model `Qwen/Qwen3-4B`, and one Python environment for each engine.
+The versions that ran are vLLM 0.34.0; LMCache 0.5.8 with vLLM 0.33.0
+in one environment; SGLang 0.5.23, and for its `fast_file` backend a
+build of the SGLang main branch at commit 96869231; and Modular MAX
+26.7.0 with its open-source tiered KV connector (`kv_tier_connector`)
+built and installed in the same environment. The `maxmain-*`
+configurations take a nightly build of MAX main. Each script needs
+only the environments of the engines it starts. The second read
+stream uses `fio`.
+
+Two tracers from [ebpf-syscall](https://github.com/SamsungDS/ebpf-syscall)
+run beside every engine: `nvme_tp_monitor` records each NVMe command
+of one namespace, and `syscall_monitor` records the file calls of the
+serving process tree. Use branch `2026-11-23-nvme-tp-opcode-decode` at
+commit `ef6f169` or later, and build it with `make`. The tracers load
+BPF programs, so the scripts use `sudo -n` to start them, to stop
+them and to hand their output files to the user. That is the only use
+of root in the serving tests. The serving tests use ordinary file I/O
+and need no special kernel. The scripts also call `curl`, `findmnt`
+and `nvidia-smi`.
+
+The raw-drive tools in `smallobj/` have other needs: an AMD GPU with
+the ROCm HIP runtime, `liburing`, a spare NVMe drive that holds
+nothing, and a kernel that lets io_uring register a dma-buf. They
+were written against the branch
+[`2026-11-06-dmabuf-io-async-release`](https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-11-06-dmabuf-io-async-release)
+at commit `a7c2fb31`.
+
+The scripts read their settings from the environment:
+
+| Variable | Meaning |
+|---|---|
+| `PKV_OUT` | Output directory of the run. Required by every driver script. |
+| `PKV_ROOT` | Work directory on the drive under test. Each configuration keeps its cache in `PKV_ROOT/cache-CONFIG`, and the script removes that directory before and after the run. Required. |
+| `PKV_DISK` | The NVMe namespace that holds `PKV_ROOT`, for the device tracer. Default `nvme0n1`. |
+| `PKV_TRACER_DIR` | The built ebpf-syscall checkout. Required. |
+| `PKV_CLIENT_PY` | A Python that has the `requests` package, for the client. Required. |
+| `PKV_ENV_VLLM`, `PKV_ENV_LMCACHE`, `PKV_ENV_SGLANG`, `PKV_ENV_SGLANG_MAIN`, `PKV_ENV_MAX`, `PKV_ENV_MAX_MAIN` | Prefix of the Python environment of each engine (the directory that holds `bin/`). |
+| `PKV_SESSIONS`, `PKV_FILLER_WORDS` | Number of conversations (default 12) and their length in filler words (default 9000, about 10,000 tokens). |
+| `PKV_HOST_GB` | Size of the engine's host memory tier, in the GB unit of that engine (default 2). |
+| `PKV_DISK_GB` | Size of MAX's disk tier in GB (default 40). The scripts set no disk limit for the other engines. |
+| `PKV_GPU_KV_GIB`, `PKV_GPU_KV_TOKENS`, `PKV_MAX_UTIL` | Size of the GPU KV pool for vLLM (GiB, default 6), for SGLang (tokens, default 40000) and for MAX (fraction of GPU memory, default 0.6). On the 24 GB GPU of the published runs these gave each engine a pool of about 40,000 tokens. |
+| `PKV_MODEL`, `PKV_PORT`, `PKV_MAXLEN` | Model, server port and context length. |
+
+A `set PKV_...` message means that a required variable is missing.
+The header of [`run_engine.sh`](run_engine.sh) lists the remaining
+variables, which pass extra settings to one engine.
+
+## How one run works
+
+A *configuration* is one engine with one storage setting, for example
+`vllm-fs` (vLLM with its file tier) or `sglang-nixl64` (SGLang with
+its NIXL backend and 64-token pages). The header of `run_engine.sh`
+lists them all. [`run_engine.sh`](run_engine.sh) runs one
+configuration:
+
+```
+./run_engine.sh CONFIG OUTDIR
+```
+
+It starts the device tracer, starts the server stopped, attaches the
+syscall tracer to it and lets it run. A tracer attached later would
+miss worker processes. [`session_client.py`](session_client.py) then
+makes two passes. The first pass sends every conversation once and
+fills the tiers. The second pass sends each conversation again, so
+the engine must restore it. Each conversation starts with a code that
+appears nowhere else and ends with a question for that code, so an
+answer with the wrong code shows a restore that returned another
+conversation's state. The client records the wait for the first
+token, the answer and the token counts. It records no prompt text.
+
+A buffered engine can answer the second pass from the page cache.
+For those configurations [`drain_cache.py`](drain_cache.py) syncs and
+drops the cached pages of the cache directory between the passes, in
+a phase of its own, so that a restore must read the drive.
+
+The run directory then holds:
+
+| File | Content |
+|---|---|
+| `meta.txt` | Configuration, engine version, server command, kernel, tracer commit, file system, queue limits of the drive, GPU and memory. |
+| `phases.jsonl` | Start and end of each phase on the monotonic clock: fill, drain, resume. |
+| `requests.jsonl` | One line for each request: pass, conversation, wait for the first token, total time, answer, whether the code is correct, token usage. |
+| `syscalls.jsonl`, `nvme.jsonl` | The two traces. They are large. |
+| `metrics.txt`, `lmcache_metrics.txt` | The engine's own counters at the end. |
+| `cache_dir_after_fill.txt`, `cache_dir_end.txt` | File count and size of the cache directory. |
+| `summary.json` | The report of [`analyze_run.py`](analyze_run.py): waits for each pass, file calls on cache files for each phase, and the commands the drive received. |
+| `server.log`, `front.log`, `client.log` | Logs of the server, of vLLM in front of the LMCache server, and of the client. |
+
+[`run_engines.sh`](run_engines.sh) runs several configurations one
+after the other, each in its own directory under `PKV_OUT`. The
+examples below assume this setup:
+
+```
+export PKV_ROOT=/mnt/test-nvme/pkv PKV_DISK=nvme1n1
+export PKV_TRACER_DIR=$HOME/ebpf-syscall
+export PKV_CLIENT_PY=$HOME/venv/client/bin/python
+export PKV_ENV_VLLM=$HOME/venv/vllm PKV_ENV_LMCACHE=$HOME/venv/lmcache
+export PKV_ENV_SGLANG=$HOME/venv/sglang PKV_ENV_MAX=$HOME/venv/max
+OUT=/mnt/results/pkv
+```
+
+## The serving tests
+
+### One returning user at a time
+
+Twenty-four conversations are stored and then return one after the
+other, so no two restores overlap. This is the plain comparison of
+the four restore paths.
+
+```
+PKV_SESSIONS=24 PKV_HOST_GB=12 PKV_DISK_GB=60 PKV_OUT=$OUT/seq \
+    ./run_engines.sh max-direct vllm-fs sglang-file64 lmcache-fsdirect
+```
+
+### Under load
+
+With `PKV_RESUME_RATE=R` the second pass is open-loop: conversations
+return at R per second with exponential gaps drawn from a fixed seed,
+so every engine sees the same arrival times. The wait counts from the
+scheduled arrival, so a slow server cannot hide its queue.
+[`run_rate_blocks.sh`](run_rate_blocks.sh) repeats a set of rates in
+blocks and rotates the order of the configurations from block to
+block:
+
+```
+PKV_SESSIONS=24 PKV_HOST_GB=12 PKV_DISK_GB=60 PKV_OUT=$OUT/rate \
+    ./run_rate_blocks.sh "4 6 8" 1 max-direct vllm-fs sglang-file64 lmcache-fsdirect
+```
+
+### Each engine at its documented settings
+
+[`run_documented.sh`](run_documented.sh) sets what each engine's own
+documentation or source recommends: two host-to-GPU copy lanes for
+MAX, 32 read and 16 write threads for vLLM's file tier, the native
+file adapter with direct I/O for LMCache, and the NIXL backend with
+io_uring and 64-token pages for SGLang. It runs one returning user at
+a time and then the rates given:
+
+```
+PKV_OUT=$OUT/documented ./run_documented.sh "4 6 8" 1
+```
+
+SGLang's page size is its `--page-size` flag, which `PKV_SGLANG_EXTRA`
+passes through. The `sglang-nixl` configuration keeps SGLang's
+default of one token:
+
+```
+PKV_SESSIONS=24 PKV_HOST_GB=12 PKV_DISK_GB=60 PKV_OUT=$OUT/nixl-page1 \
+    ./run_engines.sh sglang-nixl
+PKV_SESSIONS=24 PKV_HOST_GB=12 PKV_DISK_GB=60 PKV_OUT=$OUT/nixl-page16 \
+    PKV_SGLANG_EXTRA="--page-size 16" ./run_engines.sh sglang-nixl
+```
+
+### How much host memory an engine needs
+
+[`run_hostsize.sh`](run_hostsize.sh) runs one open-loop cell for each
+pair of a configuration and a host tier size in GiB. It skips a cell
+when the host has less free memory than the tier plus 12 GiB, and
+notes that in `skipped.txt`.
+
+```
+PKV_OUT=$OUT/hostsize ./run_hostsize.sh 8 \
+    "max-direct:3 max-direct:4 vllm-fs:4 vllm-fs:6"
+```
+
+### Host memory as a staging buffer only
+
+LMCache and SGLang can use host memory only to stage drive I/O and
+keep no copy there. For LMCache that is its documented buffer-only
+mode: no eviction, and store and prefetch policies that skip the host
+tier.
+
+```
+PKV_LMCACHE_EVICTION=noop \
+PKV_LMCACHE_SERVER_EXTRA="--l2-store-policy skip_l1 --l2-prefetch-policy skip_l1" \
+PKV_OUT=$OUT/lmcache-staging ./run_hostsize.sh 4 \
+    "lmcache-fsdirect:2 lmcache-fsdirect:3 lmcache-fsdirect:4 lmcache-fsdirect:6"
+```
+
+For SGLang it is `--hicache-host-memory-mode buffer_only`.
+[`run_sglang_hostmodes.sh`](run_sglang_hostmodes.sh) runs that mode
+at 12 GB and then both modes at small host pools:
+
+```
+PKV_OUT=$OUT/sglang-hostmodes ./run_sglang_hostmodes.sh
+```
+
+### A second read stream on the same drive
+
+[`run_contend.sh`](run_contend.sh) restores one conversation at a
+time while `fio` keeps large direct reads in flight on the same
+drive, as a weight load does. The first argument lists how many
+reads the second stream keeps in flight; 0 is the run without it.
+The script writes a 16 GiB file of random data into `PKV_ROOT` for
+that stream and removes it at the end. `bg_fio.json` in each run
+directory holds what the second stream got.
+
+```
+PKV_OUT=$OUT/contend ./run_contend.sh "0 1" \
+    max-direct vllm-fs sglang-nixl64 lmcache-fsnative sglang-file64 lmcache-fsdirect
+```
+
+### Conversations that return more than once
+
+`PKV_RESUME_ORDER` gives the conversations of the second pass in the
+order they return, and one conversation may return several times.
+[`run_ramcache.sh`](run_ramcache.sh) uses it to ask what a host tier
+that keeps copies gains over one that only stages. Its three parts
+are a working set that fits in host memory (`fit`), a working set
+three times the host tier in which three conversations return seven
+times each (`hot-seq`), and the same order at 4 per second
+(`hot-r4`).
+
+```
+PKV_OUT=$OUT/ramcache ./run_ramcache.sh
+python3 ramcache_tab.py $OUT/ramcache/hot-seq/*/*/
+```
+
+[`ramcache_tab.py`](ramcache_tab.py) splits the returns of a pass
+into cold ones, the first return of a conversation that returns
+several times, and its later returns. For each class it prints the
+median and worst wait, and it prints the volume the drive read as a
+share of one read for every return.
+
+### vLLM's page size and file size
+
+[`run_vllm_pages.sh`](run_vllm_pages.sh) changes vLLM's GPU block
+size (16 or 64 tokens) and the number of blocks in one stored file,
+with nothing else changed, one user at a time and at one rate:
+
+```
+PKV_OUT=$OUT/vllm-pages ./run_vllm_pages.sh 4
+```
+
+### After a restart of the engine
+
+[`run_restart.sh`](run_restart.sh) is `run_engine.sh` with one more
+step: with `PKV_RESTART=1` it stops the engine after the fill and
+starts it again on the same cache directory, to learn whether the
+disk tier outlives the process.
+
+```
+PKV_ENGINE_SCRIPT=run_restart.sh PKV_RESTART=1 PKV_SESSIONS=12 PKV_HOST_GB=12 \
+    PKV_OUT=$OUT/restart ./run_engines.sh vllm-fs sglang-file64 lmcache-fsdirect max-direct
+```
+
+### Checks on what a restore returns
+
+Four switches of `run_engine.sh` test the restored state itself.
+`PKV_LOGPROBS=1` asks for token log-probabilities, and `summary.json`
+then compares the restored answer with the cold one.
+`PKV_DIGEST=1` takes a SHA-256 of every cache file after the fill and
+at the end. `PKV_TAMPER=1` overwrites part of every cache file with
+random bytes before the second pass, to learn whether the engine
+detects the damage or serves it ([`cache_files.py`](cache_files.py)).
+`PKV_EXTRA="tail half"` adds two passes: the same prefix with another
+closing question, and a prompt that shares only the first half of
+the stored prefix. `PKV_GROW_TURNS=N` replaces the two passes with
+conversations of N turns that grow each turn.
+
+## The copy step alone
+
+The scripts in [`gather/`](gather/) move the KV cache of one sequence
+between a GPU pool with scattered pages and host memory, with each
+engine's own copy code. No model runs and no drive is used, so the
+result is the cost of the copy step alone.
+[`bench_block.py`](gather/bench_block.py) gives the references: one
+contiguous copy (what the GPU link carries), one copy for each large
+block of all layers, and a gather inside GPU memory.
+[`bench_vllm.py`](gather/bench_vllm.py),
+[`bench_lmcache.py`](gather/bench_lmcache.py) and
+[`bench_sglang.py`](gather/bench_sglang.py) call the classes and
+kernels that the engines call.
+
+```
+PKV_OUT=$OUT/copy ./gather/run_gather.sh
+```
+
+Each test writes `TEST.jsonl`, with one line for each cell: engine,
+mechanism, direction, page size, number of pieces, the time of each
+trial, the rate, and whether the bytes were compared after the copy.
+Under tensor parallelism over 8 GPUs each GPU holds one of the 8 KV
+heads of this model, so every piece is 8 times smaller.
+`GATHER_HEADS=1` gives those piece sizes on one GPU:
+
+```
+GATHER_HEADS=1 GATHER_SEQ_TOKENS=81920 PKV_OUT=$OUT/copy-one-head \
+    ./gather/run_gather.sh
+```
+
+`GATHER_CELLS_vllm`, `GATHER_CELLS_sglang` and `GATHER_CELLS_lmcache`
+replace a test's list of page sizes; `gather/gcommon.py` describes
+the form.
+
+## A raw drive read straight into GPU memory
+
+The tools in [`smallobj/`](smallobj/) test the drive side of a path
+with no host memory tier and no engine.
+[`restore_bench.c`](smallobj/restore_bench.c) reads one stored
+conversation from a raw NVMe namespace into scattered places of one
+buffer that io_uring has registered: GPU memory exported as a
+dma-buf, a system-heap dma-buf, or an ordinary host buffer. It reads
+in pieces of one size with a set number in flight, and then compares
+every piece with the drive. [`dmabuf_qd.c`](smallobj/dmabuf_qd.c)
+moves whole objects at a fixed queue depth, and
+[`regcycle.c`](smallobj/regcycle.c) times one register, read and
+release cycle. Each source file gives its build command.
+
+### These tools overwrite a drive
+
+`restore_sweep.sh`, `dmabuf_sweep.sh` and `classic_sweep.sh` write to
+a raw NVMe namespace. Each one saves the first `WIN_GIB` GiB of the
+drive to the output directory, fills that window with random data,
+runs its cells, writes the saved window back and compares its
+SHA-256. **Use a spare drive that holds nothing. Do not use a drive
+with a file system, a partition table or data that you need, and
+never the system drive.**
+
+You must name the drive three times: its serial number as the first
+argument, its `/dev/disk/by-id` path as the second, and the same
+serial in the environment variable `PKV_RAW_SPARE_SERIAL`. The
+scripts stop when these do not agree, and the C tools check the
+serial again against the device they opened.
+[`raw_nvme_guard.py`](smallobj/raw_nvme_guard.py) runs before and
+after each sweep. It refuses a drive that has partitions, a signature
+that `wipefs` or `blkid` finds, a mount, a swap entry, an `/etc/fstab`
+entry, holders or an open handle, and a namespace that is not below a
+PCI controller bound to the `nvme` driver. It cannot prove that a
+drive is empty: data with no signature looks like a spare. A site
+with a stricter check can point `GUARD` at it; it must print JSON
+with a `device` field.
+
+If a sweep stops before it restores the window, `window-before.bin`
+stays in the output directory. Write it back by hand:
+
+```
+sudo dd if=window-before.bin of=$DEV bs=16M oflag=direct conv=fsync
+```
+
+`regcycle_run.sh` and `release_delay.sh` only read the drive.
+
+### The sweeps
+
+```
+export PKV_RAW_SPARE_SERIAL=SERIAL
+DEV=/dev/disk/by-id/nvme-MODEL_SERIAL
+
+# Restore one conversation in place, by piece size and reads in flight.
+./smallobj/restore_sweep.sh $PKV_RAW_SPARE_SERIAL $DEV $OUT/restore
+
+# The piece sizes of one GPU of an 8-way split.
+PIECES="8192 32768 2359296 4718592" \
+    ./smallobj/restore_sweep.sh $PKV_RAW_SPARE_SERIAL $DEV $OUT/restore-split
+
+# The store direction: scattered GPU pages straight to the drive.
+RESTORE_DIR=write ./smallobj/restore_sweep.sh $PKV_RAW_SPARE_SERIAL $DEV $OUT/store
+
+# A second read stream of 36 MiB reads beside the restore.
+BG_DEPTHS="0 1 4" ./smallobj/restore_sweep.sh $PKV_RAW_SPARE_SERIAL $DEV $OUT/restore-bg
+
+# One read at a time, with a known delay before each submit.
+PIECES=32768 DEPTHS=1 PATTERNS=scattered REPEATS=10 \
+    SUBMIT_DELAYS="0 1000 2000 4000 8000" \
+    ./smallobj/restore_sweep.sh $PKV_RAW_SPARE_SERIAL $DEV $OUT/restore-delay
+
+# Whole objects at a fixed queue depth: registered buffers, then fio.
+./smallobj/dmabuf_sweep.sh $PKV_RAW_SPARE_SERIAL $DEV $OUT/objects-dmabuf
+./smallobj/classic_sweep.sh $PKV_RAW_SPARE_SERIAL $DEV $OUT/objects-fio
+
+# Register, read, release cycles, and a vectored read into a dma-buf.
+./smallobj/regcycle_run.sh $PKV_RAW_SPARE_SERIAL $DEV $OUT/regcycle
+```
+
+A sweep directory holds `cells.jsonl` with one line for each cell
+(times of each repeat, the median, CPU time of the process, I/O
+errors and the byte comparison), the block-layer counters before and
+after each cell (`CELL.stat0`, `CELL.stat1`), `meta.txt` with the
+kernel, the queue limits and the link speed of the drive, and
+`status.txt`, which ends with `restored_and_verified` and `done`.
+`classic_sweep.sh` writes one fio report for each cell in place of
+`cells.jsonl`. These files name the drive by its kernel name and its
+geometry, not by its model or serial number. The two sweeps with
+registered buffers also save the kernel log before and after, which
+is the whole log of the host.
+[`summarize.py`](smallobj/summarize.py) reduces the two object sweeps
+to one CSV on standard output, and
+[`cmp_kernels.py`](smallobj/cmp_kernels.py) compares the sweeps of
+two kernel builds.
+
+## Analysis
+
+[`tab.py`](tab.py) prints one JSON line for each capture under an
+output directory: the median and worst wait, the volume and the
+number of reads on cache files, the time inside read calls, and each
+engine's own counters for its copy and storage steps.
+[`show.py`](show.py) prints one `summary.json` in a readable form.
+
+```
+python3 tab.py $OUT/seq
+python3 show.py $OUT/seq/vllm-fs/summary.json
+```
+
+Two scripts read the device trace of a run directory.
+[`dev_read_busy.py`](dev_read_busy.py) gives the time in which at
+least one read command was outstanding in the restore pass, the rate
+in that time and the mean number of commands in flight. It is the
+only drive figure for an engine whose reads are not read calls, such
+as SGLang with NIXL and io_uring.
+[`dev_split_streams.py`](dev_split_streams.py) separates the
+engine's reads from those of a second stream by the blocks the
+engine wrote during the fill, and gives the rate of each while the
+engine reads.
+
+```
+python3 dev_read_busy.py $OUT/seq/sglang-nixl64
+python3 dev_split_streams.py $OUT/contend/bg1/*/
+```
+
+Before the first capture on a host, check the tracers.
+[`tracer_control.py`](tracer_control.py) performs a fixed list of file
+operations under both tracers and compares the captures with its own
+ledger. It exits with status 0 when every operation appears once and
+the direct reads and writes reach the drive byte for byte.
+
+```
+python3 tracer_control.py --dir $PKV_ROOT/control \
+    --tracers $PKV_TRACER_DIR --out $OUT/tracer-control
+```
+
+## Limits
+
+Every result from these tools so far comes from one GPU in each host
+and from consumer NVMe drives. The tests of an 8-way split run one
+GPU with the piece sizes of one of eight; they do not run 8 GPUs. The
+model is one model, Qwen3-4B with a BF16 cache, and the engines are
+the versions named above: an engine can change its page size, its
+file layout or its copy path in the next release.
+
+The device tracer records the whole namespace. Its figures are an
+upper bound on what the engine caused, so run on a drive with no
+other traffic. The file-call figures count only files under the
+configuration's cache directory.
+
+The raw-drive tools use the io_uring dma-buf interface of one
+development kernel branch. That interface can change before it
+reaches a release. The `gpu` kind needs an AMD GPU; the `heap` and
+`host` kinds need no GPU, but the tools still link against the HIP
+runtime.
+
+These files are the harness that took the measurements, with the
+paths of the test hosts replaced by environment variables and a few
+output names changed. After that change, four configurations ran
+again with this copy on the serving host, one returning user at a
+time: `vllm-fs`, `sglang-nixl64`, `max-direct` and `lmcache-fsdirect`.
+They gave the waits of the page. One small `restore_sweep.sh` ran on
+the raw-device host with the guard of this directory, with no byte
+mismatch and with the window restored. The other scripts were not
+run again after the change.

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Shared parts of the paged-KV copy tests.
+
+Each test moves the KV cache of one sequence between a GPU pool whose
+pages are scattered and host memory, with one engine's own copy code,
+and reports the rate. No model runs and no drive is used, so the result
+is the cost of the copy step alone.
+
+Geometry is Qwen3-4B in BF16: 36 layers, 8 KV heads, head dimension 128.
+That is 2,048 bytes of K and 2,048 bytes of V per token per layer, and
+147,456 bytes per token over all layers.
+
+GATHER_HEADS and GATHER_LAYERS change the geometry. One KV head stands
+for one GPU of an 8-way tensor-parallel deployment, where each GPU
+holds one of the 8 KV heads and every piece is 8 times smaller.
+GATHER_CELLS replaces a test's list of page sizes.
+"""
+
+import json
+import os
+import statistics
+import time
+
+import numpy as np
+
+LAYERS = int(os.environ.get("GATHER_LAYERS", 36))
+HEADS = int(os.environ.get("GATHER_HEADS", 8))
+HEAD_DIM = 128
+ITEM = 2
+K_ROW = HEADS * HEAD_DIM * ITEM
+TOKEN_LAYER = 2 * K_ROW
+TOKEN_BYTES = LAYERS * TOKEN_LAYER
+SEQ_TOKENS = int(os.environ.get("GATHER_SEQ_TOKENS", 10240))
+POOL_TOKENS = int(os.environ.get("GATHER_POOL_TOKENS", 4 * SEQ_TOKENS))
+TRIALS = int(os.environ.get("GATHER_TRIALS", 5))
+PATTERNS = ("contiguous", "scattered")
+SEQ_BYTES = SEQ_TOKENS * TOKEN_BYTES
+
+
+def page_ids(pattern, n_pages, pool_pages, seed=20261124):
+    """GPU page numbers of the sequence, in sequence order.
+
+    contiguous: the pages lie next to each other, as on a fresh server.
+    scattered: the pages are a random sample of the pool in random
+    order, as after other sequences have come and gone.
+    """
+    if pattern == "contiguous":
+        return np.arange(n_pages, dtype=np.int64)
+    if pattern == "scattered":
+        rng = np.random.default_rng(seed)
+        return rng.permutation(pool_pages)[:n_pages].astype(np.int64)
+    raise ValueError(pattern)
+
+
+def runs(ids):
+    """Number of maximal runs of adjacent page numbers."""
+    ids = np.asarray(ids)
+    if len(ids) == 0:
+        return 0
+    return int(1 + np.count_nonzero(np.diff(ids) != 1))
+
+
+class Times(list):
+    """Wall time of each trial; .enqueue is the time until the call returned."""
+
+    enqueue = None
+
+
+def timed(fn, sync, trials=TRIALS, warmup=1):
+    """Wall time of fn followed by sync, after a warm-up call.
+
+    The result also carries, as .enqueue, the time until fn returned.
+    When an engine only queues its copies, that is the time the calling
+    CPU thread spent to queue them. The rest is the wait for the GPU.
+    """
+    for _ in range(warmup):
+        fn()
+        sync()
+    out = Times()
+    out.enqueue = []
+    for _ in range(trials):
+        sync()
+        t0 = time.perf_counter()
+        fn()
+        t1 = time.perf_counter()
+        sync()
+        out.append(time.perf_counter() - t0)
+        out.enqueue.append(t1 - t0)
+    return out
+
+
+def cells(default):
+    """Page sizes of a test: GATHER_CELLS="64:64,16:16" or "64,1,16"."""
+    text = os.environ.get("GATHER_CELLS")
+    if not text:
+        return default
+    out = []
+    for item in text.split(","):
+        parts = tuple(int(x) for x in item.split(":"))
+        out.append(parts if len(parts) > 1 else parts[0])
+    return out
+
+
+def emit(nbytes=SEQ_BYTES, wall=None, engine_s=None, enqueue_s=None, **kw):
+    rec = dict(kw)
+    rec["bytes"] = nbytes
+    rec["heads"] = HEADS
+    rec["layers"] = LAYERS
+    rec["seq_tokens"] = SEQ_TOKENS
+    if wall:
+        rec["wall_s"] = [round(x, 5) for x in wall]
+        rec["wall_median_gb_s"] = round(nbytes / statistics.median(wall) / 1e9, 2)
+        rec["wall_best_gb_s"] = round(nbytes / min(wall) / 1e9, 2)
+    if engine_s:
+        rec["engine_s"] = [round(x, 5) for x in engine_s]
+        rec["engine_median_gb_s"] = round(nbytes / statistics.median(engine_s) / 1e9, 2)
+    if enqueue_s is None:
+        enqueue_s = getattr(wall, "enqueue", None)
+    if enqueue_s:
+        rec["enqueue_s"] = [round(x, 6) for x in enqueue_s]
+    print(json.dumps(rec), flush=True)
+
+
+def fail(**kw):
+    kw["failed"] = True
+    print(json.dumps(kw), flush=True)
