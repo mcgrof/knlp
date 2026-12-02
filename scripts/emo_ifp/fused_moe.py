@@ -309,6 +309,13 @@ class FusedEmoMoe(nn.Module):
         # Optional slot map (slot_store.py): expert k of the pool lives in
         # slot slot_map[k] of w13/w2, which hold more slots than experts.
         self.slot_map = None
+        # Optional per-request expert mask, bool [batch, routed experts]:
+        # request b routes only to the experts with row_mask[b] set, so
+        # one batch can mix requests that use different expert pools.
+        self.row_mask = None
+        # Tile table key for masked passes: the experts one request can
+        # route to, when the weights hold more than that.
+        self.config_experts = None
 
     @property
     def num_routed(self):
@@ -317,23 +324,34 @@ class FusedEmoMoe(nn.Module):
         # the matching tile configuration.
         return self.w13.size(0)
 
-    def route(self, x):
+    def route(self, x, mask=None):
         logits = self.gate(x)
-        std = F.softmax(logits[:, : -self.num_shared], dim=1, dtype=torch.float)
+        routed = logits[:, : -self.num_shared]
+        if mask is not None:
+            routed = routed.masked_fill(~mask, float("-inf"))
+        std = F.softmax(routed, dim=1, dtype=torch.float)
         w, ids = torch.topk(std, self.top_k - self.num_shared, dim=-1)
         return logits, w.to(x.dtype).float().contiguous(), ids
 
     def forward(self, hidden_states):
         b, s, h = hidden_states.shape
         x = hidden_states.reshape(-1, h).contiguous()
-        logits, w, ids = self.route(x)
+        mask = None
+        if self.row_mask is not None:
+            assert self.slot_map is None, "row_mask and slot_map together"
+            assert self.row_mask.shape == (b, self.num_routed), (
+                tuple(self.row_mask.shape),
+                b,
+                self.num_routed,
+            )
+            mask = self.row_mask[:, None, :].expand(b, s, -1).reshape(b * s, -1)
+        logits, w, ids = self.route(x, mask)
         n = self.num_routed
         if self.slot_map is not None:
             ids = self.slot_map[ids]
             n = self.slot_map.numel()
-        out = fused_experts(
-            x, self.w13, self.w2, w, ids, self.configs(x.size(0), n), n_active=n
-        )
+        cfg = self.configs(x.size(0), self.config_experts or n)
+        out = fused_experts(x, self.w13, self.w2, w, ids, cfg, n_active=n)
         inter = self.s13.size(1) // 2
         for j in range(self.num_shared):
             g = F.linear(x, self.s13[j])
