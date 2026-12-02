@@ -31,6 +31,13 @@ Each switch's experts are read in file order; consecutive experts that
 land in consecutive slots share one read, so a fresh store reads a pool
 in its file runs, and later switches split reads where free slots are
 not contiguous.
+
+With host_tier=True the store also holds every layer file in pinned
+host memory, read once at start-up, and a switch copies the missing
+experts from there into the free slots instead of reading the drive.
+The copies run on their own GPU stream, so requests on the resident
+pool keep running. This costs host memory equal to the whole store and
+moves a pool change at the rate of the GPU link, not of the drive.
 """
 
 import itertools
@@ -52,7 +59,30 @@ from fastsafetensors.io_uring_dmabuf import (
 from fastsafetensors.st_types import Device, DType
 
 ALIGN = 4096
+CHUNK = 64 << 20
 IS_HIP = torch.version.hip is not None
+
+
+def load_pinned(path):
+    """Whole file into one pinned host tensor; returns (tensor, mode)."""
+    n = os.path.getsize(path)
+    t = torch.empty(n, dtype=torch.uint8, pin_memory=True)
+    mv = memoryview(t.numpy())
+    mode = "O_DIRECT"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+        os.preadv(fd, [mv[:ALIGN]], 0)
+    except OSError:
+        mode = "buffered"
+        fd = os.open(path, os.O_RDONLY)
+    off = 0
+    while off < n:
+        got = os.preadv(fd, [mv[off : off + CHUNK]], off)
+        if got <= 0:
+            raise IOError(f"short read of {path} at {off}")
+        off += got
+    os.close(fd)
+    return t, mode
 
 
 def max_entering(pools, li):
@@ -74,7 +104,14 @@ class SlotStore:
     """Per layer, S registered expert slots and the pool that fills them."""
 
     def __init__(
-        self, single_dir, pools, shape13, shape2, dtype=torch.bfloat16, resident=1
+        self,
+        single_dir,
+        pools,
+        shape13,
+        shape2,
+        dtype=torch.bfloat16,
+        resident=1,
+        host_tier=False,
     ):
         with open(os.path.join(single_dir, "LAYOUT.json")) as f:
             self.layout = json.load(f)
@@ -135,6 +172,18 @@ class SlotStore:
         self.bytes = sum(
             L["S"] * (L["lay"]["w13_bytes"] + L["lay"]["w2_bytes"]) for L in self.layers
         )
+        self.host_tier = host_tier
+        self.host_bytes, self.host_fill_s, self.host_modes = 0, 0.0, []
+        if host_tier:
+            t = time.perf_counter()
+            for L in self.layers:
+                path = os.path.join(single_dir, L["lay"]["file"])
+                L["host"], mode = load_pinned(path)
+                self.host_bytes += L["host"].numel()
+                self.host_modes.append(mode)
+            self.host_fill_s = time.perf_counter() - t
+            self.host_modes = sorted(set(self.host_modes))
+            self.stream = torch.cuda.Stream()
 
     def slots(self):
         return [L["S"] for L in self.layers]
@@ -202,6 +251,20 @@ class SlotStore:
                     file_off, dest_off, length = file_off + n, dest_off + n, length - n
         return uds
 
+    def _copy(self, li, reads):
+        """Queue one layer's copies from host memory on the current stream."""
+        L = self.layers[li]
+        lay = L["lay"]
+        S, b13, b2 = L["S"], lay["w13_bytes"], lay["w2_bytes"]
+        for p, s, c in reads:
+            for src_off, dest_off, length in (
+                (lay["w13_offset"] + p * b13, s * b13, c * b13),
+                (lay["w2_offset"] + p * b2, S * b13 + s * b2, c * b2),
+            ):
+                L["u8"][dest_off : dest_off + length].copy_(
+                    L["host"][src_off : src_off + length], non_blocking=True
+                )
+
     def commit(self, name, plan, keep=(), maps=None):
         """Make name resident; keep the pools in keep, free the others.
 
@@ -231,7 +294,7 @@ class SlotStore:
             if err is not None:
                 raise err
             os.close(L["fd"])
-            L["w13"] = L["w2"] = L["u8"] = None
+            L["w13"] = L["w2"] = L["u8"] = L["host"] = None
         torch.cuda.synchronize()
         for L in self.layers:
             release_dedicated(L["ptr"])
@@ -244,7 +307,9 @@ class SlotLoader:
 
     start() plans the switch and starts a thread that queues every
     layer's reads at once and reaps them, layer by layer, in order.
-    tensors[li] holds the layer's slot map once it is loaded.
+    tensors[li] holds the layer's slot map once it is loaded. On a
+    store with a host tier the thread copies each layer from host
+    memory on the store's own stream and waits for that layer's copies.
     """
 
     def __init__(self, store, name):
@@ -269,7 +334,24 @@ class SlotLoader:
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
+    def _run_host(self):
+        try:
+            stream = self.store.stream
+            with torch.cuda.stream(stream):
+                for li, p in enumerate(self.plan):
+                    self.store._copy(li, p["reads"])
+                    stream.synchronize()
+                    self.tensors[li] = {"map": self.maps[li]}
+                    self.t_ready[li] = time.perf_counter()
+                    self.events[li].set()
+        except Exception as exc:  # surfaced to the waiting request
+            self.err = exc
+            for e in self.events:
+                e.set()
+
     def _run(self):
+        if self.store.host_tier:
+            return self._run_host()
         try:
             ring = self.store.ring
             uds = []

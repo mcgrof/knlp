@@ -322,6 +322,12 @@ def main():
     ap.add_argument("--delta-root")
     ap.add_argument("--single-dir", help="single-copy layout for --modes slots")
     ap.add_argument(
+        "--host-tier",
+        action="store_true",
+        help="slots mode: hold the single-copy store in pinned host memory "
+        "and fill slots from there, not from the drive",
+    )
+    ap.add_argument(
         "--gc",
         nargs="+",
         default=["collect"],
@@ -795,8 +801,15 @@ def main():
                 {c: pjs[c] for c in classes},
                 tuple(h0.w13[0].shape[1:]),
                 tuple(h0.w2[0].shape[1:]),
+                host_tier=args.host_tier,
             )
-            res["slot_store"] = {"slots": store.slots(), "bytes": store.bytes}
+            res["slot_store"] = {
+                "slots": store.slots(),
+                "bytes": store.bytes,
+                "host_tier_bytes": store.host_bytes,
+                "host_tier_fill_s": store.host_fill_s,
+                "host_tier_read": store.host_modes,
+            }
             mem_point(f"slot store ready, first target {cur_name}")
             cur_loader = SlotLoader(store, cur_name)
             cur_loader.start()
@@ -1184,7 +1197,10 @@ def main():
                 tuple(h0.w13[0].shape[1:]),
                 tuple(h0.w2[0].shape[1:]),
                 resident=K,
+                host_tier=args.host_tier,
             )
+            info["host_tier_bytes"] = store.host_bytes
+            info["host_tier_fill_s"] = store.host_fill_s
             t = clock()
             ld = SlotLoader(store, cur)
             ld.start()
