@@ -32,6 +32,15 @@ K. Each pass records, per request, the wait before its batch starts
 and the time to its first token. The passes with fewer resident pools
 are compared with the union pass at the same load.
 
+--match-length R adds union servers that also match prompt lengths.
+A left-padded batch computes every row at the length of its longest
+prompt, so a batch of mixed lengths spends work on padding. With the
+option, a batch takes the oldest waiting request and then, in arrival
+order, each waiting request that keeps the longest prompt of the batch
+within R times the shortest. The oldest request still never waits for
+a later one. These servers show how much of the union server's wait
+is padding, with no pool read involved.
+
 Passes, per K:
 
   ref-b1 (K = all)   saturated, one request at a time, masked: the
@@ -111,9 +120,17 @@ def main():
     ap.add_argument(
         "--resident",
         type=int,
-        nargs="+",
+        nargs="*",
         default=[1, 2],
         help="numbers of resident pools to test, besides all of them",
+    )
+    ap.add_argument(
+        "--match-length",
+        type=float,
+        nargs="*",
+        default=[],
+        help="also run the union with batches whose longest prompt is "
+        "at most this many times the shortest",
     )
     ap.add_argument("--loads", type=float, nargs="+", default=[0.6, 1.2, 1.5])
     ap.add_argument("--batch", type=int, default=8)
@@ -331,19 +348,38 @@ def main():
             detach()
             self.store.close()
 
-    def serve(srv, tag, batch, order, ids, pools, arrivals=None, quiet=False):
+    def serve(
+        srv, tag, batch, order, ids, pools, arrivals=None, quiet=False, ratio=None
+    ):
         """One pass. ``order``: request indices in arrival order.
 
         ``arrivals``: seconds from the start of the pass, in the order of
         ``order``; None when every request waits at the start.
+        ``ratio``: bound on longest over shortest prompt in a batch.
         """
+
+        def pick(queue):
+            ok = [i for i in queue if pools[i] in srv.resident]
+            if ratio is None or not ok:
+                return ok[:batch]
+            lo = hi = len(ids[ok[0]])
+            out = [ok[0]]
+            for i in ok[1:]:
+                if len(out) == batch:
+                    break
+                L = len(ids[i])
+                if max(hi, L) <= ratio * min(lo, L):
+                    out.append(i)
+                    lo, hi = min(lo, L), max(hi, L)
+            return out
+
         gc.collect()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
         total = len(order)
         at = {i: (arrivals[p] if arrivals else 0.0) for p, i in enumerate(order)}
         toks, first, recs, sizes, distinct = {}, {}, [], [], []
-        queue, seen, busy, max_queue = [], 0, 0.0, 0
+        queue, seen, busy, max_queue, padded = [], 0, 0.0, 0, 0
         srv.loads = []
         srv.t0 = t0 = clock()
         while len(recs) < total:
@@ -362,7 +398,7 @@ def main():
                     srv.drop()
                 if srv.inflight is None:
                     srv.start(head, "oldest")
-                ready = [i for i in queue if pools[i] in srv.resident][:batch]
+                ready = pick(queue)
                 if not ready or not srv.loading():
                     srv.commit(queued)
                     continue
@@ -375,7 +411,7 @@ def main():
                     # The pool read ahead is in; a resident pool has no
                     # waiting request. Swap them now.
                     srv.commit(queued)
-                ready = [i for i in queue if pools[i] in srv.resident][:batch]
+                ready = pick(queue)
                 if srv.inflight is None:
                     ahead = next(
                         (pools[i] for i in queue if pools[i] not in srv.resident),
@@ -404,6 +440,7 @@ def main():
                     }
                 )
             sizes.append(len(ready))
+            padded += len(ready) * max(len(ids[i]) for i in ready)
             distinct.append(len(set(bp)))
             took = set(ready)
             queue = [i for i in queue if i not in took]
@@ -424,6 +461,8 @@ def main():
             "batches": len(sizes),
             "mean_batch": statistics.mean(sizes),
             "mean_distinct_pools_per_batch": statistics.mean(distinct),
+            "padded_prompt_tokens": padded,
+            "length_ratio": ratio,
             "max_queue": max_queue,
             "pool_changes": len(made),
             "loads_started": len(srv.loads),
@@ -438,8 +477,8 @@ def main():
         if not quiet:
             s = info["summary"]
             print(
-                f"K={srv.K} {tag}: {info['requests_per_s']:.2f} req/s, first token "
-                f"median {s['latency_ms_median']:.0f} ms p99 "
+                f"{name(srv.K, ratio)} {tag}: {info['requests_per_s']:.2f} req/s, "
+                f"first token median {s['latency_ms_median']:.0f} ms p99 "
                 f"{s['latency_ms_p99']:.0f} ms, mean batch {info['mean_batch']:.2f}, "
                 f"pool changes {len(made)}, slots plus peak "
                 f"{info['peak_with_slots'] / 1e9:.2f} GB",
@@ -448,6 +487,9 @@ def main():
         info["rows"] = sorted(recs, key=lambda r: r["i"])
         info["loads"] = srv.loads
         return toks, first, info
+
+    def name(K, ratio):
+        return f"K={K}" if ratio is None else f"K={K}-length-{ratio:g}"
 
     def agree(ref, got):
         same = first_same = 0
@@ -465,12 +507,17 @@ def main():
         return out
 
     all_k = len(classes)
-    ks = [all_k] + [k for k in args.resident if k < all_k]
+    # One server per entry: resident pools, and the length bound or None.
+    ks = [(all_k, None)] + [(all_k, r) for r in args.match_length]
+    ks += [(k, None) for k in args.resident if k < all_k]
     servers, ref_toks, rate1, arr, guard = {}, None, None, {}, None
-    for K in ks:
+    for K, ratio in ks:
+        key = name(K, ratio)[2:]
         srv = Server(K)
         st = srv.store
         entry = {
+            "resident_pools": K,
+            "length_ratio": ratio,
             "slots": st.slots(),
             "slot_bytes": st.bytes,
             "host_tier_bytes": st.host_bytes,
@@ -479,16 +526,16 @@ def main():
             "passes": {},
             "agreement": {},
         }
-        servers[str(K)] = entry
+        servers[key] = entry
         print(
-            f"K={K}: slot store {st.bytes / 1e9:.2f} GB, host tier "
+            f"K={key}: slot store {st.bytes / 1e9:.2f} GB, host tier "
             f"{st.host_bytes / 1e9:.2f} GB",
             flush=True,
         )
         w = list(range(len(warm_ids)))
         for b in (1, args.batch):
             serve(srv, "warm", b, w, warm_ids, warm_pool, quiet=True)
-        if K == all_k:
+        if K == all_k and ratio is None:
             ref_toks, _, info = serve(srv, "ref-b1", 1, everything, ids_of, assign)
             entry["passes"]["ref-b1"] = info
             rate1 = info["requests_per_s"]
@@ -508,13 +555,15 @@ def main():
                 f"{guard['same_first_token']}/{n}",
                 flush=True,
             )
-        t, _, info = serve(srv, "sat", args.batch, everything, ids_of, assign)
+        t, _, info = serve(
+            srv, "sat", args.batch, everything, ids_of, assign, ratio=ratio
+        )
         entry["passes"]["sat"] = info
         entry["agreement"]["sat"] = agree(ref_toks, t)
         for rho in args.loads:
             tag = f"load-{rho:g}"
             t, _, info = serve(
-                srv, tag, args.batch, everything, ids_of, assign, arr[rho]
+                srv, tag, args.batch, everything, ids_of, assign, arr[rho], ratio=ratio
             )
             info["arrival_rate_per_s"] = rho * rate1
             entry["passes"][tag] = info
@@ -529,14 +578,16 @@ def main():
     sat = base["passes"]["sat"]["requests_per_s"]
     res["union_saturated_batch_requests_per_s"] = sat
     table = []
-    for K in ks:
-        e = servers[str(K)]
+    for K, ratio in ks:
+        key = name(K, ratio)[2:]
+        e = servers[key]
         for rho in args.loads:
             tag = f"load-{rho:g}"
             p, b = e["passes"][tag], base["passes"][tag]
             s, bs = p["summary"], b["summary"]
             row = {
                 "resident_pools": K,
+                "length_ratio": ratio,
                 "load": rho,
                 "arrival_rate_per_s": rho * rate1,
                 "share_of_union_saturated_rate": rho * rate1 / sat,
@@ -548,11 +599,12 @@ def main():
                 "p99_ratio": s["latency_ms_p99"] / bs["latency_ms_p99"],
                 "mean_batch": p["mean_batch"],
                 "pool_changes": p["pool_changes"],
+                "padded_prompt_tokens": p["padded_prompt_tokens"],
                 "same_first_token": e["agreement"][tag]["same_first_token"],
             }
             table.append(row)
             print(
-                f"K={K} load {rho:g}: slots {row['slot_bytes'] / 1e9:.2f} GB, "
+                f"K={key} load {rho:g}: slots {row['slot_bytes'] / 1e9:.2f} GB, "
                 f"median {row['latency_ms_median']:.0f} ms "
                 f"({row['median_ratio']:.2f}x), p99 "
                 f"{row['latency_ms_p99']:.0f} ms ({row['p99_ratio']:.2f}x), "
