@@ -216,6 +216,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import (  # noqa: E402
     apply_pool,
     load_model,
+    make_stream,
     mem_snapshot,
     runtime_identity,
     stacked_name,
@@ -254,26 +255,6 @@ def allocator_counters():
 
 # Steps that exist only for the test; left out of the wall time.
 HARNESS = ("check", "evict", "gc", "mem")
-
-
-def make_stream(domains, n_items, mean_run, seed):
-    """Order (domain, index) pairs into domain runs of mean length mean_run."""
-    rng = random.Random(seed)
-    left = {d: list(range(n_items[d])) for d in domains}
-    out, prev = [], None
-    while any(left.values()):
-        cand = [d for d in domains if left[d] and (mean_run == 1 or d != prev)]
-        if not cand:  # only the previous domain has items left
-            cand = [prev]
-        d = rng.choices(cand, weights=[len(left[c]) for c in cand])[0]
-        run = 1
-        if mean_run > 1:
-            while rng.random() > 1.0 / mean_run:
-                run += 1
-        for _ in range(min(run, len(left[d]))):
-            out.append((d, left[d].pop(0)))
-        prev = d
-    return out
 
 
 def debounce(picks, start):

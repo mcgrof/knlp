@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import platform
+import random
 import subprocess
 import sys
 import time
@@ -140,6 +141,26 @@ def apply_pool(model, pool):
         keep = pool["layers"][str(li)]["routed"] + pool["layers"][str(li)]["shared"]
         prune_layer_inplace(layer.mlp, keep, n_shared)
     torch.cuda.empty_cache()
+
+
+def make_stream(domains, n_items, mean_run, seed):
+    """Order (domain, index) pairs into domain runs of mean length mean_run."""
+    rng = random.Random(seed)
+    left = {d: list(range(n_items[d])) for d in domains}
+    out, prev = [], None
+    while any(left.values()):
+        cand = [d for d in domains if left[d] and (mean_run == 1 or d != prev)]
+        if not cand:  # only the previous domain has items left
+            cand = [prev]
+        d = rng.choices(cand, weights=[len(left[c]) for c in cand])[0]
+        run = 1
+        if mean_run > 1:
+            while rng.random() > 1.0 / mean_run:
+                run += 1
+        for _ in range(min(run, len(left[d]))):
+            out.append((d, left[d].pop(0)))
+        prev = d
+    return out
 
 
 def mem_snapshot():
