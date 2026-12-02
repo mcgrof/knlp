@@ -62,6 +62,35 @@ def session_prompt(
     return text, code
 
 
+def shared_system(seed: int, shared_words: int) -> str:
+    """The system prompt that every session shares, or "" for none.
+
+    It depends on the seed only, so each session's prompt starts with
+    the same tokens and the sessions differ after it.
+    """
+    if not shared_words:
+        return ""
+    rng = random.Random(seed * 100003 + 99991)
+    body = " ".join(rng.choice(WORDS) for _ in range(shared_words))
+    return "Reference notes that every record shares.\n\n" + body
+
+
+def session_messages(a, session: int, variant: str):
+    """One session's request body and its code.
+
+    Without a shared system prompt the body is the prompt text, as
+    before. With one it is a system message and a user message.
+    """
+    text, code = session_prompt(a.seed, session, a.filler_words, variant)
+    system = shared_system(a.seed, a.shared_words)
+    if not system:
+        return text, code
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": text},
+    ], code
+
+
 def ask(base: str, model: str, text, max_tokens: int, logprobs: bool) -> dict:
     t0 = time.monotonic()
     first = None
@@ -214,7 +243,7 @@ def open_loop(a) -> None:
     t0 = time.monotonic()
 
     def one(due, s):
-        text, code = session_prompt(a.seed, s, a.filler_words, a.variant)
+        text, code = session_messages(a, s, a.variant)
         start = time.monotonic()
         try:
             rec = ask(a.base, a.model, text, a.max_tokens, a.logprobs)
@@ -273,6 +302,12 @@ def main() -> None:
     ap.add_argument("--model", required=True)
     ap.add_argument("--sessions", type=int, default=12)
     ap.add_argument("--filler-words", type=int, default=9000)
+    ap.add_argument(
+        "--shared-words",
+        type=int,
+        default=0,
+        help="words of a system prompt that every session shares",
+    )
     ap.add_argument("--seed", type=int, default=20261123)
     ap.add_argument("--max-tokens", type=int, default=24)
     ap.add_argument("--passes", type=int, default=2)
@@ -300,15 +335,16 @@ def main() -> None:
     with open(a.out, "a") as f:
         for p in range(a.first_pass, a.first_pass + a.passes):
             for s in visit_order(a):
-                text, code = session_prompt(a.seed, s, a.filler_words, a.variant)
+                text, code = session_messages(a, s, a.variant)
                 rec = ask(a.base, a.model, text, a.max_tokens, a.logprobs)
+                flat = text if isinstance(text, str) else json.dumps(text)
                 rec.update(
                     {
                         "pass": p,
                         "session": s,
                         "variant": a.variant,
-                        "prompt_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                        "prompt_chars": len(text),
+                        "prompt_sha256": hashlib.sha256(flat.encode()).hexdigest(),
+                        "prompt_chars": len(flat),
                         "code": code,
                         "correct": code in rec["answer"],
                         "wall_ns": time.time_ns(),

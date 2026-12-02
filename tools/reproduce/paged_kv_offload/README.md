@@ -254,6 +254,33 @@ several times, and its later returns. For each class it prints the
 median and worst wait, and it prints the volume the drive read as a
 share of one read for every return.
 
+### A system prompt that every conversation shares
+
+`PKV_SHARED_WORDS=N` begins every conversation with one system prompt
+of N words that all of them share. `PKV_FILLER_WORDS` is then the
+part that differs. [`run_sharedprefix.sh`](run_sharedprefix.sh) runs
+the six configurations of the test above with half of a 9,000-word
+prompt shared (`half-seq`), the same at 4 returning users per second
+(`half-r4`), and with a fifth shared (`fifth-seq`). It asks how often
+an engine stores the shared part, and what a return then reads from
+the drive.
+
+```
+PKV_OUT=$OUT/shared ./run_sharedprefix.sh
+python3 shared_tab.py $OUT/shared/half-seq/*/*/
+```
+
+[`shared_tab.py`](shared_tab.py) prints one line for each run
+directory. It gives the stored volume after the first pass and the
+volume read in the second pass as shares of the KV of every prompt
+token, so that 1.0 means every conversation was stored, or read,
+whole. It also gives the waits, and the engine's own counters of the
+prompt tokens it found in GPU memory and took from its tiers. The
+stored share comes twice: from the drive writes, which include every
+other writer on the namespace, and from the size of the stored files.
+`--kv-bytes-per-token` sets the KV size of one token for another
+model; the default is 147,456 bytes, Qwen3-4B in BF16.
+
 ### vLLM's page size and file size
 
 [`run_vllm_pages.sh`](run_vllm_pages.sh) changes vLLM's GPU block
