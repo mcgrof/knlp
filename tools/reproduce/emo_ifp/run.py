@@ -36,6 +36,7 @@ and on docs/emo-ifp.html.
 from __future__ import annotations
 
 import argparse
+import filecmp
 import hashlib
 import json
 import os
@@ -116,6 +117,7 @@ class Config:
     arrival_rule: str = "queue"
     resident_pools: int = 1
     host_tier: bool = False
+    second_drive_dir: str = ""
     arrival_loads: list = field(default_factory=lambda: ["0.3", "0.6", "0.9"])
     confident_precision: str = "0.85"
     limit: int = 0
@@ -180,8 +182,10 @@ class Paths:
         self.features = self.root / "features.pt"
         # A smoke (LIMIT set) keeps its own results, so a later full run
         # under the same root does not mistake them for its own.
-        # So does a run with the host-memory source.
+        # So does a run with a two-drive store or the host-memory source.
+        self.split = self.packed / "single-copy-two-drives"
         tag = f"-limit{cfg.limit}" if cfg.limit else ""
+        tag += "-two" if cfg.second_drive_dir else ""
         tag += "-host" if cfg.host_tier else ""
         self.serve = self.root / f"serve{tag}"
         self.report = self.root / f"REPORT{tag}.md"
@@ -329,7 +333,8 @@ def plan(cfg, p):
         f"{cfg.confident_precision}"
     )
     print(f"limit          {cfg.limit or 'all 640 requests'}")
-    print(f"switch source  {'pinned host memory' if cfg.host_tier else 'NVMe'}")
+    src = "two NVMe drives" if cfg.second_drive_dir else "one NVMe drive"
+    print(f"switch source  {'pinned host memory' if cfg.host_tier else src}")
     for name, done in STAGE_DONE.items():
         print(f"  {name:9s} {'done' if done(cfg, p) else 'to do'}")
 
@@ -550,9 +555,41 @@ def features(cfg, p):
         )
 
 
+def split_store(cfg, p):
+    """Link directory of the single-copy store with odd layers on a second drive."""
+    second = Path(cfg.second_drive_dir).expanduser().resolve()
+    second.mkdir(parents=True, exist_ok=True)
+    if os.stat(second).st_dev == os.stat(p.single).st_dev:
+        sys.exit(f"{second} is on the same file system as {p.single}")
+    files = sorted(
+        p.single.glob("layer*.bin"), key=lambda f: int(f.stem[len("layer") :])
+    )
+    p.split.mkdir(parents=True, exist_ok=True)
+    for i, f in enumerate(files):
+        src = f
+        if i % 2:
+            src = second / f.name
+            if not src.exists() or src.stat().st_size != f.stat().st_size:
+                print(f"copy {f} -> {src}", flush=True)
+                tmp = src.with_name(src.name + ".tmp")
+                shutil.copyfile(f, tmp)
+                if not filecmp.cmp(f, tmp, shallow=False):
+                    sys.exit(f"{tmp} differs from {f} after the copy")
+                os.replace(tmp, src)
+        link = p.split / f.name
+        tmp = link.with_name(link.name + ".tmp")
+        if tmp.is_symlink():
+            tmp.unlink()
+        os.symlink(src, tmp)
+        os.replace(tmp, link)
+    shutil.copyfile(p.single / "LAYOUT.json", p.split / "LAYOUT.json")
+    return p.split
+
+
 def serve(cfg, p):
     if (p.serve / "mixed-stream.json").exists():
         return
+    single = split_store(cfg, p) if cfg.second_drive_dir else p.single
     pa = [x for d in POOLS for x in ("--pool", d, p.pool(d), p.packed / d)]
     extra = ["--limit", cfg.limit] if cfg.limit else []
     if cfg.arrival_loads:
@@ -580,7 +617,7 @@ def serve(cfg, p):
         p.tuned,
         *pa,
         "--single-dir",
-        p.single,
+        single,
         *domain_args(p),
         "--run-lengths",
         cfg.run_length,
@@ -597,7 +634,7 @@ def serve(cfg, p):
         "--n-train",
         cfg.n_train,
         *extra,
-        log=p.root / "logs" / "serve.log",
+        log=p.root / "logs" / f"{p.serve.name}.log",
     )
 
 
@@ -606,7 +643,8 @@ def report(cfg, p):
     lines = ["# EMO expert pools served from NVMe: reproduction report", ""]
     lines.append(f"Runtime: `{json.dumps(res.get('runtime', {}), sort_keys=True)}`")
     lines.append("")
-    src = "pinned host memory" if cfg.host_tier else "NVMe"
+    src = "two NVMe drives" if cfg.second_drive_dir else "one NVMe drive"
+    src = "pinned host memory" if cfg.host_tier else src
     lines += [f"Pool switches read the missing experts from {src}.", ""]
     for R, st in res["streams"].items():
         summ = st.get("summary", {}).get("debounce", {})

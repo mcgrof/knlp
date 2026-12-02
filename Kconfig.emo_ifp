@@ -157,6 +157,18 @@ config KNLP_EMO_IFP_HOST_TIER
 	  The results go to their own serve directory and report, so both
 	  sources can be run under one root.
 
+config KNLP_EMO_IFP_SECOND_DRIVE_DIR
+	string "Directory on a second NVMe drive (empty: one drive)"
+	default ""
+	help
+	  The serve stage copies the odd layer files of the single-copy
+	  store to this directory and serves from a link directory, so a
+	  pool switch reads eight layers from each drive at the same
+	  time. The directory must be on another file system than the
+	  data root, and that drive must also accept io_uring DMA-BUF
+	  reads (XFS or ext4 on PCIe NVMe). It needs about 12 GB. The
+	  results go to their own serve directory and report.
+
 config KNLP_EMO_IFP_ARRIVAL_LOADS
 	string "Offered loads, as fractions of the resident server's capacity"
 	default "0.3 0.6 0.9"
