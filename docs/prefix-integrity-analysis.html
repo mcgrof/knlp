@@ -1117,6 +1117,82 @@
       </div>
     </section>
 
+    <section class="mb-12" id="pia-mcp">
+      <div class="card p-6">
+        <h2 class="text-2xl font-semibold text-slate-100 mb-4">Run PIA from an MCP client</h2>
+        <p class="text-slate-300 leading-8 mb-4">
+          The local Model Context Protocol (MCP) server exposes the CPU contract
+          checks to tools and agents. A client can discover registered algorithms
+          and fixtures, compare methods on the same inputs, and retrieve saved
+          evidence after a restart. Start with a synthetic fixture and compare
+          <code class="inline">full</code>, <code class="inline">query_aware</code>
+          and <code class="inline">query_aware_scoped</code> at a budget of eight
+          logical blocks.
+        </p>
+        <p class="text-slate-300 leading-8 mb-4">
+          For research context, <a class="section-link" href="https://arxiv.org/abs/2509.06917">Paper2Agent</a>
+          shows how MCP can expose research code as callable tools
+          (<a class="section-link" href="https://podcast.do-not-panic.com/episodes/paper2agent-turning-research-papers-into-interactive-mcp-agents/">Audio Summary</a>,
+          <a class="section-link" href="https://podcast.do-not-panic.com/viz/2026-11-18-paper2agent-turning-research-papers-into-interactive-mcp-agents-25f846.html">Visualization</a>).
+          The knlp server applies that interface to registered PIA checks.
+        </p>
+        <p class="text-slate-300 leading-8 mb-3">
+          Get the <a class="section-link" href="https://github.com/mcgrof/knlp/tree/main/routing/prefix_integrity">PIA source code</a>
+          from knlp and install the MCP dependencies in a Python virtual environment.
+        </p>
+        <div class="code-block">
+          <div class="code-title">get the code and start the local server</div>
+<pre>git clone https://github.com/mcgrof/knlp.git
+cd knlp
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r routing/prefix_integrity/requirements-mcp.txt
+PIA_FIXTURES="$PWD/../pia-fixtures"
+PIA_RUNS="$PWD/../pia-runs"
+python -m routing.prefix_integrity.service_cli \
+  --fixtures-root "$PIA_FIXTURES" --artifacts-root "$PIA_RUNS" \
+  init-fixture --fixture smoke
+python -m routing.prefix_integrity.mcp_server \
+  --fixtures-root "$PIA_FIXTURES" --artifacts-root "$PIA_RUNS"</pre>
+        </div>
+        <p class="text-slate-300 leading-8 mt-4">
+          Configure the MCP client to launch the last command over standard input
+          and output from the checkout. Use the absolute virtual environment
+          interpreter and fixture paths in client configuration. Call
+          <code class="inline">compare_algorithms</code> with these arguments.
+        </p>
+        <div class="code-block">
+          <div class="code-title">compare the controls</div>
+<pre>{
+  "algorithm_ids": ["full", "query_aware", "query_aware_scoped"],
+  "fixture_id": "smoke",
+  "budgets": [8]
+}</pre>
+        </div>
+        <p class="text-slate-300 leading-8 mt-4">
+          Call <code class="inline">get_evidence</code> with a run ID to
+          retrieve its result and artifact references.
+        </p>
+        <p class="text-slate-300 leading-8 mt-4">
+          The full-prefix control should pass. The query-dependent selector
+          should fail under a prefix-only key. Declaring query identity removes
+          that collision and yields an extended-key classification.
+          Read the contract verdict separately from execution status.
+          These results cover selection manifests, cache identity and block
+          geometry. Tensor restoration, model quality and serving require their
+          own tests.
+        </p>
+        <p class="text-slate-300 leading-8 mt-4">
+          Add methods through a versioned registry maintained by the operator.
+          Each entry records the adapter source, required inputs and supported
+          operations. Treat registered adapters as trusted Python code.
+          The <a class="section-link" href="https://github.com/mcgrof/knlp/blob/main/routing/prefix_integrity/SERVICE.md">server guide</a>
+          has the client configuration, tool arguments, adapter schema and
+          evidence format.
+        </p>
+      </div>
+    </section>
+
     <!-- SCOPE -->
     <section class="mb-12">
       <div class="card p-6">
