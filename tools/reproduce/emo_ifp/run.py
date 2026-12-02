@@ -115,6 +115,7 @@ class Config:
     n_train: int = 32
     arrival_rule: str = "queue"
     resident_pools: int = 1
+    host_tier: bool = False
     arrival_loads: list = field(default_factory=lambda: ["0.3", "0.6", "0.9"])
     confident_precision: str = "0.85"
     limit: int = 0
@@ -139,6 +140,8 @@ class Config:
             v = raw[key]
             if f_.type == "int":
                 v = int(v)
+            elif f_.type == "bool":
+                v = _as_bool(v)
             elif name == "arrival_loads":
                 v = v.split()
             setattr(c, name, v)
@@ -177,7 +180,9 @@ class Paths:
         self.features = self.root / "features.pt"
         # A smoke (LIMIT set) keeps its own results, so a later full run
         # under the same root does not mistake them for its own.
+        # So does a run with the host-memory source.
         tag = f"-limit{cfg.limit}" if cfg.limit else ""
+        tag += "-host" if cfg.host_tier else ""
         self.serve = self.root / f"serve{tag}"
         self.report = self.root / f"REPORT{tag}.md"
 
@@ -324,6 +329,7 @@ def plan(cfg, p):
         f"{cfg.confident_precision}"
     )
     print(f"limit          {cfg.limit or 'all 640 requests'}")
+    print(f"switch source  {'pinned host memory' if cfg.host_tier else 'NVMe'}")
     for name, done in STAGE_DONE.items():
         print(f"  {name:9s} {'done' if done(cfg, p) else 'to do'}")
 
@@ -560,6 +566,8 @@ def serve(cfg, p):
         ]
         if cfg.resident_pools > 1:
             extra += ["--resident-pools", cfg.resident_pools]
+    if cfg.host_tier:
+        extra += ["--host-tier"]
     py(
         cfg,
         p,
@@ -598,6 +606,8 @@ def report(cfg, p):
     lines = ["# EMO expert pools served from NVMe: reproduction report", ""]
     lines.append(f"Runtime: `{json.dumps(res.get('runtime', {}), sort_keys=True)}`")
     lines.append("")
+    src = "pinned host memory" if cfg.host_tier else "NVMe"
+    lines += [f"Pool switches read the missing experts from {src}.", ""]
     for R, st in res["streams"].items():
         summ = st.get("summary", {}).get("debounce", {})
         lines += [

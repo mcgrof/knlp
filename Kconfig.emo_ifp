@@ -145,6 +145,18 @@ config KNLP_EMO_IFP_RESIDENT_POOLS
 	  and keep the median at load 0.6 within 1.5 times the resident
 	  server.
 
+config KNLP_EMO_IFP_HOST_TIER
+	bool "Read pool switches from pinned host memory"
+	default n
+	help
+	  The slot store reads each single-copy layer file once into
+	  pinned host memory at start-up, and a pool switch copies the
+	  missing experts from there and not from the drive. This needs
+	  host memory equal to the single-copy store (25.6 GB for five
+	  pools). A pool change then moves at the rate of the GPU link.
+	  The results go to their own serve directory and report, so both
+	  sources can be run under one root.
+
 config KNLP_EMO_IFP_ARRIVAL_LOADS
 	string "Offered loads, as fractions of the resident server's capacity"
 	default "0.3 0.6 0.9"
