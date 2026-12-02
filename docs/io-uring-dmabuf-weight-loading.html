@@ -21,14 +21,18 @@
 </nav></header>
 <main id="content">
 <div class="hero">
-<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 23 November 2026</span>
+<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 2 December 2026</span>
 <h1>Loading model weights straight into GPU memory</h1>
-<p class="lead"><strong>vLLM can load a model from NVMe directly into GPU
-memory, with no copy through host memory, and serve the same output as
-its other loaders.</strong> We added a DMA-BUF reader to fastsafetensors
-and tested it on one AMD GPU with one NVMe drive. We now need
-measurements from other GPUs, more drives and arm64 hosts.</p>
-<nav class="toc" aria-label="On this page"><a href="#what">What we built</a><a href="#tested">What we tested</a><a href="#results">Results</a><a href="#untested">Not tested yet</a><a href="#value">Why it matters at scale</a><a href="#test">Test it on your hardware</a><a href="#send">Send us your results</a></nav>
+<p class="lead"><strong>fastsafetensors can read a model from NVMe
+straight into GPU memory, with no copy through host memory, and vLLM
+serves the same output with it.</strong> The fastsafetensors maintainers
+welcomed the DMA-BUF copier in <a href="https://github.com/foundation-model-stack/fastsafetensors/issues/139">issue #139</a> and asked for a pull request; we
+are preparing it. It is tested on one AMD GPU with one NVMe drive. On one
+drive it loads no faster than the existing reader once a Linux command
+limit is lifted, but it uses less than a tenth of the host CPU time. The gain
+we expect needs several drives per GPU, and that is the result we most
+need from you, together with NVIDIA data-center GPUs and arm64 hosts.</p>
+<nav class="toc" aria-label="On this page"><a href="#what">What we built</a><a href="#upstream">Upstream status</a><a href="#tested">What we tested</a><a href="#results">Results</a><a href="#untested">Not tested yet</a><a href="#value">Why it matters at scale</a><a href="#test">Test it on your hardware</a><a href="#send">Send us your results</a></nav>
 </div>
 
 <section id="what">
@@ -60,24 +64,85 @@ that an error.</p>
 cannot ask for the new copier directly. Set
 <code>FASTSAFETENSORS_USE_DMABUF=1</code> to select it without changes to
 vLLM.</p>
-<p>By default the copier leaves each tensor where the file puts it,
-at its file offset modulo 4 KiB, as a memory-mapped file would. vLLM and
-other engines that copy weights into their own parameters need nothing
-more. A loader that runs kernels directly on the loaded buffer can call
-<code>set_align(4096)</code>; see
+<p>Where the tensors land matters only for some callers, and one
+setting covers both cases. vLLM and other engines copy each loaded
+tensor into their own parameters, so the copier's default is to move
+nothing: each tensor stays at its file offset modulo 4 KiB, as in a
+memory-mapped file. Leave the alignment unset for vLLM loads; setting it
+only adds a device copy, 168 to 229 ms on a 25 GiB checkpoint. A caller
+that computes on the loaded tensors in place, such as a
+mixture-of-experts server that swaps expert weights into GPU memory,
+should set <code>FASTSAFETENSORS_DMABUF_ALIGN=4096</code> or call
+<code>set_align(4096)</code>: on data that is not page-aligned a fused
+expert kernel ran about twice as slow. See
 <a href="dmabuf-tensor-alignment.html">tensor alignment in DMA-BUF loads</a>.</p>
-<p>The code is five commits on the
-<a href="https://github.com/mcgrof/fastsafetensors/tree/2026-10-28-iouring-dma-buf">2026-10-28-iouring-dma-buf</a>
-branch of our fastsafetensors fork, on top of the 0.5.0 release. It is
-not yet a pull request upstream. We proposed it to the fastsafetensors
-maintainers in
-<a href="https://github.com/foundation-model-stack/fastsafetensors/issues/139">issue #139</a>.</p>
+<p>The code is three commits on the
+<a href="https://github.com/mcgrof/fastsafetensors/tree/2026-11-30-iouring-dma-buf">2026-11-30-iouring-dma-buf</a> branch of our fastsafetensors fork, on top of current fastsafetensors
+main: an io_uring layer for DMA-BUF and host buffers, the copier, and the
+environment switch that selects it. <a href="#upstream">Upstream status</a>
+describes the discussion with the maintainers and what is left before the
+pull request.</p>
 <p>fastsafetensors considered io_uring before, in
 <a href="https://github.com/foundation-model-stack/fastsafetensors/issues/9">issue #9</a>.
 That proposal read into pinned host memory, so every byte still passed
 through host memory on its way to the GPU. The issue was closed without
 io_uring code. The DMA-BUF copier goes one step further: the drive writes
 straight into GPU memory.</p>
+</section>
+
+<section id="upstream">
+<h2>Upstream status</h2>
+<p>We proposed the copier to the fastsafetensors maintainers in
+<a href="https://github.com/foundation-model-stack/fastsafetensors/issues/139">issue #139</a> on 4 November 2026 and asked whether they would take it as a new
+copier. A maintainer replied that a DMA-BUF interface would be useful for
+future extensions and offered to review a pull request, and asked first
+to see our use cases. We described two: loading a whole checkpoint
+without a host copy, and swapping mixture-of-experts weights into GPU
+memory while a server runs. On 28 November the maintainer asked us to
+send the pull request when our testing allows, and to document two
+limits: GeForce GPUs cannot export their memory, and a file system
+without DMA-BUF support fails when the buffer is registered, not at the
+first read.</p>
+<p>Another contributor, who had planned to write a similar copier, chose
+to help with this one instead. They tested on hardware we do not have
+and reviewed the branch:</p>
+<ul>
+<li>On an NVIDIA laptop GPU with the open kernel modules and resizable
+BAR on, CUDA refuses the export (error 801). The driver gates on the
+product line, not on the BAR size.</li>
+<li>The kernel path works without a GPU. A udmabuf (host memory exported
+as a DMA-BUF) read byte-exact from raw NVMe block devices and, with the
+ext4 RFC patches, from ext4 files: plain reads, reads of fragmented files,
+short reads at the end of a file and writes. The copier's DMA-BUF unit
+tests pass on ext4.</li>
+<li>Their review changed the copier in three ways. It calls the CUDA
+driver API in <code>libcuda.so.1</code> instead of opening
+<code>libcudart.so</code>, which pip-installed CUDA does not provide. It
+checks <code>CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED</code> before it tries
+an export. And it falls back to <code>nogds</code> at once when
+registration returns <code>EOPNOTSUPP</code>.</li>
+<li>They measured an io_uring ring written in C++ that releases Python's
+global interpreter lock. With another Python thread running, it was 4 to
+11 times faster for 4 to 64 KiB reads, and equal to the copier's Python
+ring for 1 to 16 MiB reads. The copier reads 64 MiB at a time, so all of
+us agreed that the C++ ring should not hold up the first pull request.</li>
+</ul>
+<p>The contributor also read NVMe straight into the same laptop GPU's
+memory through an experimental open-source GPU driver that can export
+GeForce memory. That would be a small follow-up after the first pull
+request, not part of it.</p>
+<p>fastsafetensors itself also opened the CUDA runtime by the bare name
+<code>libcudart.so</code>, so in a pip-only CUDA environment every
+reader failed, not only the copier. We sent
+<a href="https://github.com/foundation-model-stack/fastsafetensors/pull/148">pull request #148</a>,
+which uses the CUDA runtime that PyTorch has already loaded.</p>
+<p>Before we send the copier's pull request, we want one run on an NVIDIA
+data-center GPU with the open kernel modules. That run is scheduled; it
+measures both ways to use the loaded tensors, copied into parameters and
+used in place. Help is welcome. You can
+<a href="#test">test the copier on your hardware</a> and post the result
+in <a href="https://github.com/foundation-model-stack/fastsafetensors/issues/139">issue #139</a> or <a href="#send">send it to us</a>. A host with several NVMe
+drives and a data-center GPU gives the most useful result.</p>
 </section>
 
 <section id="tested">
@@ -193,8 +258,8 @@ on Qwen2.5-7B, and 6.0% faster on a 27 GB mixture-of-experts checkpoint
 7.2 GB/s for the copier and 7.0 GB/s for <code>nogds</code>. All 24 loads
 matched the file digests. Tracing changed the load times by between -2%
 and +0.5%, which is less than the difference between the readers. The
-copier also makes far fewer system calls. We did not measure host CPU
-time, so we do not claim a CPU saving.</p>
+copier also makes far fewer system calls. Host CPU time was not
+measured in these traced loads; the next section has it.</p>
 <h3 id="clamp-lifted">With the 128 KiB limit lifted</h3>
 <p>To test this explanation, we lifted the limit and repeated the traced
 loads. The kernel branch has an <code>nvme</code> module parameter,
@@ -228,8 +293,10 @@ translates device addresses, so the lead is real on such hosts. A host
 that lifts the limit, or runs the IOMMU in passthrough mode where the
 cap does not apply, gets large commands from <code>nogds</code> too. The
 copier still reads straight into GPU memory with about 130 times fewer
-system calls, and it reads 0.8% fewer bytes from the drive. Those
-differences matter when several drives make the host copy the limit; see
+system calls, and it reads 0.8% fewer bytes from the drive. In a later
+run with the limit lifted, it used 0.13 to 0.14 seconds of host CPU time
+per Qwen2.5-7B load, against 1.79 to 2.52 seconds for <code>nogds</code>,
+for the same load time. Those differences matter when several drives make the host copy the limit; see
 <a href="#value">why it matters at scale</a>.</p>
 <p>The <a href="io-uring-dmabuf-weight-io-sizes.html">read-size page</a>
 traces what each loader asks the kernel for, next to the NVMe commands,
@@ -254,11 +321,15 @@ this. The likely cause is that the block layer will not split a large
 non-blocking read, but we have not confirmed it. Different worker limits
 did not change the load time on one drive. With several drives, check
 whether one worker per ring is enough.</li>
-<li><strong>Consumer NVIDIA GPUs.</strong> A GeForce GPU with driver
-615.71.09 reports <code>CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED = 0</code>,
-and CUDA refuses the export (error 801). The copier falls back to
-<code>nogds</code> there. NVIDIA data-center GPUs report support with the
-open kernel modules; we have not run the copier on one.</li>
+<li><strong>NVIDIA GPUs that cannot export.</strong> A GeForce GPU
+with driver 615.71.09 reports
+<code>CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED = 0</code>, and CUDA refuses
+the export (error 801). A data-center GPU older than Turing (Volta) also
+reports 0 with NVIDIA's proprietary driver, and NVIDIA's open kernel
+modules support only Turing and later GPUs. The copier checks the
+attribute first and falls back to <code>nogds</code>. Turing and later
+data-center GPUs report support with the open kernel modules; the first
+copier run on one is scheduled.</li>
 </ul>
 </section>
 
@@ -268,12 +339,12 @@ open kernel modules; we have not run the copier on one.</li>
 <caption>Open questions, and why each one matters</caption>
 <thead><tr><th scope="col">Case</th><th scope="col">Status</th><th scope="col">Why it matters</th></tr></thead>
 <tbody>
-<tr><td>NVIDIA data-center GPUs</td><td>Code path written; not run</td><td>The main deployment target</td></tr>
+<tr><td>NVIDIA data-center GPUs</td><td>First run scheduled, on a GPU with the open kernel modules. GPUs older than Turing cannot export</td><td>The main deployment target</td></tr>
 <tr><td>arm64 hosts</td><td>The io_uring rings use acquire and release ordering for arm64; not run</td><td>Grace-based systems use arm64</td></tr>
-<tr><td>More than one drive</td><td>Not run; the tools are ready (<a href="#several-drives">below</a>)</td><td>This is where the value is; see below</td></tr>
+<tr><td>More than one drive</td><td>Copier not run; the tools are ready (<a href="#several-drives">below</a>). With <code>nogds</code> and two PCIe Gen3 x4 drives of about 3.3 GB/s each, one loader reading a shard from each drive at once took as long as one drive. Two loaders in separate processes read 6.72 GB/s, the two drives' full rate</td><td>This is where the value is; see below</td></tr>
 <tr><td>Several GPUs (tensor parallel)</td><td>Device selection is fixed for every GPU index; not run</td><td>Large models use several GPUs</td></tr>
 <tr><td>PCIe Gen5 drives and GPUs</td><td>Not run</td><td>Twice the bandwidth per drive and per GPU link</td></tr>
-<tr><td>ext4</td><td>Kernel support only on the test branch; the copier was not run on ext4</td><td>A common file system</td></tr>
+<tr><td>ext4</td><td>A contributor ran the kernel path and the copier's DMA-BUF unit tests on ext4 with the RFC patches; no checkpoint load yet</td><td>A common file system</td></tr>
 <tr><td>The smallest kernel patch set</td><td>Not run (see <a href="#kernel">kernel requirements</a>)</td><td>The path most users will build</td></tr>
 <tr><td>Serving on current vLLM</td><td>Only the loader call was reproduced</td><td>Confirms the end-to-end path</td></tr>
 </tbody></table></div>
@@ -351,7 +422,7 @@ a namespace driven by the NVMe PCI driver implements DMA-BUF I/O today.
 Software RAID (md), device-mapper volumes, NVMe drives behind an HBA or
 RAID controller and NVMe multipath devices refuse it. For several
 drives, see <a href="#several-drives">Testing several drives</a>.</span></div>
-<div class="step"><strong>Install the fastsafetensors branch</strong><span><code>git clone -b 2026-10-28-iouring-dma-buf https://github.com/mcgrof/fastsafetensors</code>
+<div class="step"><strong>Install the fastsafetensors branch</strong><span><code>git clone -b 2026-11-30-iouring-dma-buf https://github.com/mcgrof/fastsafetensors</code>
 and then <code>pip install ./fastsafetensors</code> in the Python
 environment that has PyTorch for your GPU. This builds a small C++
 extension.</span></div>
@@ -380,7 +451,10 @@ the PCIe links the drives share, and
 spreads the shards and builds a model directory of links. Run the
 benchmark on that directory with <code>--files-at-once 2</code>: vLLM's
 loading loop reads one shard at a time on one GPU, so without it only
-one drive works at a time. Lift the 128 KiB limit on ordinary NVMe
+one drive works at a time. With <code>nogds</code>, even
+<code>--files-at-once 2</code> did not keep two drives busy in our run
+(see <a href="#untested">not tested yet</a>); compare it with two
+benchmark processes, one per drive. Lift the 128 KiB limit on ordinary NVMe
 commands first, as <a href="#clamp-lifted">described above</a>, or the
 comparison measures that limit instead of the host copy. The
 <a href="https://github.com/mcgrof/knlp/blob/main/scripts/weight_io/README.md#testing-several-drives">README</a>
@@ -417,7 +491,7 @@ drive geometry, not by product name.</p>
 <footer><a href="io-uring-dmabuf.html">GPU storage overview</a> ·
 <a href="pd-disaggregation.html">Prefill / decode</a> ·
 <a href="kmesh.html">KMesh</a> ·
-<a href="https://github.com/mcgrof/fastsafetensors/tree/2026-10-28-iouring-dma-buf">fastsafetensors branch</a>
+<a href="https://github.com/mcgrof/fastsafetensors/tree/2026-11-30-iouring-dma-buf">fastsafetensors branch</a>
 <p>Experimental evaluation. Results apply to the stated GPU, kernel, drive and file system.</p>
 </footer>
 </main>
