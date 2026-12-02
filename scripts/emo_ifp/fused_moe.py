@@ -312,6 +312,7 @@ class FusedEmoMoe(nn.Module):
         # Optional per-request expert mask, bool [batch, routed experts]:
         # request b routes only to the experts with row_mask[b] set, so
         # one batch can mix requests that use different expert pools.
+        # With a slot map, the mask is over the experts the map lists.
         self.row_mask = None
         # Tile table key for masked passes: the experts one request can
         # route to, when the weights hold more than that.
@@ -338,12 +339,15 @@ class FusedEmoMoe(nn.Module):
         x = hidden_states.reshape(-1, h).contiguous()
         mask = None
         if self.row_mask is not None:
-            assert self.slot_map is None, "row_mask and slot_map together"
-            assert self.row_mask.shape == (b, self.num_routed), (
+            # The mask covers the router's routed rows. With a slot map
+            # the weights hold more slots than the router has rows.
+            rows = self.gate.weight.size(0) - self.num_shared
+            assert self.row_mask.shape == (b, rows), (
                 tuple(self.row_mask.shape),
                 b,
-                self.num_routed,
+                rows,
             )
+            assert self.slot_map is None or self.slot_map.numel() == rows
             mask = self.row_mask[:, None, :].expand(b, s, -1).reshape(b * s, -1)
         logits, w, ids = self.route(x, mask)
         n = self.num_routed
