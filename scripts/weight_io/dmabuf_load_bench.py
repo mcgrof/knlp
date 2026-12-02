@@ -26,6 +26,20 @@ devices where it can. The model must then fit in one GPU with room for
 N shards. Spread the shards first with multi_drive.py, which also checks
 that each directory sits on a drive that can do DMA-BUF reads.
 
+Two ways to use the loaded tensors. An engine such as vLLM copies each
+tensor into its own parameters, so where the loader put the tensor does
+not matter; that is the default here. A caller that computes on the
+loaded tensors in place, such as a mixture-of-experts server that swaps
+expert weights without a second copy, needs them page-aligned, because
+GPU kernels can run much slower on data that is not. The DMA-BUF copier
+leaves each tensor at its offset within the file's page unless it is
+asked to move the data section, with FASTSAFETENSORS_DMABUF_ALIGN or
+set_align(). --in-place keeps the loader's own tensors, records how
+many start on a 16-byte and a 4 KiB boundary, and times a matrix
+multiply on the largest weights in place against a fresh copy of the
+same weights. Give a reader an alignment as reader:align, for example
+--readers nogds,dmabuf:1,dmabuf:4096 --in-place.
+
 Readers:
   nogds   ParallelLoader(nogds=True): host bounce buffers.
   dmabuf  ParallelLoader(nogds=False) with FASTSAFETENSORS_USE_DMABUF=1,
@@ -272,11 +286,12 @@ def worker(args):
     files = args.files
     device = torch.device(args.device)
     out = {"reader": args.reader, "gpu": gpu_info(torch, device)}
+    nogds = base_reader(args.reader) == "nogds"
     if device.type == "cuda":
         torch.cuda.set_device(device)
         torch.zeros(1, device=device)
     params = {}
-    for f in files:
+    for f in [] if args.in_place else files:
         for k, m in header(f)[1].items():
             if m["dtype"] not in DTYPES:
                 raise SystemExit(f"unsupported dtype {m['dtype']} in {f}")
@@ -290,7 +305,12 @@ def worker(args):
     out["t0_mono_ns"] = time.monotonic_ns()
     cpu0 = cpu_seconds()
     t0 = time.perf_counter()
-    if args.files_at_once > 1:
+    held = []
+    if args.in_place:
+        out["copier"] = load_in_place(
+            args, files, device, params, held, copier_class_of
+        )
+    elif args.files_at_once > 1:
         out["copier"] = load_groups(args, files, device, params, copier_class_of)
     else:
         pl = ParallelLoader(
@@ -299,7 +319,7 @@ def worker(args):
             queue_size=0,
             use_tqdm_on_load=False,
             device=str(device),
-            nogds=args.reader == "nogds",
+            nogds=nogds,
         )
         if copier_class_of is not None:
             out["copier"] = copier_class_of(pl.loader.copier_constructor).__name__
@@ -319,6 +339,13 @@ def worker(args):
             whole_disk(f): a - b for f, a, b in zip(devs, after, before)
         }
     out["bytes"] = sum(t.nbytes for t in params.values())
+    if args.in_place:
+        out["alignment"] = alignment_counts(params)
+        if device.type == "cuda":
+            try:
+                out["matmul"] = time_matmuls(torch, params)
+            except Exception as e:  # keep the load result
+                out["matmul_error"] = repr(e)
     gc.collect()
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -332,7 +359,98 @@ def worker(args):
                 bad.append(k)
         out["verified"] = len(params)
         out["mismatched"] = bad
+    params.clear()
+    for fb in held:
+        fb.close()
     print("RESULT " + json.dumps(out), flush=True)
+
+
+def base_reader(spec):
+    return spec.split(":")[0]
+
+
+def load_in_place(args, files, device, params, held, copier_class_of):
+    """Load every shard and keep the loader's tensors where they landed.
+
+    N shards are submitted at a time, as in load_groups, but nothing is
+    copied: the tensors stay in the loader's device buffers, which are
+    appended to held and stay open until the caller closes them.
+    """
+    from fastsafetensors import SafeTensorsFileLoader, SingleGroup
+
+    loader = SafeTensorsFileLoader(
+        SingleGroup(), str(device), nogds=base_reader(args.reader) == "nogds"
+    )
+    copier = None
+    if copier_class_of is not None:
+        copier = copier_class_of(loader.copier_constructor).__name__
+    try:
+        n = args.files_at_once
+        for i in range(0, len(files), n):
+            loader.add_filenames({0: files[i : i + n]})
+            fb = loader.copy_files_to_device()
+            held.append(fb)
+            for name in loader.get_keys():
+                params[name] = fb.get_tensor(name)
+            loader.reset()
+    finally:
+        loader.close()
+    return copier
+
+
+def alignment_counts(tensors):
+    """How many tensors start on a 16-byte and on a 4 KiB boundary."""
+    ptrs = [t.data_ptr() for t in tensors.values() if t.nbytes]
+    return {
+        "tensors": len(ptrs),
+        "aligned_16": sum(1 for p in ptrs if p % 16 == 0),
+        "aligned_4096": sum(1 for p in ptrs if p % 4096 == 0),
+    }
+
+
+def time_matmuls(torch, tensors, count=4, tokens=1024, iters=20):
+    """Time x @ w.T on the largest 2-D weights, in place and on a copy.
+
+    The copy is a fresh allocation, so it is page-aligned; the ratio
+    shows what computing on the loaded tensor in place costs.
+    """
+    weights = sorted(
+        (
+            (k, t)
+            for k, t in tensors.items()
+            if t.dim() == 2 and t.dtype in (torch.float16, torch.bfloat16)
+        ),
+        key=lambda kv: kv[1].numel(),
+        reverse=True,
+    )[:count]
+
+    def ms(x, w):
+        for _ in range(3):
+            torch.nn.functional.linear(x, w)
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        start.record()
+        for _ in range(iters):
+            torch.nn.functional.linear(x, w)
+        end.record()
+        end.synchronize()
+        return start.elapsed_time(end) / iters
+
+    rows = []
+    for name, w in weights:
+        x = torch.randn(tokens, w.shape[1], dtype=w.dtype, device=w.device)
+        fresh = w.clone()
+        rows.append(
+            {
+                "tensor": name,
+                "shape": list(w.shape),
+                "page_offset": w.data_ptr() % 4096,
+                "in_place_ms": ms(x, w),
+                "fresh_copy_ms": ms(x, fresh),
+            }
+        )
+        del fresh, x
+    return rows
 
 
 def load_groups(args, files, device, params, copier_class_of):
@@ -343,7 +461,7 @@ def load_groups(args, files, device, params, copier_class_of):
     from fastsafetensors import SafeTensorsFileLoader, SingleGroup
 
     loader = SafeTensorsFileLoader(
-        SingleGroup(), str(device), nogds=args.reader == "nogds"
+        SingleGroup(), str(device), nogds=base_reader(args.reader) == "nogds"
     )
     copier = None
     if copier_class_of is not None:
@@ -384,15 +502,23 @@ def fst_info():
 
 def run_trial(args, reader, ref):
     env = dict(os.environ)
-    for k in ("FASTSAFETENSORS_USE_DMABUF", "FASTSAFETENSORS_DMABUF_STRICT"):
+    for k in (
+        "FASTSAFETENSORS_USE_DMABUF",
+        "FASTSAFETENSORS_DMABUF_STRICT",
+        "FASTSAFETENSORS_DMABUF_ALIGN",
+    ):
         env.pop(k, None)
-    if reader == "dmabuf":
+    base, _, align = reader.partition(":")
+    if base == "dmabuf":
         env["FASTSAFETENSORS_USE_DMABUF"] = "1"
         env["FASTSAFETENSORS_DMABUF_STRICT"] = "1"
+    if align:
+        env["FASTSAFETENSORS_DMABUF_ALIGN"] = align
     cold = drop_caches() if args.drop_caches else False
     cmd = [sys.executable, os.path.abspath(__file__), "--worker", reader]
     cmd += ["--device", args.device] + (["--ref", ref] if ref else [])
     cmd += ["--files-at-once", str(args.files_at_once)]
+    cmd += ["--in-place"] if args.in_place else []
     r = subprocess.run(cmd + args.files, env=env, capture_output=True, text=True)
     line = next(
         (x for x in r.stdout.splitlines()[::-1] if x.startswith("RESULT ")), None
@@ -428,6 +554,12 @@ def main():
         "possible (default 1: ParallelLoader, one shard at a time, as vLLM "
         "loads on one GPU)",
     )
+    ap.add_argument(
+        "--in-place",
+        action="store_true",
+        help="keep the loader's tensors instead of copying them into "
+        "parameters, and time a matrix multiply on them in place",
+    )
     ap.add_argument("--no-drop-caches", dest="drop_caches", action="store_false")
     ap.add_argument("--out", default="dmabuf-load-bench.json")
     ap.add_argument("--worker", help=argparse.SUPPRESS)
@@ -458,6 +590,7 @@ def main():
             "bytes": sum(os.path.getsize(f) for f in args.files),
         },
         "files_at_once": args.files_at_once,
+        "in_place": args.in_place,
         "drives": sorted({whole_disk(f) for f in args.files}),
         "storage": {Path(f).name: storage_info(f) for f in args.files},
         "trials": [],
@@ -496,6 +629,17 @@ def main():
                         if "verified" in res
                         else ""
                     )
+                    + (
+                        " page-aligned={aligned_4096}/{tensors}".format(
+                            **res["alignment"]
+                        )
+                        if "alignment" in res
+                        else ""
+                    )
+                    + "".join(
+                        f" mm {m['in_place_ms']:.3f}/{m['fresh_copy_ms']:.3f} ms"
+                        for m in res.get("matmul", [])[:1]
+                    )
                 )
     finally:
         if ref:
@@ -519,6 +663,16 @@ def main():
             "mismatched_tensors": sum(len(r.get("mismatched", [])) for r in ok),
             "all_cold": all(r["cold"] for r in ok) if ok else None,
         }
+        if args.in_place and ok:
+            summary[reader]["alignment"] = ok[0].get("alignment")
+            ratios = [
+                m["in_place_ms"] / m["fresh_copy_ms"]
+                for r in ok
+                for m in r.get("matmul", [])
+            ]
+            summary[reader]["matmul_in_place_over_fresh_median"] = (
+                statistics.median(ratios) if ratios else None
+            )
     report["summary"] = summary
     Path(args.out).write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(summary, indent=1))
