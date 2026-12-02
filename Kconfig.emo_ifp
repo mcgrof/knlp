@@ -38,8 +38,8 @@ config KNLP_EMO_IFP_PYTHON
 	default "python3"
 	help
 	  An interpreter with torch (ROCm or CUDA build), triton,
-	  transformers 4.57, safetensors, datasets, huggingface_hub and
-	  pybind11. The published results used torch 2.9.1+rocm6.4,
+	  transformers 4.57, accelerate, safetensors, datasets,
+	  huggingface_hub and pybind11. The published results used torch 2.9.1+rocm6.4,
 	  triton 3.5.1 and transformers 4.57.1 on an AMD GPU.
 
 config KNLP_EMO_IFP_MODEL_REPO

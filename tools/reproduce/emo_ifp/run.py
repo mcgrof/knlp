@@ -275,7 +275,7 @@ def doctor(cfg, p):
         print("CONFIG_KNLP_EMO_IFP is not set; run make defconfig-emo-ifp")
         return False
     probe = (
-        "import torch, triton, transformers, safetensors, datasets;"
+        "import torch, triton, transformers, safetensors, datasets, accelerate;"
         "print(torch.__version__, torch.version.hip or 'cuda', "
         "torch.cuda.is_available() and torch.cuda.get_device_name(0), "
         "transformers.__version__)"
