@@ -21,12 +21,17 @@ that apply_pool, pool_matrix.py and pack_pool_layer.py accept.
         token, so a domain with longer texts weighs more unless
         calibrate_pool.py runs with --balance-groups.
 
-Both print, per layer, how many kept experts each number of source pools
-shares (vote only).
+    mix-contexts OUT.json ITEMS.json...
+        The same, from item files: each item contributes its prompt
+        without the answer, so the pool sees no answer text.
+
+vote also prints, per layer, how many kept experts each number of source
+pools shares.
 
 Usage:
     general_pool.py vote OUT.json POOL.json... [--routed 32]
     general_pool.py mix-calibration OUT.json CALIBRATION.json...
+    general_pool.py mix-contexts OUT.json ITEMS.json...
 """
 
 import argparse
@@ -109,14 +114,35 @@ def mix(args):
     print(f"{len(texts)} calibration texts from {len(sources)} files")
 
 
+def mix_contexts(args):
+    items, texts, groups, sources = [], [], [], []
+    for p in args.inputs:
+        with open(p) as f:
+            its = json.load(f)["items"]
+        g = os.path.basename(os.path.dirname(os.path.abspath(p)))
+        items += [it["id"] for it in its]
+        texts += [it["context"] for it in its]
+        groups += [g] * len(its)
+        sources.append({"file": os.path.abspath(p), "count": len(its)})
+    with open(args.out, "w") as f:
+        json.dump(
+            {"items": items, "texts": texts, "groups": groups, "sources": sources},
+            f,
+            indent=1,
+        )
+    print(f"{len(texts)} calibration texts from {len(sources)} files")
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["vote", "mix-calibration"])
+    ap.add_argument("mode", choices=["vote", "mix-calibration", "mix-contexts"])
     ap.add_argument("out")
     ap.add_argument("inputs", nargs="+")
     ap.add_argument("--routed", type=int, default=32)
     args = ap.parse_args()
-    (vote if args.mode == "vote" else mix)(args)
+    {"vote": vote, "mix-calibration": mix, "mix-contexts": mix_contexts}[args.mode](
+        args
+    )
 
 
 if __name__ == "__main__":
