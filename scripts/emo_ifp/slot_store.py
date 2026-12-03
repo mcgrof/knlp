@@ -112,7 +112,10 @@ class SlotStore:
         dtype=torch.bfloat16,
         resident=1,
         host_tier=False,
+        slots=None,
     ):
+        # slots: a fixed number of slots per layer, for a caller that
+        # plans its own reads (prompt_load.py) and passes no pools.
         with open(os.path.join(single_dir, "LAYOUT.json")) as f:
             self.layout = json.load(f)
         missing = set(pools) - set(self.layout["pools"])
@@ -133,8 +136,10 @@ class SlotStore:
         for li in range(self.nl):
             lay = self.layout["layers"][str(li)]
             n = {len(p["layers"][str(li)]["routed"]) for p in pools.values()}
-            assert len(n) == 1, f"pools differ in size at layer {li}: {n}"
-            if resident == 1:
+            assert slots or len(n) == 1, f"pools differ in size at layer {li}: {n}"
+            if slots:
+                S = slots
+            elif resident == 1:
                 S = n.pop() + max_entering(pools, li)
             else:
                 S = max_union(pools, li, resident + 1)
