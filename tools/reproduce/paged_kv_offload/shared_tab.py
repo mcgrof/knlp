@@ -16,7 +16,12 @@ Where the engine counts its cache hits (metrics.txt, taken at the end
 of the cell, so both passes), "gpu_hit_tokens" are the prompt tokens
 it found in GPU memory and "tier_hit_tokens" the tokens it took from
 its tiers. SGLang splits the second number into "host_hit_tokens" and
-"storage_hit_tokens".
+"storage_hit_tokens", and the LMCache server into "l1_hit_tokens"
+(host memory) and "l2_hit_tokens" (the drive), counted in whole
+chunks. vLLM and MAX count bytes: "to_gpu_gib" is what the host tier
+copied to the GPU and "tier_drive_read_gib" what the engine read
+from its drive tier; the difference came from host memory.
+"fill_read_gib" is the volume the drive read in the first pass.
 
 Usage: shared_tab.py [--kv-bytes-per-token N] CELL_DIR...
 """
@@ -45,26 +50,45 @@ COUNTERS = (
     ),
     ("maxserve_cache_hits_tokens_total", 'tier="g0"', "gpu_hit_tokens"),
     ("maxserve_cache_hits_tokens_total", 'tier="external"', "tier_hit_tokens"),
+    ("maxserve_cache_connector_loads_refused_loads_total", "", "loads_refused"),
+    ("lmcache_mp_lookup_hit_l1_tokens_total", "", "l1_hit_tokens"),
+    ("lmcache_mp_lookup_hit_l2_tokens_total", "", "l2_hit_tokens"),
+    ("lmcache_mp_l2_prefetch_failure_chunks_total", "", "prefetch_failed_chunks"),
+    ("lmcache_mp_l1_allocation_failure_chunks_total", "", "l1_alloc_failed_chunks"),
+)
+
+# Byte counters, printed in GiB.
+BYTE_COUNTERS = (
+    ("vllm:kv_offload_total_bytes_total", 'transfer_type="CPU_to_GPU"', "to_gpu_gib"),
+    ("vllm:kv_offload_tiering_read_bytes_total", 'tier="1:fs"', "tier_drive_read_gib"),
+    ("maxserve_cache_h2d_bytes_copied_bytes_total", "", "to_gpu_gib"),
+    ("maxserve_cache_disk_bytes_read_bytes_total", "", "tier_drive_read_gib"),
 )
 
 
-def engine_counters(path):
-    """Cache hit counters of the engine, from its metrics page."""
+def engine_counters(paths):
+    """Cache hit counters of the engine, from its metrics pages."""
     out = {}
-    try:
-        lines = open(path).read().split("\n")
-    except OSError:
-        return out
+    lines = []
+    for path in paths:
+        try:
+            lines += open(path).read().split("\n")
+        except OSError:
+            pass
     for line in lines:
         if not line or line[0] == "#":
             continue
         name = line.split("{")[0].split(" ")[0]
+        try:
+            value = float(line.rsplit(" ", 1)[1])
+        except (ValueError, IndexError):
+            continue
         for metric, label, field in COUNTERS:
             if name == metric and label in line:
-                try:
-                    out[field] = int(float(line.rsplit(" ", 1)[1]))
-                except ValueError:
-                    pass
+                out[field] = int(value)
+        for metric, label, field in BYTE_COUNTERS:
+            if name == metric and label in line:
+                out[field] = round(value / 2**30, 2)
     if "host_hit_tokens" in out or "storage_hit_tokens" in out:
         out["tier_hit_tokens"] = out.get("host_hit_tokens", 0) + out.get(
             "storage_hit_tokens", 0
@@ -108,6 +132,9 @@ def cell(d, per_token):
         rd = dev["resume"]["data_bytes"].get("read", 0)
         out["fill_write_gib"] = round(wr / 2**30, 2)
         out["resume_read_gib"] = round(rd / 2**30, 2)
+        out["fill_read_gib"] = round(
+            dev["fill"]["data_bytes"].get("read", 0) / 2**30, 2
+        )
         out["resume_write_gib"] = round(
             dev["resume"]["data_bytes"].get("write", 0) / 2**30, 2
         )
@@ -127,7 +154,7 @@ def cell(d, per_token):
             out["stored_share_files"] = round(int(sizes[-1]) / (tokens * per_token), 3)
     except (OSError, ValueError, IndexError):
         pass
-    out.update(engine_counters(d + "/metrics.txt"))
+    out.update(engine_counters([d + "/metrics.txt", d + "/lmcache_metrics.txt"]))
     print(json.dumps(out))
 
 

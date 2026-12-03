@@ -274,12 +274,31 @@ python3 shared_tab.py $OUT/shared/half-seq/*/*/
 directory. It gives the stored volume after the first pass and the
 volume read in the second pass as shares of the KV of every prompt
 token, so that 1.0 means every conversation was stored, or read,
-whole. It also gives the waits, and the engine's own counters of the
-prompt tokens it found in GPU memory and took from its tiers. The
-stored share comes twice: from the drive writes, which include every
-other writer on the namespace, and from the size of the stored files.
+whole. It also gives the waits, the volume the drive read in the
+first pass, and the engine's own counters: the prompt tokens it
+found in GPU memory and took from its tiers, and what the tiers took
+from host memory and from the drive (tokens for SGLang and for the
+LMCache server, bytes for vLLM and MAX). The stored share comes
+twice: from the drive writes, which include every other writer on
+the namespace, and from the size of the stored files.
 `--kv-bytes-per-token` sets the KV size of one token for another
 model; the default is 147,456 bytes, Qwen3-4B in BF16.
+
+One system prompt that every request uses stays in GPU memory, so no
+tier is asked for it. `PKV_SHARED_GROUPS=G` gives the conversations
+G system prompts in place of one: conversation s uses prompt s
+modulo G, so two conversations that follow each other never share
+one. With more prompts than the GPU holds, a conversation finds its
+prompt gone from the GPU, and the tiers must deliver it. Three more
+parts of `run_sharedprefix.sh` run that case, each with prompts of
+4,500 words: `g6-seq` (6 prompts, one user at a time), `g6-r4` (the
+same at 4 returning users per second) and `g12-seq` (12 prompts).
+They run only when named:
+
+```
+PKV_OUT=$OUT/shared ./run_sharedprefix.sh g6-seq g6-r4 g12-seq
+python3 shared_tab.py $OUT/shared/g6-seq/*/*/
+```
 
 ### vLLM's page size and file size
 

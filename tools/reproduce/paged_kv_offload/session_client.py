@@ -62,27 +62,36 @@ def session_prompt(
     return text, code
 
 
-def shared_system(seed: int, shared_words: int) -> str:
-    """The system prompt that every session shares, or "" for none.
+def shared_system(seed: int, shared_words: int, group: int = 0, groups: int = 1) -> str:
+    """The system prompt that sessions share, or "" for none.
 
-    It depends on the seed only, so each session's prompt starts with
-    the same tokens and the sessions differ after it.
+    With one group it depends on the seed only, so each session's
+    prompt starts with the same tokens and the sessions differ after
+    it. With several groups each group has its own text, and the texts
+    of two groups differ within their first few tokens.
     """
     if not shared_words:
         return ""
-    rng = random.Random(seed * 100003 + 99991)
+    if groups <= 1:
+        rng = random.Random(seed * 100003 + 99991)
+        head = "Reference notes that every record shares.\n\n"
+    else:
+        rng = random.Random(seed * 100003 + 99991 + 7919 * (group + 1))
+        head = f"Notes {group} of {groups}, which the records of this group share.\n\n"
     body = " ".join(rng.choice(WORDS) for _ in range(shared_words))
-    return "Reference notes that every record shares.\n\n" + body
+    return head + body
 
 
 def session_messages(a, session: int, variant: str):
     """One session's request body and its code.
 
     Without a shared system prompt the body is the prompt text, as
-    before. With one it is a system message and a user message.
+    before. With one it is a system message and a user message. A
+    session belongs to the group (session modulo the number of groups).
     """
     text, code = session_prompt(a.seed, session, a.filler_words, variant)
-    system = shared_system(a.seed, a.shared_words)
+    groups = max(1, getattr(a, "shared_groups", 1))
+    system = shared_system(a.seed, a.shared_words, session % groups, groups)
     if not system:
         return text, code
     return [
@@ -307,6 +316,12 @@ def main() -> None:
         type=int,
         default=0,
         help="words of a system prompt that every session shares",
+    )
+    ap.add_argument(
+        "--shared-groups",
+        type=int,
+        default=1,
+        help="number of groups of sessions, each with its own shared system prompt",
     )
     ap.add_argument("--seed", type=int, default=20261123)
     ap.add_argument("--max-tokens", type=int, default=24)

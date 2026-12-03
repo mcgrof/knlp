@@ -57,6 +57,8 @@
 #   PKV_SHARED_WORDS=N  begin every session with one system prompt of
 #                     N words that all sessions share; PKV_FILLER_WORDS
 #                     is the part that differs
+#   PKV_SHARED_GROUPS=G  with PKV_SHARED_WORDS: G system prompts in
+#                     place of one; session s uses prompt s modulo G
 #   PKV_GROW_TURNS=N  replace the two passes with N-turn sessions that
 #                     grow each turn and are visited round-robin
 #   PKV_EXTRA="tail half"  more passes after the resume: a different
@@ -116,6 +118,7 @@ PORT=${PKV_PORT:-8017}
 SESSIONS=${PKV_SESSIONS:-12}
 FILLER=${PKV_FILLER_WORDS:-9000}
 SHARED=${PKV_SHARED_WORDS:-0}
+SGROUPS=${PKV_SHARED_GROUPS:-1}
 HOST_GB=${PKV_HOST_GB:-2}
 DISK_GB=${PKV_DISK_GB:-40}
 GPU_KV_GIB=${PKV_GPU_KV_GIB:-6}
@@ -243,7 +246,7 @@ case $CONFIG in
 esac
 
 {
-  echo "config=$CONFIG model=$MODEL sessions=$SESSIONS filler_words=$FILLER shared_words=$SHARED host_gb=$HOST_GB disk_gb=$DISK_GB drain=$DRAIN logprobs=${PKV_LOGPROBS:-0} digest=${PKV_DIGEST:-0} tamper=${PKV_TAMPER:-0} extra=${PKV_EXTRA:-} grow_turns=${PKV_GROW_TURNS:-} resume_rate=${PKV_RESUME_RATE:-} resume_order=${PKV_RESUME_ORDER:-}"
+  echo "config=$CONFIG model=$MODEL sessions=$SESSIONS filler_words=$FILLER shared_words=$SHARED shared_groups=$SGROUPS host_gb=$HOST_GB disk_gb=$DISK_GB drain=$DRAIN logprobs=${PKV_LOGPROBS:-0} digest=${PKV_DIGEST:-0} tamper=${PKV_TAMPER:-0} extra=${PKV_EXTRA:-} grow_turns=${PKV_GROW_TURNS:-} resume_rate=${PKV_RESUME_RATE:-} resume_order=${PKV_RESUME_ORDER:-}"
   echo "version=$VERSION"
   printf 'command='; printf '%q ' "${CMD[@]}"; echo
   [ ${#FRONT[@]} -gt 0 ] && { printf 'front_command='; printf '%q ' "${FRONT[@]}"; echo; }
@@ -294,7 +297,7 @@ client() {
   [ "$1" = 1 ] && [ -n "${PKV_RESUME_ORDER:-}" ] && ORD=(--order "$PKV_RESUME_ORDER")
   "$CLIENT_PY" "$H/session_client.py" \
     --base "http://127.0.0.1:$PORT" --model "$MODEL" --sessions "$SESSIONS" \
-    --filler-words "$FILLER" --shared-words "$SHARED" --passes 1 --first-pass "$1" --variant "${2:-same}" \
+    --filler-words "$FILLER" --shared-words "$SHARED" --shared-groups "$SGROUPS" --passes 1 --first-pass "$1" --variant "${2:-same}" \
     "${LP[@]}" "${ORD[@]}" ${3:+--arrival-rate $3} --out "$OUT/requests.jsonl" >> "$OUT/client.log" 2>&1
 }
 
