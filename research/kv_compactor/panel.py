@@ -15,8 +15,18 @@ repeat pass of ``recon`` scores the record rows, a cell rule of
           reader finds most likely, with thinking off, through a mask
           on the whole record, on patients that the test does not read
   cut     a store of each test patient at the bytes of its cartridge
-  answer  the panel answers through a store, a cartridge, or with no
-          record
+  answer  the panel answers through a store, a cartridge, the whole
+          record, or with no record
+
+``cut --scorer`` picks how the record rows are scored before the
+cell rule keeps the best of them: ``repeat`` is the repeat pass of
+``recon`` (KVzip); ``plus`` weights that attention by the norm of each
+value row's output and the norm of the query's input (KVzip+);
+``gate`` is a Fast KVzip gate on the hidden states of the one prefill;
+``zap`` is a KVzap head on the same hidden states. ``--window`` gives
+the last rows of the record the highest score. ``--coder`` names the
+store's coder (``k8v4r``: keys at 8 bits, values at 4 bits with a
+range per row; ``bf16``: the reader's own 16 bits).
 
 A cartridge holds its frozen sink and its trained rows at positions 0
 to S-1, and the prompt without the record follows at position S, as
@@ -41,7 +51,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import torch
+import torch.nn.functional as F
+from safetensors.torch import load_file
 
+from . import gate as G
 from . import headstore as H
 from . import kvpath as K
 from . import recon as C
@@ -210,11 +223,199 @@ def chat_ids(tok, user, think):
     return [int(t) for t in ids]
 
 
-def source_and_scores(model, tok, record, bodies, chunk, think=True):
+def zap_load(path, device):
+    """{layer: {name: tensor}} of a KVzap head file. The tensors of
+    layer ``i`` are under ``layers.{i}.{name}`` (or ``{i}.{name}``):
+    ``weight`` and ``bias`` of a linear head, or ``0.weight``,
+    ``0.bias``, ``2.weight`` and ``2.bias`` of a two-layer head."""
+    layers = {}
+    for key, v in load_file(str(path)).items():
+        parts = key.split(".")
+        if parts[0] == "layers":
+            parts = parts[1:]
+        layers.setdefault(int(parts[0]), {})[".".join(parts[1:])] = v.float().to(device)
+    return layers
+
+
+def zap_score(p, h):
+    """[heads, n] scores of one layer from its attention input h [n, hidden]."""
+    x = h.float()
+    if "weight" in p:
+        y = F.linear(x, p["weight"], p["bias"])
+    else:
+        y = F.gelu(F.linear(x, p["0.weight"], p["0.bias"]))
+        y = F.linear(y, p["2.weight"], p["2.bias"])
+    return y.T
+
+
+@contextmanager
+def hidden_scoring(model, fn):
+    """Call ``fn(i, h)`` on the input ``h`` [n, hidden] of attention
+    layer ``i`` in the forward passes inside the block. Yields the
+    dict {layer: result} that the passes fill."""
+    out = {}
+
+    def capture(i):
+        def hook(module, args, kwargs):
+            h = kwargs["hidden_states"] if "hidden_states" in kwargs else args[0]
+            assert h.shape[0] == 1, h.shape
+            out[i] = fn(i, h[0])
+
+        return hook
+
+    hooks = [
+        layer.self_attn.register_forward_pre_hook(capture(i), with_kwargs=True)
+        for i, layer in enumerate(model.model.layers)
+    ]
+    try:
+        yield out
+    finally:
+        for h in hooks:
+            h.remove()
+
+
+def plus_attention(q, keys, n, scaling, hinv, wov):
+    """``recon.attention_scores`` with each weight multiplied by the
+    norm of the source row's value output and divided by the norm of
+    the query's input, the KVzip+ factor |W_O v_i| / |h_j|."""
+    heads, total, d = keys.shape
+    t = q.shape[1]
+    assert total >= n + t and q.shape[0] % heads == 0
+    q = q.reshape(heads, -1, t, d).float()
+    logits = torch.einsum("hgtd,hkd->hgtk", q, keys.float()) * scaling
+    col = torch.arange(total, device=q.device)
+    row = torch.arange(total - t, total, device=q.device)
+    logits = logits.masked_fill(~(col[None, :] <= row[:, None]), float("-inf"))
+    p = torch.softmax(logits, dim=-1)[..., :n]
+    p = p * hinv[None, None, :, None]
+    p = p * wov[:, :, None, :]
+    return p.amax(dim=(1, 2))
+
+
+@torch.no_grad()
+def plus_scores(model, source, ids, chunk):
+    """[layers, kv heads, source rows] KVzip+ scores: the repeat pass
+    run ``chunk`` tokens at a time, as ``recon.recon_scores_chunked``,
+    with the value-weighted attention of ``plus_attention``."""
+    n, dev = source.rows, model.device
+    wov = []
+    for i, layer in enumerate(model.model.layers):
+        a = layer.self_attn
+        v = source.layers[i][1][0].float()
+        hidden = a.o_proj.weight.shape[0]
+        nh = a.o_proj.weight.shape[1] // a.head_dim
+        groups = nh // v.shape[0]
+        wo = a.o_proj.weight.float().T.reshape(nh, a.head_dim, hidden)
+        w = torch.stack([(v[j // groups] @ wo[j]).norm(dim=-1) for j in range(nh)])
+        wov.append(w.view(v.shape[0], groups, n))
+    cache, seen, best = K.to_cache(source), {}, None
+
+    def capture(i):
+        def hook(module, args, kwargs):
+            h = kwargs["hidden_states"] if "hidden_states" in kwargs else args[0]
+            pe = (
+                kwargs["position_embeddings"]
+                if "position_embeddings" in kwargs
+                else args[1]
+            )
+            seen[i] = (h, pe)
+
+        return hook
+
+    hooks = [
+        layer.self_attn.register_forward_pre_hook(capture(i), with_kwargs=True)
+        for i, layer in enumerate(model.model.layers)
+    ]
+    try:
+        for at in range(0, len(ids), chunk):
+            part = ids[at : at + chunk]
+            t = len(part)
+            model(
+                input_ids=torch.tensor([part], device=dev),
+                past_key_values=cache,
+                position_ids=torch.arange(
+                    source.start + at, source.start + at + t, device=dev
+                )[None],
+                cache_position=torch.arange(n + at, n + at + t, device=dev),
+                use_cache=True,
+            )
+            now = []
+            for i, layer in enumerate(model.model.layers):
+                a = layer.self_attn
+                h, (cos, sin) = seen[i]
+                q = a.q_proj(h).view(1, t, -1, a.head_dim)
+                q = a.q_norm(q).transpose(1, 2)
+                q = q * cos.unsqueeze(1) + C.rotate_half(q) * sin.unsqueeze(1)
+                keys = K._layer(cache, i)[0][0]
+                hinv = 1 / h[0].float().norm(dim=-1)
+                now.append(plus_attention(q[0], keys, n, a.scaling, hinv, wov[i]))
+            now = torch.stack(now)
+            best = now if best is None else torch.maximum(best, now)
+    finally:
+        for h in hooks:
+            h.remove()
+    return best.float().cpu()
+
+
+SCORERS = ("repeat", "plus", "gate", "zap")
+
+
+def load_weights(scorer, path, device):
+    """The weights a scorer needs: a gate file or a KVzap head file."""
+    if scorer == "gate":
+        return G.load(path, device)
+    if scorer == "zap":
+        return zap_load(path, device)
+    assert not path, f"{scorer} takes no weights"
+    return None
+
+
+def source_and_scores(
+    model,
+    tok,
+    record,
+    bodies,
+    chunk,
+    think=True,
+    scorer="repeat",
+    weights=None,
+    window="0",
+):
+    """The source prefix of the record and the [layers, kv heads, rows]
+    scores of its cells by ``scorer``. ``window`` (``gate.window``)
+    gives the last rows of the record the highest score."""
     block, protected, conts = layout(tok, record, bodies, think)
-    source = prefill(model, block)
+    heads = model.config.num_key_value_heads
     t0 = time.time()
-    scores = C.recon_scores(model, source, repeat_ids(tok, block, protected), chunk)
+    if scorer in ("gate", "zap"):
+        if scorer == "gate":
+            assert sorted(weights) == list(
+                range(model.config.num_hidden_layers)
+            ), "gate layers"
+            fn = lambda i, h: G.score(weights[i], h)  # noqa: E731
+        else:
+            fn = lambda i, h: (  # noqa: E731
+                zap_score(weights[i], h)
+                if i in weights
+                else torch.zeros(heads, h.shape[0], device=h.device)
+            )
+        with hidden_scoring(model, fn) as out:
+            source = prefill(model, block)
+        scores = torch.stack([out[i] for i in range(len(out))]).float().cpu()
+    else:
+        source = prefill(model, block)
+        ids = repeat_ids(tok, block, protected)
+        if scorer == "plus":
+            scores = plus_scores(model, source, ids, chunk)
+        else:
+            scores = C.recon_scores(model, source, ids, chunk)
+    assert scores.shape == (
+        model.config.num_hidden_layers,
+        heads,
+        len(block),
+    ), scores.shape
+    assert torch.isfinite(scores).all(), "scores not finite"
+    scores, _ = G.window(scores, protected, window)
     return block, protected, conts, source, scores, time.time() - t0
 
 
@@ -311,10 +512,25 @@ def cmd_cut(args):
     root.mkdir(parents=True, exist_ok=True)
     index = {"args": vars(args), "stores": {}}
     assert not (args.cart_coder and args.store_scale != 1.0), "one size rule"
+    coder = args.coder
+    weights = load_weights(args.scorer, args.weights, model.device)
+    wsha = (
+        hashlib.sha256(Path(args.weights).read_bytes()).hexdigest()
+        if args.weights
+        else ""
+    )
+    cuts = [int(x) for x in args.layer_cuts.split(",") if x]
     for p in patients(args.data, args.patients.split(), args.max_q):
         bodies = [ev.user_prompt(q) for q in p.questions]
         block, protected, conts, source, scores, secs = source_and_scores(
-            model, tok, p.record, bodies, args.chunk
+            model,
+            tok,
+            p.record,
+            bodies,
+            args.chunk,
+            scorer=args.scorer,
+            weights=weights,
+            window=args.window,
         )
         n = cart_tokens(carts[p.patient_id])
         target = int(kv_bytes(model, n) * args.store_scale)
@@ -328,6 +544,10 @@ def cmd_cut(args):
             "cart_rows": n,
             "cart_bytes": target,
             "store_scale": args.store_scale,
+            "scorer": args.scorer,
+            "weights_sha256": wsha,
+            "window": args.window,
+            "coder": coder,
             "repeat_seconds": round(secs, 1),
             "scores_sha256": hashlib.sha256(
                 scores.contiguous().numpy().tobytes()
@@ -387,22 +607,22 @@ def cmd_cut(args):
                 flush=True,
             )
             del plain, prefix, coded
-        for layers in [int(x) for x in args.layer_cuts.split(",")]:
+        for layers in cuts:
             # set the cell count from the bytes of a first cut, then
             # correct it from the bytes of the last one
             cells, size = 100_000, None
             for _ in range(4):
                 c = cond(layers, cells, heads)
                 keep = C.cond_mask(c, scores, protected)
-                t = H.cut(source, keep, protected, CODER)
+                t = H.cut(source, keep, protected, coder)
                 size = sum(v.numel() * v.element_size() for v in t.values())
                 if 0.98 * target <= size <= 0.995 * target:
                     break
                 per = H.cell_bytes(t) / int(t["counts"].sum())
                 cells += int((0.99 * target - size) / per)
-            path = root / p.patient_id / f"L{layers}.{CODER}.safetensors"
+            path = root / p.patient_id / f"L{layers}.{coder}.safetensors"
             path.parent.mkdir(exist_ok=True)
-            digest = H.save(path, t, {"condition": c, "coder": CODER})
+            digest = H.save(path, t, {"condition": c, "coder": coder})
             size = path.stat().st_size
             assert 0.97 * target <= size <= target, (p.patient_id, layers, size, target)
             entry["files"][f"L{layers}"] = {
@@ -417,7 +637,7 @@ def cmd_cut(args):
             # the store reads as the mask of its cells on the whole record,
             # and the batch sampler reads the store as one prompt alone does
             masked = K.Prefix(source.layers, None, source.start, band=keep)
-            prefix = H.to_prefix(t, CODER, model.device, layer_rows=True)
+            prefix = H.to_prefix(t, coder, model.device, layer_rows=True)
             got = entry["files"][f"L{layers}"]
             same, worst = [], 0.0
             for ids in conts[:2]:
@@ -612,7 +832,12 @@ def cmd_answer(args):
     assert not (carts and index), "a store or 16-bit cartridges, not both"
     raw, per, t0, ntok = [], {}, time.time(), 0
     for p in pts:
-        if index is None:
+        if args.layers == "full":
+            # the whole record's cache, as the panel's full-record mode
+            bodies = [ev.user_prompt(q) for q in p.questions]
+            block, _, prompts = layout(tok, p.record, bodies, True)
+            prefix = prefill(model, block)
+        elif index is None:
             prefix = None
             prompts = [chat_ids(tok, ev.user_prompt(q), True) for q in p.questions]
             if carts:
@@ -620,8 +845,10 @@ def cmd_answer(args):
         else:
             entry = index["stores"][p.patient_id]
             f = entry["files"][args.layers]
-            t, _ = H.load(Path(args.stores, f["file"]))
-            prefix = H.to_prefix(t, CODER, model.device, layer_rows=True)
+            t, meta = H.load(Path(args.stores, f["file"]))
+            prefix = H.to_prefix(
+                t, meta.get("coder", CODER), model.device, layer_rows=True
+            )
             prompts = entry["conts"]
             if f.get("kind") == "cart":
                 prompts = [chat_ids(tok, ev.user_prompt(q), True) for q in p.questions]
@@ -705,7 +932,9 @@ def main():
         p.add_argument("--device", default="cuda")
         p.add_argument("--out", required=True)
     for name in ("layers", "cut"):
-        sub.choices[name].add_argument("--layer-cuts", required=True)
+        sub.choices[name].add_argument(
+            "--layer-cuts", required=True, help="36, 20,36; empty: none"
+        )
         sub.choices[name].add_argument("--chunk", type=int, default=128)
     sub.choices["cut"].add_argument("--carts", required=True, metavar="PID=PATH ...")
     sub.choices["cut"].add_argument(
@@ -719,9 +948,17 @@ def main():
         default=1.0,
         help="the store takes this share of the 16-bit cartridge's bytes",
     )
+    sub.choices["cut"].add_argument("--scorer", default="repeat", choices=SCORERS)
+    sub.choices["cut"].add_argument(
+        "--weights", default="", help="gate or KVzap head file"
+    )
+    sub.choices["cut"].add_argument(
+        "--window", default="0", help="0, a row count, or 2%%"
+    )
+    sub.choices["cut"].add_argument("--coder", default=CODER, choices=sorted(H.CODERS))
     p = sub.choices["answer"]
     p.add_argument("--stores", default="", help="cut output; none: no record")
-    p.add_argument("--layers", default="", help="a cut of the store, or cart")
+    p.add_argument("--layers", default="", help="a cut of the store, cart, or full")
     p.add_argument("--carts", default="", help="PID=PATH ...: 16-bit cartridges")
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--cap", type=int, default=4096)

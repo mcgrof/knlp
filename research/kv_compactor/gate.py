@@ -110,3 +110,44 @@ def window(scores, protected, spec: str):
     if count:
         scores[:, :, at[-count:]] = scores[:, :, at].max()
     return scores, count
+
+
+def convert(src, dst):
+    """Write the authors' gate file (a pickle of module state dicts that
+    also holds numpy arrays) as safetensors. Only the named numpy
+    constructors are allowed, so no other code runs. Returns the
+    SHA-256 of the written file."""
+    import hashlib
+    import warnings
+
+    import numpy as np
+    from safetensors.torch import save_file
+
+    warnings.simplefilter("ignore")
+    M = np._core.multiarray
+    allow = [
+        np.ndarray,
+        np.dtype,
+        (M._reconstruct, "numpy.core.multiarray._reconstruct"),
+    ]
+    allow += [(M.scalar, "numpy.core.multiarray.scalar")]
+    allow += [type(np.dtype(t)) for t in ("float32", "float64", "int64")]
+    with torch.serialization.safe_globals(allow):
+        doc = torch.load(src, map_location="cpu", weights_only=True)
+    out = {}
+    for i, sd in enumerate(doc["module"]):
+        for name, v in sd.items():
+            out[f"{i}.{name}"] = v.contiguous()
+    source = hashlib.sha256(open(src, "rb").read()).hexdigest()
+    save_file(out, str(dst), metadata={"source_sha256": source})
+    back = load_file(str(dst))
+    assert set(back) == set(out) and all(torch.equal(back[k], out[k]) for k in out)
+    return hashlib.sha256(open(dst, "rb").read()).hexdigest()
+
+
+if __name__ == "__main__":
+    import sys
+
+    digest = convert(sys.argv[1], sys.argv[2])
+    g = load(sys.argv[2], "cpu")
+    print(len(g), "layers", sorted(g[0]), "sha256", digest)

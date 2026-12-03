@@ -113,3 +113,88 @@ def test_batch_reads_a_cartridge_as_one_prompt_alone(tmp_path):
     for j, ids in enumerate(prompts):
         one = K.forward(m, prefix, ids)[0][-1].float()
         assert torch.allclose(one, batch[0][j], atol=1e-4), j
+
+
+def _block(m, n=40):
+    return list(range(3, 3 + n)), [0, 1, 2]
+
+
+def test_scorers_shape_and_window():
+    """Each scorer gives finite [layers, kv heads, rows] scores of the
+    source; the window puts the last document rows at the top."""
+    m = _model()
+    cfg = m.config
+    block, protected = _block(m)
+    source = P.prefill(m, block)
+    ids = list(range(5, 25)) + block[3:]
+    plain = P.C.recon_scores(m, source, ids, 8)
+    plus = P.plus_scores(m, source, ids, 8)
+    want = (cfg.num_hidden_layers, cfg.num_key_value_heads, len(block))
+    assert plain.shape == plus.shape == want
+    assert torch.isfinite(plus).all() and (plus >= 0).all()
+    # a gate and a KVzap head of random weights score the one prefill
+    g = torch.Generator().manual_seed(1)
+    dim, groups, sink = 8, cfg.num_attention_heads // cfg.num_key_value_heads, 4
+    kv = cfg.num_key_value_heads
+    gate = {}
+    for i in range(cfg.num_hidden_layers):
+        gate[i] = {
+            "q_proj.weight": torch.randn(
+                kv * groups * dim, cfg.hidden_size, generator=g
+            ),
+            "q_proj.bias": torch.randn(kv * groups * dim, generator=g),
+            "k_proj.weight": torch.randn(kv * dim, cfg.hidden_size, generator=g),
+            "q_norm.weight": torch.ones(dim),
+            "k_norm.weight": torch.ones(dim),
+            "b": torch.randn(kv, 1, groups, generator=g),
+            "k_base": torch.randn(kv, 1, sink, dim, generator=g),
+        }
+    zap = {
+        i: {
+            "0.weight": torch.randn(16, cfg.hidden_size, generator=g),
+            "0.bias": torch.zeros(16),
+            "2.weight": torch.randn(kv, 16, generator=g),
+            "2.bias": torch.zeros(kv),
+        }
+        for i in range(cfg.num_hidden_layers - 1)
+    }
+    for scorer, weights in (("gate", gate), ("zap", zap)):
+        fn = (
+            (lambda i, h: P.G.score(weights[i], h))
+            if scorer == "gate"
+            else (
+                lambda i, h: (
+                    P.zap_score(weights[i], h)
+                    if i in weights
+                    else torch.zeros(kv, h.shape[0])
+                )
+            )
+        )
+        with P.hidden_scoring(m, fn) as out:
+            P.prefill(m, block)
+        s = torch.stack([out[i] for i in range(len(out))])
+        assert s.shape == want and torch.isfinite(s).all()
+        if scorer == "gate":
+            assert (s > 0).all() and (s < 1).all()
+        else:
+            assert (s[-1] == 0).all()
+    w, count = P.G.window(plain, protected, "10%")
+    assert count == 3  # 37 document rows
+    assert (w[:, :, -3:] == plain[:, :, 3:].max()).all()
+    assert torch.equal(w[:, :, :-3], plain[:, :, :-3])
+
+
+def test_cut_and_prefix_bf16():
+    """The 16-bit coder stores and restores the cells exactly."""
+    m = _model()
+    block, protected = _block(m)
+    source = P.prefill(m, block)
+    g = torch.Generator().manual_seed(4)
+    keep = torch.rand(3, 2, len(block), generator=g) < 0.5
+    keep[:, :, protected] = True
+    t16 = H.cut(source, keep, protected, "bf16")
+    p = H.to_prefix(t16, "bf16", "cpu", torch.float32, layer_rows=True)
+    for i, (k, v) in enumerate(p.layers):
+        got = k[0][p.band[i]].reshape(-1, k.shape[-1])
+        want = source.layers[i][0][0][keep[i]]
+        assert torch.equal(got, want)
