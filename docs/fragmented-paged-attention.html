@@ -50,7 +50,7 @@ section h3{font-size:20px}
 <span class="eyebrow">KV cache offload · Paged attention · Updated 3 December 2026</span>
 <h1>Paged attention meets storage</h1>
 <p class="lead"><strong>The page mechanism is not what separates the engines today. The stored object, the reader and the host memory tier are.</strong> vLLM, LMCache, SGLang and Modular MAX keep the attention key and value (KV) cache in fixed-size GPU pages, and each turns the scattered pages of a sequence into something a drive can store in a different way. We ran all four on the same model, GPU and NVMe drive, with each engine's own code. With host memory in the path all four copy at the rate of the GPU link, and with its best storage backend each restores a 10,000-token conversation in 0.17 to 0.23 s, against 0.72 to 0.75 s to compute it again. The designs part when host memory leaves the path, and at the smaller pieces of a model split over 8 GPUs.</p>
-<div class="decision"><b>What scales</b><span>A stored object of 2 MiB or more whatever the GPU page, tens of MiB in flight with direct I/O, a copy that overlaps the reads, a host tier that admits overlapping restores and keeps copies for repeated returns, no sync per block and a check of each stored block. With no host memory in the path, the choice is between large contiguous GPU blocks and small pages gathered into a staging buffer in GPU memory. A system prompt that conversations share is stored once in every design, so drive volume follows the tokens that are not shared.</span></div>
+<div class="decision"><b>What scales</b><span>A stored object of 2 MiB or more whatever the GPU page, tens of MiB in flight with direct I/O, a copy that overlaps the reads, a host tier that admits overlapping restores and keeps copies for repeated returns and shared prompts, no sync per block and a check of each stored block. With no host memory in the path, the choice is between large contiguous GPU blocks and small pages gathered into a staging buffer in GPU memory. A system prompt that conversations share is stored once in every design, so drive volume follows the tokens that are not shared.</span></div>
 <nav class="toc" aria-label="On this page"><a href="#problem">The problem</a><a href="#designs">Three designs</a><a href="#setup">What was measured</a><a href="#copy">GPU to host copy</a><a href="#stored-object">The stored object</a><a href="#load">Under load</a><a href="#shared-drive">A shared drive</a><a href="#gpu-direct">No host memory</a><a href="#page-cost">Page cost</a><a href="#drive-view">What the drive receives</a><a href="#damage">Damage</a><a href="#scales">What scales</a><a href="#stack">Software and kernel</a><a href="#reproduce">Reproduce</a><a href="#limits">Limits</a></nav>
 </div>
 
@@ -1999,9 +1999,112 @@ prompt shared, 5 with a fifth and 9 with nothing shared: the more
 bytes a return brings into its host tier, the more returns it loses.
 At 4 per second 7 of its 24 returns waited more than 0.3 s. Its
 buffer-only mode restored every return at the same median wait.</p>
-<p>This test has one shared prefix, and the GPU always held it. A server
-with more shared prefixes than its GPU holds must take them from host
-memory or from the drive. That case was not run.</p>
+<h3 id="many-prompts">More system prompts than the GPU holds</h3>
+<p>A server can have more system prompts than its GPU holds. To test
+that case the 24 conversations got 6 system prompts, and then 12,
+each half of a prompt, and two conversations with the same prompt
+never followed each other. Between two uses of one prompt 5 or 11 other
+conversations pass, which is more than the GPU holds. Every engine
+had lost the shared part when a conversation needed it again: each
+counted no token of it in GPU memory. vLLM and MAX evict GPU blocks
+in the order in which requests released them, and SGLang evicts the
+leaves of its tree by last use, so the tree and the hash chains lose
+a shared prefix by the same rule. In the table, <em>read share</em> and
+<em>wait</em> are as above, for the second pass with one user at a time.
+The third column says where each engine's own counters put the
+shared part with 6 prompts. One repeat.</p>
+<div class="scroll"><table>
+<caption>Drive reads and wait of a return when 24 conversations have 6 or 12 system prompts, more than the GPU holds</caption>
+<thead>
+<tr>
+<th scope="col">Engine and host memory mode</th>
+<th scope="col">6 prompts: read share</th>
+<th scope="col">6 prompts: the shared part comes from</th>
+<th scope="col">6 prompts: wait</th>
+<th scope="col">12 prompts: read share</th>
+<th scope="col">12 prompts: wait</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX, keeps copies</td>
+<td>0.501</td>
+<td>host memory</td>
+<td>0.114 s</td>
+<td>0.995</td>
+<td>0.173 s</td>
+</tr>
+<tr>
+<td>vLLM, keeps copies</td>
+<td>0.501</td>
+<td>host memory</td>
+<td>0.173 s</td>
+<td>0.998</td>
+<td>0.231 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, cache mode (default)</td>
+<td>0.500</td>
+<td>host memory</td>
+<td>0.135 s</td>
+<td>0.997</td>
+<td>0.191 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, staging mode</td>
+<td>0.997</td>
+<td>the drive</td>
+<td>0.192 s</td>
+<td>0.997</td>
+<td>0.188 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, default policies</td>
+<td>0.485, and 1 of 24 computed again</td>
+<td>host memory</td>
+<td>0.176 s</td>
+<td>0.658, and 8 of 24 computed again</td>
+<td>0.233 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, buffer-only mode</td>
+<td>0.987</td>
+<td>the drive</td>
+<td>0.228 s</td>
+<td>0.987</td>
+<td>0.228 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>With 6 prompts a host tier that keeps copies served the shared part
+from host memory, for returns and for new conversations, and the
+drive read only the parts that are not shared. A staging buffer read
+the shared part from the drive every time: twice the drive reads for
+the returns, 12 GiB in the first pass where the other modes read
+nothing, and 0.05 to 0.06 s more wait. With the shared part in host
+memory three engines waited 0.02 to 0.03 s longer than with the
+prompt on the GPU, which is one more copy to the GPU. MAX did not:
+0.114 s against 0.113 s. MAX copies each block when its read
+completes, so the copy of the shared part can run while the drive
+reads the rest; this test did not trace the copies.</p>
+<p>With 12 prompts the 12 GiB of host memory could not keep them
+either: 15 GiB of other conversations pass between two uses of a
+prompt. Every configuration then read both parts from the drive, in
+cache mode and in staging mode, and waited as with nothing shared.
+Sharing still saved stored volume: the stored share was 0.63 with 6
+prompts and 0.75 with 12.</p>
+<p>LMCache's default policy did here what its documentation says. With
+6 prompts it served the shared part from host memory, waited 0.176 s
+where its buffer-only mode waited 0.228 s, and computed 1 of 24
+returns again. With 12 prompts it served nothing from host memory
+and computed 8 of 24 again.</p>
+<p>The order of returns in this test is the worst case for eviction by
+last use: the prompt that a return needs is always the one used
+longest ago. Conversations of one prompt that return close together
+find it on the GPU, as in the test with one prompt. So the host
+memory that shared prompts need depends on how their conversations
+return. A host tier that only stages turns each prompt that the GPU
+has lost into a drive read for every return.</p>
 
 </section>
 
@@ -2097,6 +2200,11 @@ and with its best storage backend each engine restores in 0.17 to
 <td>restores fail under load at 12 GiB; with the same memory as a staging buffer LMCache holds 8 per second and SGLang drops no hit</td>
 </tr>
 <tr>
+<td>A staging buffer in front of shared prompts that the GPU cannot hold</td>
+<td>SGLang's staging mode, LMCache's buffer-only mode</td>
+<td>with 6 system prompts every return read its shared half from the drive again: twice the drive reads and 0.05 to 0.06 s more wait than a tier that keeps copies</td>
+</tr>
+<tr>
 <td>A sync per stored block</td>
 <td>MAX</td>
 <td>one flush per block</td>
@@ -2126,15 +2234,15 @@ where the three designs really part.</p>
 <p>For an engine, the properties that scale are: stored objects of
 2 MiB or more whatever the GPU page; tens of MiB in flight with
 direct I/O; a copy that overlaps the reads; a host tier that admits
-overlapping restores, keeps copies for repeated returns and never
-lets a kept copy block a restore; no sync per block; and a check of
-each stored block. For storage, the drive was not the limit in any
+overlapping restores, keeps copies for repeated returns and for
+shared prompts, and never lets a kept copy block a restore; no sync
+per block; and a check of each stored block. For storage, the drive was not the limit in any
 engine we measured. It sees large sequential write-once objects,
 write volume with no admission control, no discard on eviction and
 no integrity check above it, and it shares its throughput by bytes
 in flight between a KV stream and any other stream. A prefix that
 conversations share is written to it once, and is not read from it
-while the GPU holds that prefix.</p>
+while the GPU, or a host tier that keeps copies, holds that prefix.</p>
 
 </section>
 
@@ -2187,7 +2295,7 @@ while the GPU holds that prefix.</p>
 </tr>
 <tr>
 <td>Test tools</td>
-<td>knlp <a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">tools/reproduce/paged_kv_offload</a> at commit <a href="https://github.com/mcgrof/knlp/commit/b185e0734d5045536a13d52f7cfc3674cef95616">b185e073</a></td>
+<td>knlp <a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">tools/reproduce/paged_kv_offload</a> at commit <a href="https://github.com/mcgrof/knlp/commit/521b162836a23cd1c0c0156bebd80d507e35d7dd">521b1628</a></td>
 <td>The engine runner, the client, the analysis, the copy tests and the raw-device tools</td>
 </tr>
 </tbody>
@@ -2212,7 +2320,7 @@ and their
 <a href="https://github.com/mcgrof/knlp/blob/main/tools/reproduce/paged_kv_offload/README.md">README</a>
 gives the command for each test of this page. They are the harness
 that took these measurements, with the paths of our hosts replaced by
-environment variables. After the last change to the serving tools, twelve cells ran again with this copy: six engine configurations with half of the prompt shared, and the same six with nothing shared. Their shares and waits agree with this page. The raw-drive tools have not changed since their own check run. You need one Python environment for
+environment variables. After the last change to the serving tools, the test with 6 system prompts ran again with this copy in six engine configurations. Its shares, counters and waits agree with this page. The copy before it ran twelve cells the same way, with one shared prompt and with nothing shared. The raw-drive tools have not changed since their own check run. You need one Python environment for
 each engine, the model <code>Qwen/Qwen3-4B</code>, a built ebpf-syscall tree and
 sudo for its two tracers. The engines run as your user and use
 ordinary file I/O, so the serving tests need no special kernel.</p>
@@ -2263,11 +2371,13 @@ environment and on the command line.</p>
   on 8 GPUs.</li>
 <li>The test of repeated returns has one repeat, one hot set of three
   conversations and one visit order.</li>
-<li>The test of a shared system prompt has one repeat and one shared
-  prefix, which the GPU held all the time. More shared prefixes than
-  the GPU holds were not run. Its column with nothing shared ran a
-  day later than the other columns, and its prompts have no system
-  message.</li>
+<li>The tests of shared system prompts have one repeat. The column
+  with nothing shared ran a day later than the other columns of its
+  table, and its prompts have no system message. The test with 6
+  and 12 prompts has one order of returns, the worst case for
+  eviction by last use, shared parts of half a prompt and 12 GiB of
+  host memory. It did not search the host memory size that keeps 12
+  prompts.</li>
 <li>Answers were checked against each conversation's code with one
   returning user at a time. Every engine gave 23 of 24 there, and the
   same conversation failed in every engine's first pass, so that one
