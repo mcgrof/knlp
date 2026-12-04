@@ -120,14 +120,19 @@ def layout(tok, record, bodies, think=True):
     return block, protected, [ids[n:] for ids in prompts]
 
 
-def repeat_ids(tok, block, protected):
-    """The request to repeat the record, then the record as the reply."""
-    request = tok(
-        f"\n\n{C.REQUEST}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
-        add_special_tokens=False,
-    )["input_ids"]
+def repeat_ids(tok, record, block, protected):
+    """The request to repeat the record, then the record as the reply.
+
+    The request is the chat's own continuation after the source block:
+    the rest of the user turn with the request text, then the opening
+    of the assistant turn with thinking off, rendered by the reader's
+    chat template so that any reader's tokens are right."""
+    ids = tok(render(tok, record, C.REQUEST, False), add_special_tokens=False)
+    ids = list(ids["input_ids"])
+    n = len(block)
+    assert ids[:n] == list(block), "the request does not continue the block"
     keep = set(protected)
-    return request + [t for i, t in enumerate(block) if i not in keep]
+    return ids[n:] + [t for i, t in enumerate(block) if i not in keep]
 
 
 def unique(q):
@@ -404,7 +409,7 @@ def source_and_scores(
         scores = torch.stack([out[i] for i in range(len(out))]).float().cpu()
     else:
         source = prefill(model, block)
-        ids = repeat_ids(tok, block, protected)
+        ids = repeat_ids(tok, record, block, protected)
         if scorer == "plus":
             scores = plus_scores(model, source, ids, chunk)
         else:
@@ -512,6 +517,9 @@ def cmd_cut(args):
     root.mkdir(parents=True, exist_ok=True)
     index = {"args": vars(args), "stores": {}}
     assert not (args.cart_coder and args.store_scale != 1.0), "one size rule"
+    assert carts or args.cart_rows_share > 0, "cartridges or --cart-rows-share"
+    assert not (carts and args.cart_rows_share), "one byte reference"
+    assert carts or not args.cart_coder, "--cart-coder needs cartridges"
     coder = args.coder
     weights = load_weights(args.scorer, args.weights, model.device)
     wsha = (
@@ -532,7 +540,10 @@ def cmd_cut(args):
             weights=weights,
             window=args.window,
         )
-        n = cart_tokens(carts[p.patient_id])
+        if carts:
+            n = cart_tokens(carts[p.patient_id])
+        else:
+            n = round(args.cart_rows_share * len(block))
         target = int(kv_bytes(model, n) * args.store_scale)
         coded = None
         if args.cart_coder:
@@ -542,6 +553,7 @@ def cmd_cut(args):
             "rows": len(block),
             "template_rows": len(protected),
             "cart_rows": n,
+            "cart_rows_share": args.cart_rows_share,
             "cart_bytes": target,
             "store_scale": args.store_scale,
             "scorer": args.scorer,
@@ -735,8 +747,11 @@ def prefix_bands(model, prefix):
 
 
 def draw(probs, gen, top_k, top_p):
-    """Top-k, then nucleus, as the panel's sampler draws."""
-    vals, idx = torch.topk(probs, min(top_k, probs.numel()))
+    """Top-k, then nucleus, as the panel's sampler draws. A top_k of 0
+    turns the top-k step off, for readers whose shipped sampler has
+    none."""
+    k = probs.numel() if top_k <= 0 else min(top_k, probs.numel())
+    vals, idx = torch.topk(probs, k)
     keep = (torch.cumsum(vals, dim=-1) - vals) < top_p
     keep[0] = True
     vals = vals * keep
@@ -859,7 +874,15 @@ def cmd_answer(args):
             part = jobs[at : at + args.batch]
             seeds = [args.seed * 1_000_000 + run * 10_000 + k for run, k in part]
             got = sample(
-                model, prefix, [prompts[k] for _, k in part], seeds, args.cap, eos
+                model,
+                prefix,
+                [prompts[k] for _, k in part],
+                seeds,
+                args.cap,
+                eos,
+                temperature=args.temperature,
+                top_k=args.top_k,
+                top_p=args.top_p,
             )
             for (run, k), ids in zip(part, got):
                 q = p.questions[k]
@@ -936,7 +959,16 @@ def main():
             "--layer-cuts", required=True, help="36, 20,36; empty: none"
         )
         sub.choices[name].add_argument("--chunk", type=int, default=128)
-    sub.choices["cut"].add_argument("--carts", required=True, metavar="PID=PATH ...")
+    sub.choices["cut"].add_argument(
+        "--carts", default="", metavar="PID=PATH ...", help="16-bit cartridges"
+    )
+    sub.choices["cut"].add_argument(
+        "--cart-rows-share",
+        type=float,
+        default=0.0,
+        help="with no cartridge: size the target as a 16-bit cartridge "
+        "holding this share of the record's rows (the recipe's is 0.05)",
+    )
     sub.choices["cut"].add_argument(
         "--cart-coder",
         default="",
@@ -964,6 +996,9 @@ def main():
     p.add_argument("--cap", type=int, default=4096)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--batch", type=int, default=4)
+    p.add_argument("--temperature", type=float, default=0.6)
+    p.add_argument("--top-k", type=int, default=20, help="0: no top-k step")
+    p.add_argument("--top-p", type=float, default=0.95)
     args = ap.parse_args()
     torch.set_grad_enabled(False)
     {"layers": cmd_layers, "cut": cmd_cut, "answer": cmd_answer}[args.cmd](args)

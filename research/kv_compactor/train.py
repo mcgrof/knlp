@@ -60,7 +60,13 @@ def load_reader(name, revision, device):
     ).to(device)
     model.eval()
     model.requires_grad_(False)
-    eos = {tok.convert_tokens_to_ids("<|im_end|>"), tok.eos_token_id}
+    eos = {tok.eos_token_id}
+    shipped = getattr(model.generation_config, "eos_token_id", None)
+    eos |= set(shipped) if isinstance(shipped, (list, tuple)) else {shipped}
+    end = tok.convert_tokens_to_ids("<|im_end|>")
+    if end is not None and end != tok.unk_token_id:
+        eos.add(end)
+    eos.discard(None)
     return tok, model, eos
 
 
