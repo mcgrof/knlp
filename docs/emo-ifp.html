@@ -13,7 +13,7 @@
 </style>
 </head>
 <body>
-<nav aria-label="Page navigation"><div class="nav-inner"><a class="brand" href="index.html">knlp</a><a href="io-uring-dmabuf.html">DMA-BUF + io_uring</a><a href="#idea">Idea</a><a href="#pools">Pools</a><a href="#selector">Selector</a><a href="#prefetch">Prefetch needs</a><a href="#two-drives">Second drive</a><a href="#arrivals">Arrivals</a><a href="#batching">Batching</a><a href="#value">What pools buy</a><a href="#reproduce">Run it</a><a href="#sources">Sources</a></div></nav>
+<nav aria-label="Page navigation"><div class="nav-inner"><a class="brand" href="index.html">knlp</a><a href="io-uring-dmabuf.html">DMA-BUF + io_uring</a><a href="#idea">Idea</a><a href="#pools">Pools</a><a href="#selector">Selector</a><a href="#prefetch">Prefetch needs</a><a href="#two-drives">Second drive</a><a href="#arrivals">Arrivals</a><a href="#batching">Batching</a><a href="#per-prompt">Per-prompt sets</a><a href="#value">What pools buy</a><a href="#reproduce">Run it</a><a href="#sources">Sources</a></div></nav>
 <header class="wrap">
 <div class="eyebrow">Mixture-of-experts offload · EMO · November 2026</div>
 <h1>Prompt-selected expert pools, served from NVMe.</h1>
@@ -439,19 +439,70 @@ python3 scripts/emo_ifp/mixed_stream.py ... --single-dir $T --lookahead 4 2 1</c
 <p>With five pools the union fits on the GPU, so storage has no role in the union server after start-up. Storage returns when the union does not fit: more domains, a larger model or a smaller GPU. The server with fewer resident pools is built for that case, and these jobs measured only what it costs where the union does fit. They did not run a case where the union does not fit. Each stream order has one job per store and one arrival seed, at one batch limit and 16 decoded tokens. The length-matched test has three arrival seeds for two of its three bounds and one prompt-length mix. Its batch limit of 16 has one job and one arrival seed on the random order only. Its 64 decoded tokens have three arrival seeds on the random order and one on runs of one domain, for the bound of 2. The two settings were not combined. Every server in these tests runs a batch to completion before it starts the next one. A server that admits waiting requests between decode steps was not tested; the wait results at 64 decoded tokens apply to batches that run to completion and may not carry over to such a server. The split of batch time into a prompt part and a decode step rests on two decode lengths and ignores the growth of a step with the length of the KV history.</p>
 </section>
 
+<section id="per-prompt">
+<div class="eyebrow">09 / Expert sets picked per prompt</div><h2>24 resident experts plus 8 picked from the question replace the domain label.</h2>
+<p>A pool server needs a domain label and one pool per domain. Apple's third-generation foundation model page describes another design: a fixed set of experts chosen from the prompt, reselected from time to time during generation, with a large always-active share. This section tests that shape on EMO. Nothing is trained, and EMO was not trained for this use, so the quality numbers are a lower bound for the idea and not a reproduction of Apple's model. Per layer the GPU holds 32 routed experts: 24 that stay resident for every request, taken from a pool that was calibrated without the request's domain, and 8 picked for the request. To pick, the server runs the prompt once on the 24 resident experts, reads each layer's router statistics over the question, and takes the 8 non-resident experts with the highest mean router probability. It then reads those 8 &times; 16 experts and runs the request. The router still chooses 7 experts per token inside the 32. Routed weights on the GPU are 6.44 GB against 25.57 GB for the full model.</p>
+<div class="tags"><span class="tag ok">Confirmed on 640 questions that no earlier run read</span><span class="tag ok">Decision rule written before the run</span><span class="tag pending">One run</span><span class="tag pending">Batch size one</span><span class="tag pending">Gap to the full model not resolved</span></div>
+<div class="table-wrap"><table>
+<thead><tr><th>Routed experts on the GPU</th><th class="num">Correct of 640, fresh questions</th><th class="num">Correct of 640, earlier test questions</th></tr></thead>
+<tbody>
+<tr><td>Full model, 127 per layer</td><td class="num">353</td><td class="num">337</td></tr>
+<tr><td>Own-domain pool of 32, needs the domain label</td><td class="num">333</td><td class="num">320</td></tr>
+<tr><td>One general pool of 32 for all five domains</td><td class="num">314</td><td class="num">303</td></tr>
+<tr><td>32 resident, nothing picked</td><td class="num">260</td><td class="num">255</td></tr>
+<tr class="hl"><td>24 resident + 8 picked in one pass</td><td class="num">345</td><td class="num">332</td></tr>
+<tr><td>24 resident + 8 picked layer by layer</td><td class="num">342</td><td class="num">326</td></tr>
+<tr><td>24 resident + 8 from the previous request</td><td class="num">292</td><td class="num">282</td></tr>
+<tr><td>24 resident + 8 from a request in another domain</td><td class="num">257</td><td class="num">256</td></tr>
+<tr><td>24 resident + 8 random</td><td class="num">232</td><td class="num">250</td></tr>
+</tbody></table></div>
+<p class="caption">128 questions per domain: ARC-Challenge and four MMLU categories. The fresh questions are the next items of the same seeded draw, after every set used before. The earlier test questions were read many times during development, so that column is retrospective.</p>
+<p>On the fresh questions the one-pass arm wins 119 answers and loses 34 against the resident-only control, 145 to 32 against random picks and 55 to 24 against the general pool. Each of these passes a paired permutation test on the answer margin and an accuracy test with a 95% bound above zero. Against own-domain pools it wins 44 and loses 32: not worse, and not a resolved gain. The picks must come from the same request. Picks from the previous request recover part of the gain, and picks from another domain or random picks recover none.</p>
+<p>The gap to the full model is 8 answers of 640 and is not resolved by the answer count. The mean answer margin is lower than the full model's in all five domains, so a small loss is the likely reading; the accuracy bound allows up to 3.3 points.</p>
+<h3 id="per-prompt-load">The time to read the picks</h3>
+<p>The picked experts are read from one file per layer at fixed offsets into spare slots of a GPU buffer, with io_uring DMA-BUF reads. The test serves 160 requests at batch size one, with a median prompt of 242 tokens.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Server</th><th class="num">First token, median</th><th class="num">90th percentile</th><th class="num">Read per request</th></tr></thead>
+<tbody>
+<tr><td>Full model resident</td><td class="num">53 ms</td><td class="num">109 ms</td><td class="num">none</td></tr>
+<tr><td>Two passes, all experts resident behind masks</td><td class="num">65 ms</td><td class="num">240 ms</td><td class="num">none</td></tr>
+<tr><td>NVMe drive, picks kept from the previous request reused</td><td class="num">182 ms</td><td class="num">329 ms</td><td class="num">0.97 GB</td></tr>
+<tr><td>NVMe drive, every pick read</td><td class="num">258 ms</td><td class="num">398 ms</td><td class="num">1.61 GB</td></tr>
+<tr><td>Pinned host memory, reuse</td><td class="num">78 ms</td><td class="num">246 ms</td><td class="num">0.97 GB</td></tr>
+<tr><td>Pinned host memory, every pick read</td><td class="num">95 ms</td><td class="num">243 ms</td><td class="num">1.61 GB</td></tr>
+</tbody></table></div>
+<p class="caption">Every read arm gives the same picks, the same 16 generated tokens and the same first-token logits as the masked arm on 160 of 160 requests. Requests arrive in blocks of one domain, which favours reuse: 39.5% of the picks were already in a spare slot.</p>
+<p>The selection pass costs about 12 ms at the median. The drive read costs 120 to 190 ms at about 7 GB/s, so the first token arrives 3.4 to 4.9 times later than with the full model resident. Decode speed is unchanged, 14.5 to 14.7 ms per token against 14.2. Reading from pinned host memory removes most of the wait, but it keeps all 25.6 GB in host memory. The design therefore trades about 19 GB of GPU memory for 0.1 to 0.2 s on the first token when the source is one drive.</p>
+<h3 id="per-prompt-reselect">Picking again during generation</h3>
+<p>A long answer can leave the topic of its prompt. The reselection test scores 96 tokens of fixed text after each prompt: the correct answer, then the start of a request from another domain. Every 16 tokens the server ranks the non-resident experts again and replaces the 8 picks. The attention cache of the earlier tokens is kept.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Picks</th><th class="num">Extra loss over the full model, nats per token</th><th class="num">Gain over fixed picks</th><th class="num">Experts replaced per reselection, 16 layers</th></tr></thead>
+<tbody>
+<tr><td>None, 24 resident only</td><td class="num">+0.232</td><td class="num"></td><td class="num"></td></tr>
+<tr><td>Fixed from the question</td><td class="num">+0.116</td><td class="num"></td><td class="num"></td></tr>
+<tr class="hl"><td>Every 16 tokens, ranked on the last 16 tokens</td><td class="num">+0.013</td><td class="num">0.125 &plusmn; 0.018</td><td class="num">68</td></tr>
+<tr><td>Every 16 tokens, ranked on all tokens since the question</td><td class="num">+0.047</td><td class="num">0.083 &plusmn; 0.015</td><td class="num">19</td></tr>
+<tr><td>Every 16 tokens, random</td><td class="num">+0.190</td><td class="num">&minus;0.030 &plusmn; 0.018</td><td class="num">118</td></tr>
+</tbody></table></div>
+<p class="caption">160 fresh requests, text that moves to another domain; the full model's loss is 2.303 nats per token. The gain is measured on the tokens after the first reselection, with a 95% interval. The pass condition, a gain of at least 0.01 with the interval above zero, was set before the run. The same test on training questions gave 0.147 &plusmn; 0.019.</p>
+<p>Reselection removes most of the loss that fixed picks have on text that changes topic. The ranking over all tokens keeps 67% of the gain and replaces 19 experts in place of 68, about 0.24 GB in place of 0.86 GB.</p>
+<p>A second test timed the reads during greedy generation of 96 tokens, on 80 requests. The server decides 4 tokens before the switch. If it reads the new experts into the slots it is about to free, decode stops for the read: a median of 26 ms per reselection from the drive with the all-token ranking, and 85 ms with the last-16-token ranking. With 8 more slots per layer, 8.05 GB in place of 6.44 GB, the read runs during those 4 tokens and the median stop is 1 ms and 7.6 ms. Decode then costs 15.1 to 16.2 ms per token against 14.2 to 14.4 for the full model. Every arm generated the same tokens as the same schedule on resident weights, 80 of 80.</p>
+<p>These tests do not cover batches, generated answers scored for quality under reselection, a stream that mixes domains with one resident set, or a GPU too small for the full model: the full model stayed in GPU memory for the checks. The scripts are <a href="https://github.com/mcgrof/knlp/blob/main/scripts/emo_ifp/prompt_experts.py">prompt_experts.py</a> for answer quality, <a href="https://github.com/mcgrof/knlp/blob/main/scripts/emo_ifp/prompt_load.py">prompt_load.py</a> for the timed reads and <a href="https://github.com/mcgrof/knlp/blob/main/scripts/emo_ifp/prompt_reselect.py">prompt_reselect.py</a> for reselection quality.</p>
+</section>
+
 <section id="value">
-<div class="eyebrow">09 / What pools buy</div><h2>Memory and prefill compute, not decode speed.</h2>
+<div class="eyebrow">10 / What pools buy</div><h2>Memory and prefill compute, not decode speed.</h2>
 <p>When the full model fits, the plain alternative is to keep it resident and never switch. On a four-pool version of the stream, that server took 184.7 s against 161.8 s for the pool server, about 14% slower, and gave the full model's answers everywhere. On matched requests the decode time per token is the same (14.46 against 14.40 ms), because each token uses 8 experts either way. Prefill is 41% slower on the full model, because a prompt's tokens spread over all 127 routed experts. The pool server also uses about 8 GB of GPU memory instead of 27 GB.</p>
 <p>Pools are therefore most useful where the full model does not fit, or where memory is needed for other work such as a larger KV cache. Falling back to the full model for unknown domains does not keep up on one drive. A switch into the full model reads 19.1 GB in 2.64 s, and even a lookahead of 12 requests gives only about 1.5 s of lead. The fallback server loses 11.8% at that lookahead, and is only 2% faster than keeping the full model resident.</p>
 </section>
 
 <section id="limits">
-<div class="eyebrow">10 / Limits</div><h2>What these results do not show.</h2>
+<div class="eyebrow">11 / Limits</div><h2>What these results do not show.</h2>
 <p>There is one model, five domains and one GPU. Every result except the preliminary <a href="#two-drives">two-drive test</a> and the <a href="#host-memory">host-memory test</a> uses one drive. The host-memory test ran on one host, at one load under random arrivals, with one resident pool. The quality numbers come from 128 questions per domain, so a difference of a few answers is within noise. The stream is synthetic: runs of one domain, and Poisson arrivals at batch size one. The <a href="#batching">batched test</a> ran two stream orders, one job each, at batch size 8 on a saturated stream. The <a href="#batching-fewer-pools">batched test under random arrivals</a> has one arrival seed and one job per stream order and store; the <a href="#batching-length-match">length-matched test</a> has three arrival seeds and one job per seed and stream order at 16 decoded tokens, one job at a batch limit of 16, and three arrival seeds on the random order plus one on runs of one domain at 64 decoded tokens; a case where the union of the pools does not fit was not tested. The multi-drive tests are the preliminary two-drive split, on the saturated stream and under one set of random arrivals, and a read-time test of a third drive that shares a PCIe switch uplink with the second; RAID striping was not tested and cannot serve DMA-BUF reads. The selector needs labelled questions for every domain, and it cannot detect a domain that has no pool. A centroid for a known unpooled domain can send that domain to the full model, but thresholds learned from pooled domains alone cannot. The comparison with a standard (non-EMO) MoE of the same size has not been run, so this page does not claim that EMO's training is what makes pools work. Only the AMD ROCm path was tested; NVIDIA GPUs need a driver that exports GPU memory as DMA-BUF.</p>
 </section>
 
 <section id="reproduce">
-<div class="eyebrow">11 / Run it</div><h2>One defconfig reproduces the adopted server.</h2>
+<div class="eyebrow">12 / Run it</div><h2>One defconfig reproduces the adopted server.</h2>
 <p>The knlp defconfig downloads the checkpoint at a pinned revision and builds the five data sets at pinned dataset revisions. It checks each data file against the hash of the published one. It then converts the model to BF16, tunes the fused MoE kernel, calibrates the five pools (each checked against the published membership), and scores every pool on every domain. Then it packs the experts on the local drive, computes selector features, and serves the stream: a saturated pass and random arrivals at three loads under the queue-aware rule, each checked bitwise against the resident server. It needs a GPU with about 48 GB, a kernel with io_uring DMA-BUF registration, and about 230 GB of space on the NVMe drive under test.</p>
 <pre><code># the published run: 640 requests, loads 0.3, 0.6 and 0.9
 make defconfig-emo-ifp
@@ -480,7 +531,7 @@ make emo-ifp-pools</code></pre>
 </section>
 
 <section id="sources">
-<div class="eyebrow">12 / Primary sources</div><h2>Read the methods.</h2>
+<div class="eyebrow">13 / Primary sources</div><h2>Read the methods.</h2>
 <ol class="refs">
 <li><a href="https://arxiv.org/abs/2605.06663v2">EMO, v2</a>. Sections 3 and 4 and Appendix B cover document-consistent expert training and per-domain pool selection. <a href="https://github.com/allenai/EMO">Author code</a>; the pool calibration here reimplements its greedy layer-wise selection.</li>
 <li><a href="https://arxiv.org/abs/2501.02086v3">Instruction-Following Pruning for Large Language Models, v3</a>. Sections 3 and 4.4 cover the jointly trained prompt predictor and its simulated latency. <a href="https://machinelearning.apple.com/research/pruning-large-language">Apple's page</a>.</li>
