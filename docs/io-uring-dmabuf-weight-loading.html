@@ -21,17 +21,18 @@
 </nav></header>
 <main id="content">
 <div class="hero">
-<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 2 December 2026</span>
+<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 4 December 2026</span>
 <h1>Loading model weights straight into GPU memory</h1>
 <p class="lead"><strong>fastsafetensors can read a model from NVMe
 straight into GPU memory, with no copy through host memory, and vLLM
 serves the same output with it.</strong> The fastsafetensors maintainers
 welcomed the DMA-BUF copier in <a href="https://github.com/foundation-model-stack/fastsafetensors/issues/139">issue #139</a> and asked for a pull request; we
-are preparing it. It is tested on one AMD GPU with one NVMe drive. On one
-drive it loads no faster than the existing reader once a Linux command
-limit is lifted, but it uses less than a tenth of the host CPU time. The gain
-we expect needs several drives per GPU, and that is the result we most
-need from you, together with NVIDIA data-center GPUs and arm64 hosts.</p>
+are preparing it. It is tested on one AMD GPU and one NVIDIA data-center
+GPU, each with one NVMe drive. On one drive it loads no faster than the
+existing reader once a Linux command limit is lifted, but it uses a fifth
+or less of the host CPU time. The gain we expect needs several drives
+per GPU, and that is the result we most need from you, together with
+arm64 hosts.</p>
 <nav class="toc" aria-label="On this page"><a href="#what">What we built</a><a href="#upstream">Upstream status</a><a href="#tested">What we tested</a><a href="#results">Results</a><a href="#untested">Not tested yet</a><a href="#value">Why it matters at scale</a><a href="#test">Test it on your hardware</a><a href="#send">Send us your results</a></nav>
 </div>
 
@@ -74,7 +75,9 @@ that computes on the loaded tensors in place, such as a
 mixture-of-experts server that swaps expert weights into GPU memory,
 should set <code>FASTSAFETENSORS_DMABUF_ALIGN=4096</code> or call
 <code>set_align(4096)</code>: on data that is not page-aligned a fused
-expert kernel ran about twice as slow. See
+expert kernel ran about twice as slow. On an NVIDIA data-center GPU, a
+matrix multiply on a weight that was not on a 16-byte boundary ran 1.52
+times slower in place (<a href="#nvidia">results</a>). See
 <a href="dmabuf-tensor-alignment.html">tensor alignment in DMA-BUF loads</a>.</p>
 <p>The code is three commits on the
 <a href="https://github.com/mcgrof/fastsafetensors/tree/2026-11-30-iouring-dma-buf">2026-11-30-iouring-dma-buf</a> branch of our fastsafetensors fork, on top of current fastsafetensors
@@ -136,10 +139,11 @@ request, not part of it.</p>
 reader failed, not only the copier. We sent
 <a href="https://github.com/foundation-model-stack/fastsafetensors/pull/148">pull request #148</a>,
 which uses the CUDA runtime that PyTorch has already loaded.</p>
-<p>Before we send the copier's pull request, we want one run on an NVIDIA
-data-center GPU with the open kernel modules. That run is scheduled; it
-measures both ways to use the loaded tensors, copied into parameters and
-used in place. Help is welcome. You can
+<p>Before we sent the copier's pull request, we wanted one run on an
+NVIDIA data-center GPU with the open kernel modules. That run is done:
+the copier loads every tensor correctly with a fifth of the host CPU time,
+in both ways to use the loaded tensors (<a href="#nvidia">results</a>).
+The pull request is next. Help is welcome. You can
 <a href="#test">test the copier on your hardware</a> and post the result
 in <a href="https://github.com/foundation-model-stack/fastsafetensors/issues/139">issue #139</a> or <a href="#send">send it to us</a>. A host with several NVMe
 drives and a data-center GPU gives the most useful result.</p>
@@ -147,7 +151,9 @@ drives and a data-center GPU gives the most useful result.</p>
 
 <section id="tested">
 <h2>What we tested</h2>
-<p>One machine, one GPU, one drive and one model. These runs show that
+<p>The main runs use one machine, one GPU, one drive and one model. A
+second machine with an NVIDIA data-center GPU checks the copier on
+NVIDIA; see <a href="#nvidia">on an NVIDIA data-center GPU</a>. These runs show that
 the path is correct and that it works with vLLM. They are not the value
 case; see <a href="#value">why it matters at scale</a>.</p>
 <div class="scroll"><table>
@@ -298,6 +304,50 @@ run with the limit lifted, it used 0.13 to 0.14 seconds of host CPU time
 per Qwen2.5-7B load, against 1.79 to 2.52 seconds for <code>nogds</code>,
 for the same load time. Those differences matter when several drives make the host copy the limit; see
 <a href="#value">why it matters at scale</a>.</p>
+<h3 id="nvidia">On an NVIDIA data-center GPU</h3>
+<p>We ran the copier on a second machine: an NVIDIA Ampere data-center
+GPU with 40 GB on PCIe Gen4, NVIDIA's open kernel modules with driver
+615.71.09, PyTorch 2.11 with CUDA 12.8, and Linux 7.3-rc2 with the
+DMA-BUF patches and the IOMMU in passthrough mode. The checkpoint was
+again Qwen2.5-7B on XFS, from a different drive: one PCIe Gen3 x4 NVMe
+SSD, 4 TB class, 4 KiB logical blocks, MDTS 5. That drive takes at most
+128 KiB per command, so every reader gets 128 KiB commands and lifting
+the Linux limit changes nothing. Every trial started with an empty page
+cache, and every tensor matched a SHA-256 of the file bytes.</p>
+<div class="scroll"><table>
+<caption>Load into parameters on an NVIDIA data-center GPU, Qwen2.5-7B, four trials per reader, empty page cache</caption>
+<thead><tr><th scope="col">Reader</th><th scope="col">Load time (s)</th><th scope="col">Rate</th><th scope="col">Host CPU time (median)</th></tr></thead>
+<tbody>
+<tr><td>fastsafetensors nogds</td><td class="yes">4.559 to 4.563</td><td>3.34 GB/s</td><td>2.59 s</td></tr>
+<tr><td>DMA-BUF copier</td><td>4.970 to 4.978</td><td>3.06 GB/s</td><td class="yes">0.51 s</td></tr>
+</tbody></table></div>
+<p>The GPU reports DMA-BUF support and the copier exports its memory, so
+the path works on an NVIDIA data-center GPU as it does on AMD. The copier
+uses a fifth of the host CPU time of <code>nogds</code>. On this drive it
+loads 9% slower; <code>nogds</code> reads close to the Gen3 x4 link rate.
+We have not traced the cause. The likely cause is the cost of each
+128 KiB command, which the buffered <code>nogds</code> reads hide. A drive
+that takes larger commands, or several drives, is the useful next test
+on NVIDIA.</p>
+<p>We also kept the loaded tensors in place, without a copy into
+parameters, and timed a matrix multiply (<code>F.linear</code>, 1024
+tokens) on the largest weights, in place and on a fresh copy.</p>
+<div class="scroll"><table>
+<caption>Tensors used in place on an NVIDIA data-center GPU, three trials per reader</caption>
+<thead><tr><th scope="col">Reader</th><th scope="col">Load time, median (s)</th><th scope="col">Tensors on a 16-byte boundary</th><th scope="col">Tensors on a 4 KiB boundary</th><th scope="col"><code>lm_head</code> multiply, in place / fresh copy (ms)</th></tr></thead>
+<tbody>
+<tr><td>fastsafetensors nogds</td><td>4.575</td><td>339 of 339</td><td>81 of 339</td><td>5.16 to 5.24 / 5.19 to 5.23</td></tr>
+<tr><td>DMA-BUF copier, alignment unset</td><td>4.931</td><td class="conditional">179 of 339</td><td>0 of 339</td><td class="conditional">7.82 to 7.83 / 5.12 to 5.18</td></tr>
+<tr><td>DMA-BUF copier, <code>FASTSAFETENSORS_DMABUF_ALIGN=4096</code></td><td>4.929</td><td class="yes">339 of 339</td><td>81 of 339</td><td class="yes">5.17 to 5.20 / 5.23 to 5.25</td></tr>
+</tbody></table></div>
+<p>With the alignment unset, the output weight <code>lm_head</code> sits
+8 bytes past a 16-byte boundary, and the multiply on it runs 1.52 times
+slower in place than on a copy. Weights on a 16-byte boundary but not on
+a page boundary show no slowdown in this test. With an alignment of 4096
+the copier gives the same layout as <code>nogds</code> at no extra load
+time. This agrees with the rule in <a href="#what">what we built</a>:
+leave the alignment unset for vLLM, which copies the weights, and set
+4096 when you compute on the loaded tensors in place.</p>
 <p>The <a href="io-uring-dmabuf-weight-io-sizes.html">read-size page</a>
 traces what each loader asks the kernel for, next to the NVMe commands,
 for four checkpoints and for single-expert fetches. It also shows how
@@ -328,8 +378,9 @@ the export (error 801). A data-center GPU older than Turing (Volta) also
 reports 0 with NVIDIA's proprietary driver, and NVIDIA's open kernel
 modules support only Turing and later GPUs. The copier checks the
 attribute first and falls back to <code>nogds</code>. Turing and later
-data-center GPUs report support with the open kernel modules; the first
-copier run on one is scheduled.</li>
+data-center GPUs report support with the open kernel modules; an Ampere
+data-center GPU with driver 615.71.09 exports, and the copier loads
+correctly on it.</li>
 </ul>
 </section>
 
@@ -339,7 +390,7 @@ copier run on one is scheduled.</li>
 <caption>Open questions, and why each one matters</caption>
 <thead><tr><th scope="col">Case</th><th scope="col">Status</th><th scope="col">Why it matters</th></tr></thead>
 <tbody>
-<tr><td>NVIDIA data-center GPUs</td><td>First run scheduled, on a GPU with the open kernel modules. GPUs older than Turing cannot export</td><td>The main deployment target</td></tr>
+<tr><td>NVIDIA data-center GPUs</td><td>One run on an Ampere GPU with the open kernel modules: correct, a fifth of the host CPU time, 9% slower than <code>nogds</code> on a drive limited to 128 KiB commands (<a href="#nvidia">results</a>). Not run on a drive with larger commands, on several drives, or on newer GPU generations. GPUs older than Turing cannot export</td><td>The main deployment target</td></tr>
 <tr><td>arm64 hosts</td><td>The io_uring rings use acquire and release ordering for arm64; not run</td><td>Grace-based systems use arm64</td></tr>
 <tr><td>More than one drive</td><td>Copier not run; the tools are ready (<a href="#several-drives">below</a>). With <code>nogds</code> and two PCIe Gen3 x4 drives of about 3.3 GB/s each, one loader reading a shard from each drive at once took as long as one drive. Two loaders in separate processes read 6.72 GB/s, the two drives' full rate</td><td>This is where the value is; see below</td></tr>
 <tr><td>Several GPUs (tensor parallel)</td><td>Device selection is fixed for every GPU index; not run</td><td>Large models use several GPUs</td></tr>
