@@ -309,18 +309,18 @@ z
 " style="fill: #007958; stroke: #007958; stroke-linejoin: miter"/>
    </g>
    <g id="text_16">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #17291f" x="51.032" y="46.557638" transform="rotate(-0 51.032 46.557638)">FP8 values</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #17291f" x="51.032" y="46.557638" transform="rotate(-0 51.032 46.557638)">K16/V8</text>
    </g>
    <g id="patch_10">
-    <path d="M 114.878875 46.557638
-L 126.878875 46.557638
-L 126.878875 39.557638
-L 114.878875 39.557638
+    <path d="M 96.886688 46.557638
+L 108.886688 46.557638
+L 108.886688 39.557638
+L 96.886688 39.557638
 z
 " style="fill: #bd5a28; stroke: #bd5a28; stroke-linejoin: miter"/>
    </g>
    <g id="text_17">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #17291f" x="134.878875" y="46.557638" transform="rotate(-0 134.878875 46.557638)">LowRAM-style predictor</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #17291f" x="116.886688" y="46.557638" transform="rotate(-0 116.886688 46.557638)">LowRAM-style predictor</text>
    </g>
   </g>
  </g>
