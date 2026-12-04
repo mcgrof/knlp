@@ -15,10 +15,12 @@ first items. Calibration texts are the prompt plus the correct answer,
 matching how EMO computes router statistics for expert selection. With
 --n-train, labelled examples for fitting a domain selector are taken from
 the train split, excluding the demonstrations, and written to train.json.
+With --n-fresh N the next N test-split items after the screening items
+are written to fresh.json, for a confirmation run on unread items.
 
 Usage:
     arc_data.py OUT_DIR [--revision REV] [--n-cal 8] [--n-screen 64]
-        [--n-train 0]
+        [--n-train 0] [--n-fresh 0]
 """
 
 import argparse
@@ -66,6 +68,7 @@ def main():
     ap.add_argument("--n-cal", type=int, default=8)
     ap.add_argument("--n-screen", type=int, default=64)
     ap.add_argument("--n-train", type=int, default=0)
+    ap.add_argument("--n-fresh", type=int, default=0)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -102,7 +105,10 @@ def main():
         return out
 
     cal = take("validation", args.n_cal)
-    screen = take("test", args.n_screen)
+    # The fresh items follow the screen items in the same permutation.
+    both = take("test", args.n_screen + args.n_fresh)
+    screen, fresh = both[: args.n_screen], both[args.n_screen :]
+    assert len(fresh) == args.n_fresh
     train = take("train", args.n_train)
     shot_q = {s["question"] for s in shots}
     cal_q = {c["context"] for c in cal}
@@ -110,7 +116,7 @@ def main():
     trn_q = {c["context"] for c in train}
     assert not (cal_q & scr_q), "calibration and screen overlap"
     assert not (trn_q & (cal_q | scr_q)), "train overlaps calibration or screen"
-    for s in cal + screen + train:
+    for s in cal + screen + train + fresh:
         assert not any(q in s["context"].split(prefix, 1)[1] for q in shot_q)
 
     cal_texts = [c["context"] + c["choices"][c["gold"]] for c in cal]
@@ -121,6 +127,8 @@ def main():
     }
     if train:
         files["train.json"] = {"items": train}
+    if fresh:
+        files["fresh.json"] = {"items": fresh}
     hashes = {}
     for fn, obj in files.items():
         p = os.path.join(args.out_dir, fn)
@@ -137,6 +145,7 @@ def main():
         "calibration": {"split": "validation", "ids": [c["id"] for c in cal]},
         "screen": {"split": "test", "ids": [c["id"] for c in screen]},
         "train": {"split": "train", "ids": [c["id"] for c in train]},
+        "fresh": {"split": "test", "ids": [c["id"] for c in fresh]},
         "file_sha256": hashes,
         "split_sizes": {k: len(v) for k, v in ds.items()},
     }

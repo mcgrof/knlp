@@ -19,11 +19,15 @@ tokens are dropped (the passage-based history subjects are dropped this
 way) and so are repeated questions. A seeded permutation of the rest
 gives, in order, the calibration items (EMO pool selection; texts are the
 prompt plus the correct answer), the selector-training items and the
-test items, so the three sets share no question.
+test items, so the three sets share no question. With --n-fresh N the
+next N items of the same permutation are written to fresh.json: items
+no earlier set holds, for a confirmation run. The other files do not
+change.
 
 Usage:
     mmlu_data.py TOKENIZER_DIR OUT_ROOT --domain health --domain psychology
-        [--n-cal 8] [--n-train 128] [--n-test 128] [--max-context 2048]
+        [--n-cal 8] [--n-train 128] [--n-test 128] [--n-fresh 0]
+        [--max-context 2048]
 """
 
 import argparse
@@ -89,6 +93,7 @@ def main():
     ap.add_argument("--n-cal", type=int, default=8)
     ap.add_argument("--n-train", type=int, default=128)
     ap.add_argument("--n-test", type=int, default=128)
+    ap.add_argument("--n-fresh", type=int, default=0)
     ap.add_argument("--max-context", type=int, default=2048)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -139,10 +144,11 @@ def main():
                 )
         random.Random(args.seed).shuffle(pool)
         need = args.n_cal + args.n_train + args.n_test
-        assert len(pool) >= need, f"{dom}: {len(pool)} items, need {need}"
+        assert len(pool) >= need + args.n_fresh, (dom, len(pool), need)
         cal = pool[: args.n_cal]
         train = pool[args.n_cal : args.n_cal + args.n_train]
         test = pool[args.n_cal + args.n_train : need]
+        fresh = pool[need : need + args.n_fresh]
 
         out = os.path.join(args.out_root, f"mmlu-{dom}")
         os.makedirs(out, exist_ok=True)
@@ -154,6 +160,8 @@ def main():
             "train.json": {"items": train},
             "test.json": {"items": test},
         }
+        if fresh:
+            files["fresh.json"] = {"items": fresh}
         hashes = {}
         for fn, obj in files.items():
             p = os.path.join(out, fn)
@@ -177,11 +185,13 @@ def main():
                     ("calibration", cal),
                     ("train", train),
                     ("test", test),
+                    ("fresh", fresh),
                 )
             },
             "calibration_ids": [c["id"] for c in cal],
             "train_ids": [c["id"] for c in train],
             "test_ids": [c["id"] for c in test],
+            "fresh_ids": [c["id"] for c in fresh],
             "file_sha256": hashes,
         }
         write_json(os.path.join(out, "data-manifest.json"), manifest)
