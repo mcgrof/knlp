@@ -37,6 +37,24 @@ Checks: after each request with reads, every slot the request can route
 to is compared with the same expert of the resident full model, and the
 tokens and first-token logits are compared with the ``masked`` arm.
 
+With --reselect P the script times reselection during generation
+instead. Every P decoded tokens the R experts are ranked again, by the
+mean router probability over the question and every token decoded
+since (or over the last P tokens with --window), and the new set takes
+effect --lag tokens later, with the attention cache kept. Each request
+starts with empty spare slots. Arms:
+
+  full          the full model
+  fixed         drive or host reads at the prompt, no reselection
+  resel-masked  reselection on fully resident weights with masks, the
+                reference for the tokens of the two arms below
+  resel-stall   S + R slots: at the switch the entering experts
+                overwrite the leaving ones, and decode waits for
+                the read
+  resel-ahead   S + 2R slots: the entering experts are read into the
+                R extra slots while decode continues on the old set;
+                decode waits only if the read is not done at the switch
+
 Requests run in domain blocks, because each domain has its own
 resident set (--resident). Loading that set is timed apart.
 
@@ -174,6 +192,9 @@ def main():
     ap.add_argument("--decode", type=int, default=16)
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--host-tier", action="store_true")
+    ap.add_argument("--reselect", type=int, default=0, help="period in tokens")
+    ap.add_argument("--lag", type=int, default=4, help="tokens from pick to switch")
+    ap.add_argument("--window", action="store_true", help="rank on the last period")
     args = ap.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
 
@@ -198,7 +219,7 @@ def main():
         tuple(full[0][0].shape[1:]),
         tuple(full[0][1].shape[1:]),
         host_tier=args.host_tier,
-        slots=S + R,
+        slots=S + R + (R if args.reselect else 0),
     )
     assert store.nl == nl
     for L in store.layers:
@@ -297,6 +318,7 @@ def main():
         model.model(input_ids=x, use_cache=False)
         live["on"] = False
         stat = torch.stack(live["stat"])
+        live["last"] = stat
         return stat.masked_fill(s_mask, -1.0).topk(R, dim=-1).indices.tolist()
 
     def verify(sets):
@@ -372,6 +394,128 @@ def main():
 
         return run
 
+    def run_resel(mode):
+        """Greedy decode; mode: full, fixed, masked, stall or ahead."""
+        P, lag = args.reselect, args.lag
+        assert 0 < lag < P
+        loaded = mode in ("fixed", "stall", "ahead")
+        resel = mode in ("masked", "stall", "ahead")
+
+        @torch.no_grad()
+        def run(ids, q, keep, s_mask):
+            def sets(pk):
+                return [keep[li] + pk[li] for li in range(nl)]
+
+            if loaded:
+                plan(store, keep, [[]] * nl, cold=True)
+                use_slots()
+            else:
+                use_full()
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            hooks, n_read, load_s, stall, events = [], 0, 0.0, 0.0, []
+            if mode == "full":
+                set_masks(None, None)
+            else:
+                cur = select(ids, q, s_mask)
+                cnt = len(ids) - q
+                tot = live["last"] * cnt
+                if loaded:
+                    reads, n_read = plan(store, keep, cur)
+                    planned["experts"] += n_read
+                    loader = SetLoader(store, reads)
+                    loader.start()
+                    use_slots()
+                    hooks = [
+                        layer.mlp.register_forward_pre_hook(
+                            lambda mod, inp, li=li: loader.wait_layer(li)
+                        )
+                        for li, layer in enumerate(layers)
+                    ]
+                set_masks(mask_of(sets(cur)), S + R)
+            t1 = time.perf_counter()
+            out = model(input_ids=torch.tensor([ids], device="cuda"), use_cache=True)
+            for h in hooks:
+                h.remove()
+            if loaded:
+                load_s = loader.join()
+            nxt = int(out.logits[0, -1].argmax())
+            t_first = time.perf_counter()
+            toks, past, pend = [nxt], out.past_key_values, None
+            one = torch.ones(1, 1, device="cuda")
+            win, wcnt = 0.0, 0
+            for t in range(1, args.decode):
+                if pend and t == pend["at"]:
+                    ts = time.perf_counter()
+                    if mode == "stall":
+                        reads, n = plan(store, keep, pend["picks"])
+                        events[-1]["read"] = n
+                        n_read += n
+                        planned["experts"] += n
+                        pend["loader"] = SetLoader(store, reads)
+                        pend["loader"].start()
+                    if loaded:
+                        sec = pend["loader"].join()
+                        use_slots()
+                        torch.cuda.synchronize()
+                        events[-1].update(read_s=sec, wait_s=time.perf_counter() - ts)
+                        stall += time.perf_counter() - ts
+                    cur = pend["picks"]
+                    set_masks(mask_of(sets(cur)), S + R)
+                    pend = None
+                if resel:
+                    live.update(on=True, w=one, stat=[None] * nl)
+                o = model(
+                    input_ids=torch.tensor([[nxt]], device="cuda"),
+                    past_key_values=past,
+                    use_cache=True,
+                )
+                live["on"] = False
+                past = o.past_key_values
+                nxt = int(o.logits[0, -1].argmax())
+                toks.append(nxt)
+                if not resel:
+                    continue
+                st = torch.stack(live["stat"])
+                tot, cnt, win, wcnt = tot + st, cnt + 1, win + st, wcnt + 1
+                if t % P == 0 and t + lag < args.decode:
+                    rank = win / wcnt if args.window else tot / cnt
+                    win, wcnt = 0.0, 0
+                    new = rank.masked_fill(s_mask, -1.0).topk(R, dim=-1).indices
+                    new = new.tolist()
+                    n = sum(len(set(new[li]) - set(cur[li])) for li in range(nl))
+                    events.append({"at": t + lag, "enter": n})
+                    pend = {"at": t + lag, "picks": new}
+                    if mode == "ahead":
+                        both = [cur[li] + new[li] for li in range(nl)]
+                        reads, n2 = plan(store, keep, both)
+                        assert n2 <= n, (n2, n)
+                        events[-1]["read"] = n2
+                        n_read += n2
+                        planned["experts"] += n2
+                        pend["loader"] = SetLoader(store, reads)
+                        pend["loader"].start()
+            torch.cuda.synchronize()
+            t_end = time.perf_counter()
+            if loaded:
+                verify(sets(cur))
+            r = {
+                "t_start": t0,
+                "select_s": t1 - t0 if mode != "full" else 0.0,
+                "first_s": t_first - t0,
+                "ttft_s": t_first - t1,
+                "load_s": load_s,
+                "read_experts": n_read,
+                "decode_s_per_token": (t_end - t_first) / (args.decode - 1),
+                "stall_s": stall,
+                "events": events,
+                "tokens": toks,
+                "picks": [] if mode == "full" else cur,
+            }
+            return r, out.logits[0, -1].float()
+
+        return lambda ids, q, keep, s_mask: run(ids, q, keep, s_mask)
+
     tier = "host" if args.host_tier else "drive"
     arms = {
         "full": run_full,
@@ -379,6 +523,14 @@ def main():
         tier: run_loaded(False),
         tier + "-cold": run_loaded(True),
     }
+    if args.reselect:
+        arms = {
+            "full": run_resel("full"),
+            "fixed": run_resel("fixed"),
+            "masked": run_resel("masked"),
+            "resel-stall": run_resel("stall"),
+            "resel-ahead": run_resel("ahead"),
+        }
     rows = {a: [] for a in arms}
     blocks = []
     sec0 = sectors_read(dev)
@@ -405,7 +557,7 @@ def main():
                 r, logits = fn(ids, q, keep, s_mask)
                 if a == "masked":
                     ref = (r, logits)
-                elif a != "full":
+                elif a not in ("full", "fixed"):
                     r["tokens_match"] = r["tokens"] == ref[0]["tokens"]
                     r["picks_match"] = r["picks"] == ref[0]["picks"]
                     r["logit_max_abs_diff"] = float((logits - ref[1]).abs().max())
@@ -436,6 +588,23 @@ def main():
             "read_bytes_mean": expert_bytes
             * statistics.mean(x["read_experts"] for x in v),
         }
+        if args.reselect:
+            ev = [e for x in v for e in x["events"]]
+            s["stall_ms_per_request"] = 1e3 * statistics.mean(x["stall_s"] for x in v)
+            s["reselections_per_request"] = len(ev) / len(v)
+            if ev:
+                s["enter_per_reselection"] = statistics.mean(e["enter"] for e in ev)
+            if ev and "read_s" in ev[0]:
+                s["reselect_read_median_ms"] = 1e3 * statistics.median(
+                    e["read_s"] for e in ev
+                )
+                s["reselect_wait_median_ms"] = 1e3 * statistics.median(
+                    e["wait_s"] for e in ev
+                )
+                s["reselect_wait_p90_ms"] = 1e3 * quantile(
+                    [e["wait_s"] for e in ev], 0.9
+                )
+            print(f"{a}: " + json.dumps({k: round(x, 2) for k, x in s.items()}))
         if "tokens_match" in v[0]:
             s["tokens_match"] = sum(x["tokens_match"] for x in v)
             s["picks_match"] = sum(x["picks_match"] for x in v)
