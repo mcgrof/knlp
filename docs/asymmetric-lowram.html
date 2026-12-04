@@ -1,192 +1,209 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8">
+<html lang="en">
+<head>
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LowRAM value amortisation against the FP8 value cache — knlp</title>
-<meta name="description" content="A measured comparison of LowRAM value amortisation (values rebuilt from keys at test time) with the asymmetric FP8 value cache at matched value bytes on Qwen3-8B, Qwen2.5-7B and Llama-3.1-8B-Instruct.">
+<title>FP8 vs LowRAM: which value cache won? — knlp</title>
+<meta name="description" content="FP8 values won the equal-memory quality test on three models. See what we tested, the measured loss, fitting cost, and what smaller LowRAM-style caches give up.">
 <link rel="canonical" href="https://knlp.io/asymmetric-lowram.html">
 <link rel="stylesheet" href="assets/asymmetric-guide.css">
-</head><body><a class="skip" href="#main">Skip to content</a>
+<link rel="stylesheet" href="assets/asymmetric-lowram.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
 <header><a class="brand" href="./">knlp<span> / inference</span></a>
 <nav aria-label="Reference navigation"><a href="asymmetric-quantization.html">Overview</a><a href="asymmetric-results.html">Results</a><a href="fdec.html">fdec</a></nav></header>
-<main id="main" class="reference"><h1 id="page-title">LowRAM value amortisation
-against the FP8 value cache</h1>
+<main id="main" class="reference lowram">
+<div class="hero">
+<p class="eyebrow">Value-cache compression · measured Nov 30–Dec 1, 2026</p>
+<h1 id="page-title">FP8 vs LowRAM:<br>which cache won?</h1>
+<p class="lead">We tested two ways to shrink a model’s cached values:
+store them in 8 bits, or train a small network to rebuild them from the keys.
+We kept the keys unchanged and checked how much each method hurt the model’s
+next-token predictions.</p>
+<div class="verdict" id="conclusion">
+<h2>Winner at the same memory budget: FP8 values.</h2>
+<p>At half the original value bytes, <strong>K16/V8 stayed within 0.0006
+nat/token of the 16-bit reference on all three models</strong> and needed no
+fitting. Our LowRAM-style predictor added 0.067–0.168 nat/token and took
+about 25–33 seconds to fit each 8K context.</p>
+</div>
+<dl class="facts">
+<div><dt>Models</dt><dd>Qwen3-8B, Qwen2.5-7B,<br>Llama-3.1-8B-Instruct</dd></div>
+<div><dt>Test</dt><dd>WikiText-2 · 8 documents/model<br>8,192-token context · 512-token continuation</dd></div>
+<div><dt>Scope</dt><dd>Value quality and fitting time<br>Our implementation of LowRAM’s value method</dd></div>
+</dl>
+<p class="definition"><strong>Need a smaller cache?</strong> The predictor reached
+one-quarter of the value bytes, but lost quality. FP8 corrections helped at
+that size. We did not test another 4× value-compression method, so there is
+no winner against other methods at 4×.</p>
+<nav class="page-nav" aria-label="On this page"><a href="#results">See the comparison</a><a href="#what">What changed in the cache</a><a href="#fit">Fitting cost</a><a href="#limits">Limits</a><a href="#reproduce">Method &amp; reproduce</a></nav>
+</div>
 
-<h2 id="conclusion">Conclusion</h2>
-<p><strong>At half the value bytes, the FP8 value cache wins outright.
-At a quarter, value amortisation is the only option, and it is not
-lossless on next-token loss.</strong> On Qwen3-8B, Qwen2.5-7B and
-Llama-3.1-8B-Instruct at 8,192 tokens of context, K16/V8 (16-bit keys,
-FP8 values) changes the loss by less than 0.001 nat per token, agrees
-with the 16-bit model's top choice 98% of the time, and costs no compute
-at prefill. Our implementation of LowRAM's value amortisation costs
-+0.07 to +0.17 nat at the same half size and +0.11 to +0.31 nat at a
-quarter, after 150 fitting updates that take 25 to 33 seconds per
-document on one A100. No fit budget we tried came within +0.010 nat of
-the reference.</p>
-<p>Two parts of LowRAM compose with the asymmetric stack at no quality
-cost. Storing its exact-value corrections in the FP8 codec doubles how
-many corrections fit in the same bytes and lowers the loss on every
-model. Its rebuilt values can be fed straight into the FP8 value kernel,
-within 0.002 nat of a 16-bit path. The authors' own evaluation harness
-did not produce scores on our run, so this page reports our
-implementation of their method, not a reproduction of their numbers.</p>
-
-<h2 id="what">What LowRAM is</h2>
-<p>LowRAM (Delgado, Hazard, Benfeghoul, Wang and Fountas,
-<a href="https://arxiv.org/abs/2611.07025">arXiv 2611.07025</a>, code at
-<a href="https://github.com/lowram-model/lowram">github.com/lowram-model/lowram</a>)
-compresses the KV cache at test time with two asymmetric parts. For the
-values it fits, at prefill and for each layer and KV head, a two-layer
-network that predicts the values from the pre-RoPE keys, then keeps
-exact corrections (residuals) only for the tokens with the largest
-reconstruction error. For the keys it uses the xKV cross-layer low-rank
-factorisation. The paper's argument for treating keys and values
-differently is the same one the <a href="asymmetric-quantization.html">asymmetric
-cache</a> makes: a key error moves the attention weights, a value error
-enters after the weights are fixed. The two methods therefore meet at
-the value cache. FP8 values are a 2x value compression at zero compute;
-amortisation is a 2x to 4x value compression at a fitting cost.</p>
-<p>The paper reports value amortisation alone at 98.2% of the baseline
-RULER-4K score and 99.3% of LongBench at 4x value compression on
-Llama-3.1-8B (its Table 5), with prefill 26 times slower at 150
-updates, or 1.3 times slower with a meta-learned start.</p>
-
-<h2 id="method">How we compared them</h2>
-<p>The knlp brick
-<a href="https://github.com/mcgrof/knlp/blob/main/scripts/fdec_lowram.py"><code>scripts/fdec_lowram.py</code></a>
-captures the pre-RoPE keys at prefill, fits the paper's predictor per
-layer and head on the exact cache (Adam, rate 1e-3, hidden width equal
-to the head dimension, a linear branch started from the least-squares
-key-to-value map of the context), selects residuals by error under the
-paper's byte accounting (parameter bytes plus residuals times value
-width plus a 4-byte index), writes the rebuilt values back into the
-cache, and scores the following tokens with that cache. Keys stay exact
-in every cell, so the value side is isolated. Every cell computes
-attention in float32, because
-<a href="fdec.html#correction">bf16 eager attention rounds the scores</a>.</p>
-<p>Each model reads 8,192 tokens of WikiText-2 test text and is scored on
-the next 512 tokens, for 8 documents. The metrics are the mean
-next-token negative log-likelihood (NLL, nats per token) and its
-difference from the 16-bit reference, the KL divergence from the
-reference, top-1 agreement with the reference, and a passkey probe
-(three eight-digit codes hidden in 8,192 tokens of filler, one asked,
-greedy decode, exact match, 8 probes per cell). Value bytes are reported
-relative to bf16 values. Hardware: one A100 80GB PCIe cloud GPU, torch
-2.8, transformers 4.57.</p>
-<p>The cells: <code>ref</code> (bf16 keys and values), <code>k16v8</code>
-(FP8 e4m3 values, one scale per tensor, half the value bytes),
-<code>amort:N</code> (amortisation at 1/N of the value bytes with bf16
-residuals), <code>amort:N:fp8</code> (residuals stored in the FP8 codec),
-and <code>amort:4:fp8:v8attn</code> (FP8 residuals and the rebuilt values
-passed through FP8 before attention, which is what feeding them to the
-FP8 value kernel would do).</p>
-
-<h2 id="results">Results at 8K context</h2>
-<div aria-label="LowRAM against K16/V8 results table" class="table-wrap" role="region" tabindex="0"><table><caption>Loss difference from the 16-bit reference, nats per token, mean over 8 documents (population standard deviation over documents in parentheses) · KL from the reference · top-1 agreement · 150 fitting updates</caption>
-<thead><tr><th scope="col">Cell</th><th scope="col">Value bytes</th><th scope="col">Qwen3-8B</th><th scope="col">KL</th><th scope="col">top-1</th><th scope="col">Llama-3.1-8B-Instruct</th><th scope="col">KL</th><th scope="col">top-1</th><th scope="col">Qwen2.5-7B</th><th scope="col">KL</th><th scope="col">top-1</th></tr></thead>
+<section id="results" aria-labelledby="results-title">
+<h2 id="results-title">Same bytes. Different quality.</h2>
+<p>The score below is <strong>extra next-token loss</strong> compared with the
+original 16-bit cache. Zero means the same average loss; higher means worse.
+FP8’s tiny negative values are not evidence that compression improves the model.</p>
+<div class="comparison-grid">
+<figure>
+<img src="assets/lowram-equal-memory.svg" width="680" height="570" alt="At half the value bytes, FP8 changes loss by −0.0004, +0.0003, and −0.0005 nats per token on Qwen3, Llama, and Qwen2.5. The LowRAM-style predictor adds +0.168, +0.133, and +0.067. Lower is better.">
+<figcaption><strong>FP8 wins the equal-memory test.</strong> It also keeps
+98.2–98.5% agreement with the reference’s top next-token choice, versus
+84.5–89.6% for the predictor. <a href="assets/lowram-equal-memory.svg">Open chart</a></figcaption>
+</figure>
+<figure>
+<img src="assets/lowram-fp8-corrections.svg" width="680" height="570" alt="At one-quarter of the value bytes, FP8 corrections reduce extra loss from 0.310 to 0.200 on Qwen3, 0.160 to 0.140 on Llama, and 0.107 to 0.071 on Qwen2.5.">
+<figcaption><strong>At 4×, FP8 corrections help the predictor.</strong>
+Smaller corrections let it repair more tokens in the same byte budget.
+All three models still miss our +0.010 nat/token quality target.
+<a href="assets/lowram-fp8-corrections.svg">Open chart</a></figcaption>
+</figure>
+</div>
+<div class="table-wrap" role="region" aria-label="Main comparison" tabindex="0">
+<table class="result-table">
+<caption>Extra loss, nats/token · average over 8 documents · lower is better</caption>
+<thead><tr><th scope="col">Method</th><th scope="col">Value bytes left</th><th scope="col">Qwen3-8B</th><th scope="col">Llama-3.1-8B-Instruct</th><th scope="col">Qwen2.5-7B</th></tr></thead>
 <tbody>
-<tr><th scope="row">ref (NLL)</th><td>1.000</td><td>1.968</td><td></td><td></td><td>1.845</td><td></td><td></td><td>1.656</td><td></td><td></td></tr>
-<tr><th scope="row">k16v8</th><td>0.500</td><td>-0.0004 (0.002)</td><td>0.001</td><td>0.984</td><td>+0.0003 (0.001)</td><td>0.001</td><td>0.985</td><td>-0.0005 (0.001)</td><td>0.001</td><td>0.982</td></tr>
-<tr><th scope="row">amort:2</th><td>0.500</td><td>+0.168 (0.063)</td><td>0.176</td><td>0.847</td><td>+0.133 (0.039)</td><td>0.128</td><td>0.845</td><td>+0.067 (0.017)</td><td>0.069</td><td>0.897</td></tr>
-<tr><th scope="row">amort:3</th><td>0.333</td><td>+0.258 (0.065)</td><td>0.268</td><td>0.819</td><td>+0.151 (0.044)</td><td>0.145</td><td>0.835</td><td>+0.089 (0.020)</td><td>0.091</td><td>0.881</td></tr>
-<tr><th scope="row">amort:4</th><td>0.250</td><td>+0.310 (0.061)</td><td>0.323</td><td>0.801</td><td>+0.160 (0.042)</td><td>0.154</td><td>0.828</td><td>+0.107 (0.019)</td><td>0.111</td><td>0.869</td></tr>
-<tr><th scope="row">amort:4:fp8</th><td>0.250</td><td>+0.200 (0.069)</td><td>0.212</td><td>0.835</td><td>+0.140 (0.044)</td><td>0.132</td><td>0.845</td><td>+0.071 (0.017)</td><td>0.073</td><td>0.895</td></tr>
-<tr><th scope="row">amort:6:fp8</th><td>0.167</td><td>+0.290 (0.059)</td><td>0.302</td><td>0.808</td><td>+0.157 (0.044)</td><td>0.150</td><td>0.831</td><td>+0.099 (0.022)</td><td>0.102</td><td>0.873</td></tr>
-<tr><th scope="row">amort:4:fp8:v8attn</th><td>0.250</td><td>+0.202 (0.070)</td><td>0.211</td><td>0.833</td><td>+0.140 (0.043)</td><td>0.133</td><td>0.844</td><td>+0.073 (0.017)</td><td>0.074</td><td>0.894</td></tr>
+<tr><th scope="row" class="winner">FP8 values · winner at ½</th><td>½</td><td>−0.0004</td><td>+0.0003</td><td>−0.0005</td></tr>
+<tr><th scope="row">LowRAM-style predictor</th><td>½</td><td>+0.168</td><td>+0.133</td><td>+0.067</td></tr>
+<tr><th scope="row">LowRAM-style predictor</th><td>¼</td><td>+0.310</td><td>+0.160</td><td>+0.107</td></tr>
+<tr><th scope="row">Predictor + FP8 corrections</th><td>¼</td><td>+0.200</td><td>+0.140</td><td>+0.071</td></tr>
 </tbody></table></div>
-<p>Fitting took 32.6 s per document on Qwen3-8B, 29.0 s on Llama and
-24.7 s on Qwen2.5-7B; one fit serves every amortised cell of a document,
-the cells differ only in which residuals are kept and how they are
-stored. Before residuals, the predictor leaves about 36% of the value
-energy unexplained on all three models. The byte accounting realised
-2.0005x, 3.0007x, 4.0009x and 6.0007x. Residual fractions: 0.446, 0.282
-and 0.200 of tokens with bf16 residuals at 2x, 3x and 4x; 0.393 and
-0.232 with FP8 residuals at 4x and 6x.</p>
-<p>Three readings follow. First, K16/V8 is within 0.0005 nat on every
-model, so at half the value bytes it dominates amortisation, which costs
-0.07 to 0.17 nat there. Second, FP8 residual storage lowers the loss of
-every amortised cell on every model; the 6x cell with FP8 residuals
-beats the 4x cell with bf16 residuals on all three. Third, passing the
-rebuilt values through FP8 at attention changes the loss by at most
-0.002 nat and no passkey probe.</p>
+<p class="definition">For scale: an extra 0.168 nat/token means about 18% higher
+perplexity. It is not an 18-point drop in task accuracy. These are different measures.</p>
+</section>
 
-<h2 id="fit">Fit budget on Qwen3-8B</h2>
-<p>The 20-update row has no meta-learned start (the paper's 2-update
-recipe starts from one), so it measures a cold short fit, not the
-paper's fast recipe. The other rows use the first four documents; the
-150-update row is recomputed on the same four documents from the main
-run.</p>
+<section id="what" aria-labelledby="what-title">
+<h2 id="what-title">What changed in the cache?</h2>
+<p><strong>FP8 values (K16/V8):</strong> keep every key at 16 bits and round
+every value to an 8-bit floating-point number. This needs no training on the context.</p>
+<p><strong>LowRAM-style prediction:</strong> fit a small network for each layer
+and KV head to predict values from keys. Keep corrections for the tokens it
+reconstructs worst. The stored value representation is the predictor’s
+parameters plus those corrections and their token indices. This fitting
+process is what the paper calls <em>value amortisation</em>.</p>
+<p><strong>Predictor + FP8 corrections:</strong> use the same predictor, but
+store its corrections in 8 bits instead of 16. At the 4× value budget,
+the fraction of tokens receiving corrections rises from about 20% to 39%.</p>
+<figure class="memory">
+<h3>4× smaller values ≠ 4× smaller KV cache</h3>
+<div class="memory-row"><div class="memory-label"><span>Original 16-bit cache</span><strong>100% of KV bytes</strong></div><div class="memory-track"><span class="key-bytes">Keys · 50%</span><span class="value-bytes" style="width:50%">Values · 50%</span></div></div>
+<div class="memory-row"><div class="memory-label"><span>Half the value bytes</span><strong>75% of KV bytes</strong></div><div class="memory-track"><span class="key-bytes">Keys · 50%</span><span class="value-bytes" style="width:25%">Values · 25%</span><span class="saved-bytes">25% saved</span></div></div>
+<div class="memory-row"><div class="memory-label"><span>Quarter of the value bytes</span><strong>62.5% of KV bytes</strong></div><div class="memory-track"><span class="key-bytes">Keys · 50%</span><span class="value-bytes" style="width:12.5%">12.5%</span><span class="saved-bytes">37.5% saved</span></div></div>
+<figcaption>Calculated storage budgets with equal-sized original K and V tensors
+and unchanged keys. Predictor parameters and correction indices count toward
+the value budget. This is byte accounting, not a measurement of GPU memory
+saved: the evaluation reconstructs dense values and computes attention in float32.</figcaption>
+</figure>
+</section>
+
+<section id="fit" aria-labelledby="fit-title">
+<h2 id="fit-title">The predictor also needs time to fit</h2>
+<p>The main comparison used 150 updates per layer and head. A fit took
+about <strong>33 seconds for Qwen3, 29 seconds for Llama, and 25 seconds for
+Qwen2.5</strong> per document on one A100 80GB PCIe. FP8 values need no
+fitting stage; that does not mean quantization has zero compute cost.</p>
+<p>More fitting did not recover reference quality. On four matched Qwen3
+documents at the 4× budget, widening the predictor reduced extra loss from
+0.272 to 0.152 nat/token with 16-bit corrections, or from 0.152 to 0.134
+with FP8 corrections. The wider fit took 155 seconds instead of 32.5.
+Even the best tested setting missed the +0.010 target.</p>
+<details><summary>All fitting settings and measured times</summary>
+<p>The 150-, 300-, and 600-update comparisons use the same four documents.
+The 20-update run uses eight documents and no meta-learned initialization;
+it does not test the paper’s fast recipe.</p>
 <div aria-label="Fit budget table" class="table-wrap" role="region" tabindex="0"><table><caption>Loss difference at 4x value compression, Qwen3-8B, by fit budget</caption>
 <thead><tr><th scope="col">Fit</th><th scope="col">Updates</th><th scope="col">Rate</th><th scope="col">Width</th><th scope="col">bf16 residuals</th><th scope="col">FP8 residuals</th><th scope="col">Predictor rel. error</th><th scope="col">Fit s/doc</th></tr></thead>
 <tbody>
 <tr><th scope="row">cold short (8 docs)</th><td>20</td><td>1e-3</td><td>head dim</td><td>+2.369</td><td>+1.152</td><td>1.654</td><td>7.1</td></tr>
-<tr><th scope="row">plan (4 docs)</th><td>150</td><td>1e-3</td><td>head dim</td><td>+0.272</td><td>+0.152</td><td>0.363</td><td>32.5</td></tr>
+<tr><th scope="row">150-update baseline (4 docs)</th><td>150</td><td>1e-3</td><td>head dim</td><td>+0.272</td><td>+0.152</td><td>0.363</td><td>32.5</td></tr>
 <tr><th scope="row">more updates</th><td>600</td><td>1e-3</td><td>head dim</td><td>+0.235</td><td>+0.164</td><td>0.311</td><td>254</td></tr>
 <tr><th scope="row">higher rate</th><td>300</td><td>3e-3</td><td>head dim</td><td>+0.218</td><td>+0.157</td><td>0.336</td><td>171</td></tr>
 <tr><th scope="row">wider</th><td>300</td><td>1e-3</td><td>512</td><td>+0.152</td><td>+0.134</td><td>0.266</td><td>155</td></tr>
 </tbody></table></div>
-<p>A wider predictor at 300 updates cuts the 4x cost by 44% against the
-planned budget and is the only change that also lowers the FP8-residual
-cell. Its parameters take more bytes, so at the same 4x budget it keeps
-fewer residuals and still wins. No budget reaches +0.010 nat. The fit,
-not the byte budget, limits these numbers.</p>
+</details>
+</section>
 
-<h2 id="passkey">Passkey probe</h2>
-<p>The reference itself answers 2 of 8 probes on Qwen3-8B and
-Qwen2.5-7B and 4 of 8 on Llama-3.1-8B-Instruct with this base-model
-prompt, so the probe has little room to show a loss. No cell changed the
-count at 150 updates. At 20 cold updates every amortised cell fell to 0
-of 8 on Qwen3-8B. Treat it as a sanity check only; a task-level
-comparison needs the authors' harness or an instruction prompt.</p>
+<section id="limits" aria-labelledby="limits-title">
+<h2 id="limits-title">What this test does—and does not—settle</h2>
+<p><strong>The equal-memory quality result is clear for these runs.</strong>
+FP8 values beat our predictor on all three models. This is an eight-document
+WikiText-2 test of the value side, with exact keys. It does not rank the
+full LowRAM system against asymmetric serving.</p>
+<p><strong>The authors’ benchmark remains unresolved.</strong> Their RULER-4K
+runs failed on a dataset download before the harness wrote scores. We have no
+scores from those runs. Our predictor also uses a context-derived least-squares
+start instead of the authors’ weight-derived prior, and no meta-learned start.
+Different initialization, text, and metrics can change the comparison.</p>
+<p><strong>The FP8 combination passed a numerical check.</strong> Rounding the
+rebuilt values through FP8 before attention changed loss by less than 0.002
+nat/token. This did not test a fused LowRAM/FP8 kernel or measure decode speed.</p>
+<details><summary>Failed runs, passkey results, and untested components</summary>
+<h3 id="passkey">The passkey probe cannot establish preserved task accuracy</h3>
+<p>At 150 fitting updates, every method matched its reference count: 2/8 for
+Qwen3, 4/8 for Llama, and 2/8 for Qwen2.5. Those reference scores are too low,
+and the probe too small, to support a task-quality claim. At 20 cold updates,
+every predictor variant scored 0/8 on Qwen3.</p>
+<h3 id="not-run">Two runs failed</h3>
+<p>The authors’ code at commit <code>bceca5a3949d74f2ed9802556694dd5bd6b91758</code>
+ran eleven RULER subtasks in each of three configurations, then failed while
+downloading HotpotQA from <code>curtis.ml.cmu.edu</code>. The configurations
+were the baseline, 4× value prediction from the authors’ warm start at 150
+epochs, and the fast xKV-key/value recipe from their meta start at two epochs.
+No final scores were written. That environment used torch 2.10 and transformers 5.0.</p>
+<p>Qwen3 at 16,384 tokens ran out of GPU memory because float32 eager
+attention materializes the full score matrix. There is no 16K result here.</p>
+<p>We did not measure LowRAM’s xKV key compression, TurboQuant, token eviction,
+selective reconstruction, decode throughput, or end-to-end memory savings.</p>
+<h3 id="why">What would resolve the paper comparison?</h3>
+<p>Run the authors’ downloadable RULER subtasks and load their Llama
+initialization into this test. That would help separate implementation
+choices from differences between prose prediction and task accuracy.
+Those follow-up measurements have not been run.</p>
+</details>
+</section>
 
-<h2 id="not-run">What did not run</h2>
-<p><strong>The authors' code on RULER-4K.</strong> We ran their
-<code>lm_eval_script.py</code> on Llama-3.1-8B-Instruct with their
-released checkpoints (repository commit <code>bceca5a3</code>, torch
-2.10, transformers 5.0) in three configurations: the baseline; baseline
-keys with the 4x value predictor at 150 epochs from their warm start;
-and the full fast recipe, xKV 4x keys with the 4x value predictor at 2
-epochs from their meta start. Each ran all needle, variable-tracking and
-word-extraction subtasks (19 minutes for the baseline, about 93 minutes
-for each amortised configuration) and then failed in
-<code>lm_eval/tasks/ruler/qa_utils.py</code> downloading
-<code>hotpot_dev_distractor_v1.json</code> from
-<code>curtis.ml.cmu.edu</code>, which no longer resolves. The harness
-scores only after every subtask has run, so nothing was written. A rerun
-should pass the eleven subtasks that need no download, or vendor the
-HotpotQA and SQuAD files.</p>
-<p><strong>Qwen3-8B at 16,384 tokens.</strong> The float32 attention
-used for every cell materialises the full score matrix; at 16K it asked
-for 32 GiB beyond the 50 GiB in use and the 80 GB card refused. A 16K
-cell needs chunked float32 attention first.</p>
-
-<h2 id="why">Why our numbers differ from the paper's</h2>
-<p>The paper reports 98.2% of the baseline RULER-4K score at 4x value
-compression on Llama-3.1-8B. We measure +0.16 nat on next-token loss
-for the same model and ratio. Three explanations are open and not
-mutually exclusive.</p>
-<p><strong>Metric.</strong> Task accuracy on needle and question prompts
-tolerates loss that next-token NLL on prose does not. A +0.16 nat loss
-with 83% top-1 agreement can leave a needle answer intact. The paper
-does not report perplexity for the value-only setting.</p>
-<p><strong>Implementation.</strong> Our predictor starts its linear
-branch from the least-squares key-to-value map of the context instead
-of the paper's pinv(W_K) W_V prior, uses no meta-learned start, and
-selects residuals by reconstruction error under the paper's byte
-accounting. The paper's Table 8 says the prior matters only under 100
-updates; our fit-budget runs say width and updates matter more than the
-rate. Loading the authors' Llama checkpoints into the brick would
-remove this explanation and is the cheapest next test.</p>
-<p><strong>Data.</strong> WikiText-2 prose at 8K tokens against RULER
-synthetic prompts. The predictor is fitted on each document's own keys,
-so harder, less repetitive text gives a harder fit.</p>
-<p>The test that settles the first two together is the authors'
-harness on the eleven download-free subtasks, run beside our brick with
-their Llama checkpoints loaded. About two GPU hours.</p>
-
-<h2 id="reproduce">Reproduce</h2>
-<p>With a Python environment holding torch 2.8, transformers 4.57 and
-datasets, from the knlp checkout:</p>
+<section id="method" aria-labelledby="method-title">
+<h2 id="method-title">Method and full numbers</h2>
+<p>Each model used eight consecutive WikiText-2 test windows. Each window
+contained 8,192 context tokens followed by a 512-token continuation.
+The scorer measures 511 next-token transitions within that continuation.
+All methods use the same 16-bit keys and float32 attention arithmetic.
+The main predictor fit uses Adam, learning rate 0.001, 150 updates, and
+hidden width equal to the head dimension.</p>
+<p>The FP8-value and rebuilt-value attention checks use E4M3 with scale 1
+in the recorded source. FP8 corrections use a scale computed per tensor.
+The model weights are unchanged. The main environment used torch 2.8 and
+transformers 4.57.</p>
+<details><summary>Full results: every variant, loss spread, KL, and top-1 agreement</summary>
+<p><strong>NLL</strong> is negative log-likelihood, the next-token loss.
+<strong>KL</strong> measures how much the probability distribution changes
+from the reference. <strong>Top-1</strong> is agreement with the reference’s
+most likely token, not accuracy against the text. Parentheses show population
+standard deviation across documents, not confidence intervals.</p>
+<div aria-label="LowRAM against K16/V8 results table" class="table-wrap" role="region" tabindex="0"><table class="appendix-table"><caption>Loss difference from the 16-bit reference, nats per token, mean over 8 documents (population standard deviation over documents in parentheses) · KL from the reference · top-1 agreement · 150 fitting updates</caption>
+<thead><tr><th scope="col">Cell</th><th scope="col">Value bytes</th><th scope="col">Qwen3-8B</th><th scope="col">KL</th><th scope="col">top-1</th><th scope="col">Llama-3.1-8B-Instruct</th><th scope="col">KL</th><th scope="col">top-1</th><th scope="col">Qwen2.5-7B</th><th scope="col">KL</th><th scope="col">top-1</th></tr></thead>
+<tbody>
+<tr><th scope="row">16-bit reference (absolute NLL)<br><code>ref</code></th><td>1.000</td><td>1.968</td><td>—</td><td>—</td><td>1.845</td><td>—</td><td>—</td><td>1.656</td><td>—</td><td>—</td></tr>
+<tr><th scope="row">FP8 values<br><code>k16v8</code></th><td>0.500</td><td>-0.0004 (0.002)</td><td>0.001</td><td>98.4%</td><td>+0.0003 (0.001)</td><td>0.001</td><td>98.5%</td><td>-0.0005 (0.001)</td><td>0.001</td><td>98.2%</td></tr>
+<tr><th scope="row">Predictor, 2× values<br><code>amort:2</code></th><td>0.500</td><td>+0.168 (0.063)</td><td>0.176</td><td>84.7%</td><td>+0.133 (0.039)</td><td>0.128</td><td>84.5%</td><td>+0.067 (0.017)</td><td>0.069</td><td>89.6%</td></tr>
+<tr><th scope="row">Predictor, 3× values<br><code>amort:3</code></th><td>0.333</td><td>+0.257 (0.065)</td><td>0.268</td><td>81.9%</td><td>+0.151 (0.044)</td><td>0.145</td><td>83.5%</td><td>+0.089 (0.020)</td><td>0.091</td><td>88.1%</td></tr>
+<tr><th scope="row">Predictor, 4× values<br><code>amort:4</code></th><td>0.250</td><td>+0.310 (0.061)</td><td>0.323</td><td>80.1%</td><td>+0.160 (0.042)</td><td>0.154</td><td>82.8%</td><td>+0.107 (0.019)</td><td>0.111</td><td>86.9%</td></tr>
+<tr><th scope="row">Predictor + FP8 corrections, 4×<br><code>amort:4:fp8</code></th><td>0.250</td><td>+0.200 (0.069)</td><td>0.212</td><td>83.4%</td><td>+0.140 (0.044)</td><td>0.132</td><td>84.5%</td><td>+0.071 (0.017)</td><td>0.073</td><td>89.5%</td></tr>
+<tr><th scope="row">Predictor + FP8 corrections, 6×<br><code>amort:6:fp8</code></th><td>0.167</td><td>+0.290 (0.059)</td><td>0.302</td><td>80.8%</td><td>+0.157 (0.044)</td><td>0.150</td><td>83.1%</td><td>+0.099 (0.022)</td><td>0.102</td><td>87.3%</td></tr>
+<tr><th scope="row">4× + FP8 values before attention<br><code>amort:4:fp8:v8attn</code></th><td>0.250</td><td>+0.202 (0.070)</td><td>0.211</td><td>83.3%</td><td>+0.140 (0.043)</td><td>0.133</td><td>84.4%</td><td>+0.073 (0.017)</td><td>0.074</td><td>89.4%</td></tr>
+</tbody></table></div>
+<p>The CLI names are included for reproduction. For example,
+<code>amort:4:fp8</code> means a predictor at the 4× value budget with FP8
+corrections; <code>v8attn</code> also rounds the rebuilt values through FP8
+before attention. Parameter bytes, correction bytes, and four bytes per
+correction index are included in the nominal compression accounting.</p>
+</details>
+<h3 id="reproduce">Reproduce the comparison</h3>
+<p>The recorded source is
+<a href="https://github.com/mcgrof/knlp/blob/cf0782c684edcd8de2e35f59c4f0b05ee1e9dbaa/scripts/fdec_lowram.py"><code>fdec_lowram.py</code> at <code>cf0782c684ed</code></a>.
+With torch 2.8, transformers 4.57, and datasets installed, run from that checkout:</p>
 <pre><code>CELLS=ref,k16v8,amort:2,amort:3,amort:4,amort:4:fp8,amort:6:fp8,amort:4:fp8:v8attn
 PYTHONPATH=scripts python3 scripts/fdec_lowram.py --model Qwen/Qwen3-8B \
   --ctx 8192 --targets 512 --docs 8 --needles 3 --fit-steps 150 \
@@ -195,20 +212,18 @@ PYTHONPATH=scripts python3 scripts/fdec_lowram.py --model Qwen/Qwen3-8B \
 PYTHONPATH=scripts python3 scripts/fdec_lowram.py --model Qwen/Qwen3-8B \
   --ctx 8192 --targets 512 --docs 4 --fit-steps 300 --hidden 512 \
   --cells ref,k16v8,amort:4,amort:4:fp8 --out qwen3_8k_s300_h512.json</code></pre>
-<p>Each run prints a summary table and writes one JSON with per-document
-values. The script needs about 50 GiB of GPU memory for an 8B model at
-8K context because of the float32 attention.</p>
-
-<h2 id="limits">Limits</h2>
-<p>These are loss measurements on prose with exact keys, not task
-scores, and they come from our implementation of the paper's value
-side only; the xKV key side, TurboQuant and the eviction predictor were
-not measured. The paper's near-lossless claim was not reproduced and
-was not refuted; its harness did not score. The passkey probe is
-uninformative at this reference accuracy. Decode speed was not
-measured; LowRAM rebuilds values from keys at every step, while the FP8
-value cache reads stored bytes, and the paper itself reports the
-baseline faster at small batch.</p>
+<p>For the other models, use <code>Qwen/Qwen2.5-7B</code> and
+<code>meta-llama/Llama-3.1-8B-Instruct</code>. Each run writes per-document JSON
+and a summary. The eager evaluation needs about 50 GiB of GPU memory at 8K context.</p>
+<p>LowRAM sources: <a href="https://arxiv.org/abs/2611.07025">paper</a> ·
+<a href="https://github.com/lowram-model/lowram">authors’ code</a>.</p>
+<p class="fine-print">Presentation and source audit updated December 4, 2026.
+Measurements remain from November 30–December 1. This edit adds no new GPU runs.
+The earlier wording “zero compute” is replaced with “no fitting,” the FP8
+attention scale is corrected from the recorded source, and the kernel claim
+is narrowed to the numerical check actually performed.</p>
+</section>
 </main>
-<footer>knlp · Open research, measured claims · <a href="https://github.com/mcgrof/knlp">Source</a></footer>
-</body></html>
+<footer>knlp · <a href="https://github.com/mcgrof/knlp/blob/main/docs/asymmetric-lowram.html">Page source</a></footer>
+</body>
+</html>
