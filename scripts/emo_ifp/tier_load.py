@@ -53,11 +53,17 @@ experts per token in slots. The prompts of a batch are cut to the
 length of the shortest (their last tokens are kept), and times are
 per step of B tokens. --mix fills a batch from all domains in turn.
 
+--second-dir names a second copy of the layer files on another drive.
+Every arm that reads the drive then runs a second time (name suffix
+"two"), with each read split in two halves, one per drive, so one
+missed expert is read from both drives at the same time. A mirror
+stands in for a striped store, which would hold each half once.
+
 Usage:
     tier_load.py MODEL_DIR OUT_DIR --configs TUNED.json \
         --single-dir DIR --domain NAME ITEMS.json --resident NAME POOL.json \
         --arm S D M [A] [--arm ...] [--requests 16] [--tokens 96] \
-        [--batch 1] [--mix]
+        [--batch 1] [--mix] [--second-dir DIR]
 
 M of -1 puts every expert outside the GPU set in host memory. A is the
 number of layers of read-ahead (default 0).
@@ -82,7 +88,8 @@ from slot_store import SlotStore  # noqa: E402
 class Tier:
     """Slot state of one arm: S fixed and D least-recently-used slots."""
 
-    def __init__(self, store, n_routed, S, D, M, A=0):
+    def __init__(self, store, n_routed, S, D, M, A=0, two=False):
+        self.two = two
         self.store, self.E, self.S, self.D = store, n_routed, S, D
         self.M = n_routed - S if M < 0 else M
         # Read-ahead: A layers. Its host copies run on a second stream
@@ -135,6 +142,7 @@ class Tier:
                 self.copies[li] = torch.cuda.Event()
                 self.copies[li].record(self.side)
         if drive:
+            st.split = self.two
             uds = st._queue(li, drive)
             st.ring.submit()
             if wait:
@@ -298,6 +306,11 @@ def main():
         help="fill a batch from all domains in turn, not from one; the "
         "profile is then the one of the first request of the batch",
     )
+    ap.add_argument(
+        "--second-dir",
+        help="a copy of the layer files on a second drive; arms that "
+        "read the drive also run with each read split over both",
+    )
     ap.add_argument("--host-ms", type=float, default=0.46)
     ap.add_argument("--drive-ms", type=float, default=1.7)
     args = ap.parse_args()
@@ -331,6 +344,7 @@ def main():
         tuple(full[0][1].shape[1:]),
         host_tier=True,
         slots=max(S + D for S, D, _, _ in args.arm),
+        second_dir=args.second_dir,
     )
     assert store.nl == nl
     for L in store.layers:
@@ -467,6 +481,8 @@ def main():
     for S, D, M, A in args.arm:
         name = f"{S}+{D}/{'all' if M < 0 else M}" + (f" ahead {A}" if A else "")
         tiers[name] = Tier(store, n_routed, S, D, M, A)
+        if args.second_dir and 0 <= M < n_routed - S:
+            tiers[name + " two"] = Tier(store, n_routed, S, D, M, A, two=True)
     arms = ["plain", "resident"] + list(tiers)
     rows = []
     # A batch: a label, the domain of its profile, its requests.

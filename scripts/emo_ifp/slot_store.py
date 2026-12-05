@@ -38,6 +38,13 @@ experts from there into the free slots instead of reading the drive.
 The copies run on their own GPU stream, so requests on the resident
 pool keep running. This costs host memory equal to the whole store and
 moves a pool change at the rate of the GPU link, not of the drive.
+
+With second_dir the store opens a second copy of every layer file, on
+another drive, and registers the slots for reads from it too. While
+the split attribute is set, each read takes its first half from the
+first copy and its second half from the second, so one expert is read
+from both drives at the same time. A mirror stands in here for a
+striped store, which would hold each half once.
 """
 
 import itertools
@@ -113,6 +120,7 @@ class SlotStore:
         resident=1,
         host_tier=False,
         slots=None,
+        second_dir=None,
     ):
         # slots: a fixed number of slots per layer, for a caller that
         # plans its own reads (prompt_load.py) and passes no pools.
@@ -130,7 +138,9 @@ class SlotStore:
 
         load_library_func()
         assert bool(fstcpp.is_hip_found()) == IS_HIP, "runtime mismatch"
-        self.ring = IoUring(entries=1024, buffer_slots=self.nl * 2 + 8)
+        self.ring = IoUring(
+            entries=1024, buffer_slots=self.nl * (4 if second_dir else 2) + 8
+        )
         dev = Device.from_str("cuda:0")
         self.layers = []
         for li in range(self.nl):
@@ -150,6 +160,15 @@ class SlotStore:
             path = os.path.join(single_dir, lay["file"])
             fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
             regions = register_destination(self.ring, base, nbytes, fd, True, IS_HIP)
+            fd2, regions2 = -1, []
+            if second_dir:
+                path2 = os.path.join(second_dir, lay["file"])
+                assert os.path.getsize(path2) == os.path.getsize(path), path2
+                assert os.stat(path2).st_dev != os.stat(path).st_dev, path2
+                fd2 = os.open(path2, os.O_RDONLY | os.O_DIRECT)
+                regions2 = register_destination(
+                    self.ring, base, nbytes, fd2, True, IS_HIP
+                )
             u8 = torch.from_dlpack(from_cuda_buffer(base, [nbytes], [1], DType.U8, dev))
             w13 = u8[: S * b13].view(dtype).view(S, *shape13)
             w2 = u8[S * b13 :].view(dtype).view(S, *shape2)
@@ -163,6 +182,8 @@ class SlotStore:
                     "base": base,
                     "fd": fd,
                     "regions": regions,
+                    "fd2": fd2,
+                    "regions2": regions2,
                     "u8": u8,
                     "w13": w13,
                     "w2": w2,
@@ -174,6 +195,7 @@ class SlotStore:
             )
         self.resident = None
         self.maps = {}
+        self.split = False
         self.bytes = sum(
             L["S"] * (L["lay"]["w13_bytes"] + L["lay"]["w2_bytes"]) for L in self.layers
         )
@@ -239,21 +261,33 @@ class SlotStore:
                 (lay["w13_offset"] + p * b13, s * b13, c * b13),
                 (lay["w2_offset"] + p * b2, S * b13 + s * b2, c * b2),
             ):
-                while length:
-                    addr = L["base"] + dest_off
-                    reg = next(
-                        r for r in L["regions"] if r.dev_start <= addr < r.dev_end
-                    )
-                    n = min(length, reg.dev_end - addr)
-                    ud = self.ring.read_fixed(
-                        L["fd"],
-                        file_off,
-                        reg.slot,
-                        reg.buf_off + addr - reg.dev_start,
-                        n,
-                    )
-                    uds.append((ud, n))
-                    file_off, dest_off, length = file_off + n, dest_off + n, length - n
+                parts = [(L["fd"], L["regions"], length)]
+                if self.split:
+                    half = length // 2 // ALIGN * ALIGN
+                    parts = [
+                        (L["fd"], L["regions"], half),
+                        (L["fd2"], L["regions2"], length - half),
+                    ]
+                for fd, regions, length in parts:
+                    while length:
+                        addr = L["base"] + dest_off
+                        reg = next(
+                            r for r in regions if r.dev_start <= addr < r.dev_end
+                        )
+                        n = min(length, reg.dev_end - addr)
+                        ud = self.ring.read_fixed(
+                            fd,
+                            file_off,
+                            reg.slot,
+                            reg.buf_off + addr - reg.dev_start,
+                            n,
+                        )
+                        uds.append((ud, n))
+                        file_off, dest_off, length = (
+                            file_off + n,
+                            dest_off + n,
+                            length - n,
+                        )
         return uds
 
     def _copy(self, li, reads):
@@ -295,10 +329,13 @@ class SlotStore:
 
     def close(self):
         for L in self.layers:
-            err = release_regions(self.ring, L["regions"])
-            if err is not None:
-                raise err
+            for regions in (L["regions"], L["regions2"]):
+                err = release_regions(self.ring, regions)
+                if err is not None:
+                    raise err
             os.close(L["fd"])
+            if L["fd2"] >= 0:
+                os.close(L["fd2"])
             L["w13"] = L["w2"] = L["u8"] = L["host"] = None
         torch.cuda.synchronize()
         for L in self.layers:
