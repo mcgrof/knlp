@@ -40,6 +40,7 @@
       <a href="bias-aware-kv-quantization.html" class="px-3 py-1.5 bg-gray-800 hover:bg-emerald-600 rounded text-sm font-medium text-gray-300 hover:text-white transition-colors">KV Policy</a>
       <a href="fp8-kv-failure-atlas.html" class="px-3 py-1.5 bg-gray-800 hover:bg-amber-600 rounded text-sm font-medium text-gray-300 hover:text-white transition-colors">FP8 Atlas</a>
       <a href="kv-compression-frontier.html" class="px-3 py-1.5 bg-amber-600 rounded text-sm font-medium text-white">KV Frontier</a>
+      <a href="asymmetric-lowram.html" class="px-3 py-1.5 bg-gray-800 hover:bg-emerald-600 rounded text-sm font-medium text-gray-300 hover:text-white transition-colors">LowRAM vs K16/V8</a>
       <a href="paper_memory_decode.html" class="px-3 py-1.5 bg-gray-800 hover:bg-sky-600 rounded text-sm font-medium text-gray-300 hover:text-white transition-colors">Asymmetric Decode</a>
     </div>
   </nav>
@@ -204,6 +205,18 @@
               symmetric FP8 keys where they are quality-admissible (robust-key Llama/Mistral/Qwen3), asymmetric K16/V8 where
               they are not (Qwen2/2.5).
             </p>
+          </div>
+
+          <div className="card rounded-xl p-6 mb-8 border-l-4" style={{borderLeftColor:C.green}}>
+            <h3 className="font-semibold text-green-400 mb-2">LowRAM vs K16/V8</h3>
+            <p className="text-gray-300 text-[15px] leading-relaxed mb-3">
+              At half the original value bytes, <strong>K16/V8 won the quality comparison</strong> against our
+              LowRAM-style predictor on Qwen3-8B, Qwen2.5-7B and Llama-3.1-8B-Instruct.
+              This separate 8K WikiText-2 test measured value quality and fitting time, not full-system speed.
+            </p>
+            <a href="asymmetric-lowram.html" className="text-green-300 hover:underline">
+              See what was tested, who won, and the comparison charts &rarr;
+            </a>
           </div>
 
           {/* 1. recovery pareto */}
