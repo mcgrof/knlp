@@ -25,6 +25,10 @@ ordered so that each group of N takes its files from different block
 devices where it can. The model must then fit in one GPU with room for
 N shards. Spread the shards first with multi_drive.py, which also checks
 that each directory sits on a drive that can do DMA-BUF reads.
+--files-per-rank N does the same through ParallelLoader itself, for a
+fastsafetensors whose ParallelLoader takes files_per_rank: it is the
+path an engine such as vLLM would use, tensors are still copied into
+the parameters one by one, and the next batch overlaps the copies.
 
 Two ways to use the loaded tensors. An engine such as vLLM copies each
 tensor into its own parameters, so where the loader put the tensor does
@@ -313,6 +317,9 @@ def worker(args):
     elif args.files_at_once > 1:
         out["copier"] = load_groups(args, files, device, params, copier_class_of)
     else:
+        extra = {}
+        if args.files_per_rank > 1:
+            extra["files_per_rank"] = args.files_per_rank
         pl = ParallelLoader(
             pg=SingleGroup(),
             hf_weights_files=files,
@@ -320,6 +327,7 @@ def worker(args):
             use_tqdm_on_load=False,
             device=str(device),
             nogds=nogds,
+            **extra,
         )
         if copier_class_of is not None:
             out["copier"] = copier_class_of(pl.loader.copier_constructor).__name__
@@ -518,6 +526,7 @@ def run_trial(args, reader, ref):
     cmd = [sys.executable, os.path.abspath(__file__), "--worker", reader]
     cmd += ["--device", args.device] + (["--ref", ref] if ref else [])
     cmd += ["--files-at-once", str(args.files_at_once)]
+    cmd += ["--files-per-rank", str(args.files_per_rank)]
     cmd += ["--in-place"] if args.in_place else []
     r = subprocess.run(cmd + args.files, env=env, capture_output=True, text=True)
     line = next(
@@ -555,6 +564,15 @@ def main():
         "loads on one GPU)",
     )
     ap.add_argument(
+        "--files-per-rank",
+        type=int,
+        default=1,
+        metavar="N",
+        help="pass files_per_rank=N to ParallelLoader, so it reads N shards "
+        "per batch, taken from different drives where possible (needs a "
+        "fastsafetensors that has the option)",
+    )
+    ap.add_argument(
         "--in-place",
         action="store_true",
         help="keep the loader's tensors instead of copying them into "
@@ -574,8 +592,14 @@ def main():
 
     if args.files_at_once < 1:
         ap.error("--files-at-once must be at least 1")
+    if args.files_per_rank < 1:
+        ap.error("--files-per-rank must be at least 1")
+    if args.files_per_rank > 1 and (args.files_at_once > 1 or args.in_place):
+        ap.error(
+            "--files-per-rank cannot be combined with --files-at-once or --in-place"
+        )
     args.files = shard_files(args.model)
-    if args.files_at_once > 1:
+    if args.files_at_once > 1 or args.files_per_rank > 1:
         args.files = interleave_by_device(args.files)
     readers = [r.strip() for r in args.readers.split(",") if r.strip()]
     report = {
@@ -590,6 +614,7 @@ def main():
             "bytes": sum(os.path.getsize(f) for f in args.files),
         },
         "files_at_once": args.files_at_once,
+        "files_per_rank": args.files_per_rank,
         "in_place": args.in_place,
         "drives": sorted({whole_disk(f) for f in args.files}),
         "storage": {Path(f).name: storage_info(f) for f in args.files},
