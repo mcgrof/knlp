@@ -602,7 +602,7 @@ def cmd_cut(args):
                 "batch_same_top": alone,
                 "batch_largest": round(apart, 3),
             }
-            assert all(alone) and apart <= 2.0, entry["files"]["cart"]
+            assert all(alone) and apart <= args.batch_tol, entry["files"]["cart"]
             print(
                 "CART",
                 p.patient_id,
@@ -668,7 +668,7 @@ def cmd_cut(args):
                 apart = max(apart, float((one - batch[0][j]).abs().max()))
             got["batch_same_top"] = alone
             got["batch_largest"] = round(apart, 3)
-            assert min(same) >= 0.9 and all(alone) and apart <= 2.0, got
+            assert min(same) >= 0.9 and all(alone) and apart <= args.batch_tol, got
             print(
                 "CUT",
                 p.patient_id,
@@ -988,6 +988,13 @@ def main():
         "--window", default="0", help="0, a row count, or 2%%"
     )
     sub.choices["cut"].add_argument("--coder", default=CODER, choices=sorted(H.CODERS))
+    sub.choices["cut"].add_argument(
+        "--batch-tol",
+        type=float,
+        default=2.0,
+        help="largest logit gap allowed between the batch sampler and one "
+        "prompt alone on the same store; the top-1 token must agree anyway",
+    )
     p = sub.choices["answer"]
     p.add_argument("--stores", default="", help="cut output; none: no record")
     p.add_argument("--layers", default="", help="a cut of the store, cart, or full")
