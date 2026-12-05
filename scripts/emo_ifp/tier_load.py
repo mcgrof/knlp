@@ -46,10 +46,18 @@ own router picks, so the output stays that of the full model. A guess
 replaces a least recently used slot, so a wrong guess can cost a
 fetch. The added time includes the cost of the guess.
 
+With --batch B the store decodes B requests together. A layer then
+needs, before it runs, the union of the experts its router picks for
+the B tokens of the step, so an arm needs at least B times the routed
+experts per token in slots. The prompts of a batch are cut to the
+length of the shortest (their last tokens are kept), and times are
+per step of B tokens. --mix fills a batch from all domains in turn.
+
 Usage:
     tier_load.py MODEL_DIR OUT_DIR --configs TUNED.json \
         --single-dir DIR --domain NAME ITEMS.json --resident NAME POOL.json \
-        --arm S D M [A] [--arm ...] [--requests 16] [--tokens 96]
+        --arm S D M [A] [--arm ...] [--requests 16] [--tokens 96] \
+        [--batch 1] [--mix]
 
 M of -1 puts every expert outside the GPU set in host memory. A is the
 number of layers of read-ahead (default 0).
@@ -93,7 +101,7 @@ class Tier:
             for _ in store.layers
         ]
         self.lay = [None] * store.nl
-        self.h = self.d = 0
+        self.h = self.d = self.n = 0
         self.drive_s = 0.0
 
     def _reap(self, uds):
@@ -194,6 +202,7 @@ class Tier:
         slot, last = st["slot"], st["last"]
         miss = [e for e in ids if e not in slot]
         want = set(ids)
+        self.n += len(ids)
         if self.A:
             for j, guess in self.pred[li].items():
                 self.rec[j] += len(guess & want)
@@ -275,7 +284,20 @@ def main():
     )
     ap.add_argument("--requests", type=int, default=16, help="per domain")
     ap.add_argument("--tokens", type=int, default=96)
-    ap.add_argument("--warmup", type=int, default=1, help="untimed requests")
+    ap.add_argument("--warmup", type=int, default=1, help="untimed batches")
+    ap.add_argument(
+        "--batch",
+        type=int,
+        default=1,
+        help="requests decoded together; a layer then needs the union "
+        "of the experts its router picks for them",
+    )
+    ap.add_argument(
+        "--mix",
+        action="store_true",
+        help="fill a batch from all domains in turn, not from one; the "
+        "profile is then the one of the first request of the batch",
+    )
     ap.add_argument("--host-ms", type=float, default=0.46)
     ap.add_argument("--drive-ms", type=float, default=1.7)
     args = ap.parse_args()
@@ -291,14 +313,17 @@ def main():
     m0 = layers[0].mlp
     n_routed = m0.num_routed
     k = m0.top_k - m0.num_shared
-    T = args.tokens
+    T, B = args.tokens, args.batch
     full = [(l.mlp.w13.data, l.mlp.w2.data) for l in layers]
     expert_bytes = full[0][0][0].nbytes + full[0][1][0].nbytes
     if any(len(a) not in (3, 4) for a in args.arm):
         ap.error("--arm takes S D M [A]")
     args.arm = [tuple(a) + (0,) * (4 - len(a)) for a in args.arm]
     for S, D, M, A in args.arm:
-        assert S >= 0 and D >= k and S + D <= n_routed and 0 <= A < nl, (S, D, A)
+        assert S >= 0 and S + D <= n_routed and 0 <= A < nl, (S, D, A)
+        # A layer can route one step to k experts per request.
+        assert D >= k * B, f"{D} slots cannot hold {k} experts of {B} requests"
+        assert not A or B == 1, "read-ahead is for a batch of one"
     store = SlotStore(
         args.single_dir,
         {},
@@ -349,7 +374,8 @@ def main():
             # The routed experts, as FusedEmoMoe.route() picks them.
             tier = live["tier"]
             p = torch.softmax(out[:, :n_routed], dim=1, dtype=torch.float)
-            pick = torch.topk(p, k, dim=-1).indices[:1]
+            assert len(out) == B, (len(out), B)
+            pick = torch.topk(p, k, dim=-1).indices
             rows = []
             # Read-ahead guess: the router of a later layer, applied to
             # the input of this layer's router.
@@ -362,8 +388,9 @@ def main():
                 pick = torch.cat([pick, torch.topk(p, k, dim=-1).indices])
             ids = pick.tolist()
             if tier is not None:
-                tier.need(li, ids[0], live["t"])
-                for lj, guess in zip(far, ids[1:]):
+                now = ids[0] if B == 1 else sorted({e for r in ids for e in r})
+                tier.need(li, now, live["t"])
+                for lj, guess in zip(far, ids[B:]):
                     tier.ahead(lj, lj - li, guess, live["t"])
 
         return hook
@@ -391,23 +418,23 @@ def main():
                     raise RuntimeError(f"layer {li} expert {e}: slot {s} differs")
 
     @torch.no_grad()
-    def decode(prompt, cont, tier, mode, dom):
-        """Return logits [T, V], ms per decode step, fetches per step."""
+    def decode(prompts, conts, tier, mode, dom):
+        """Return logits [T, B, V], ms per decode step, fetches per step."""
         use_full()
         live.update(mode=None, tier=None)
-        out = model(input_ids=torch.tensor([prompt], device="cuda"), use_cache=True)
+        out = model(input_ids=torch.tensor(prompts, device="cuda"), use_cache=True)
         past = out.past_key_values
-        lg = [out.logits[0, -1].float()]
+        lg = [out.logits[:, -1].float()]
         if tier is not None:
             tier.seed(order[dom])
             use_slots(tier)
         live.update(mode=mode, tier=tier)
-        ms, hs, ds, dw, pf = [], [], [], [], []
+        ms, hs, ds, dw, pf, un = [], [], [], [], [], []
         for t in range(T - 1):
-            x = torch.tensor([[cont[t]]], device="cuda")
+            x = torch.tensor([[c[t]] for c in conts], device="cuda")
             live["t"] = t
             if tier is not None:
-                tier.h = tier.d = tier.ph = tier.pd = tier.used = 0
+                tier.h = tier.d = tier.n = tier.ph = tier.pd = tier.used = 0
                 tier.drive_s = 0.0
             torch.cuda.synchronize()
             t0 = time.perf_counter()
@@ -415,8 +442,9 @@ def main():
             torch.cuda.synchronize()
             ms.append((time.perf_counter() - t0) * 1e3)
             past = o.past_key_values
-            lg.append(o.logits[0, -1].float())
+            lg.append(o.logits[:, -1].float())
             if tier is not None:
+                un.append(tier.n)
                 hs.append(tier.h)
                 ds.append(tier.d)
                 dw.append(tier.drive_s * 1e3)
@@ -426,11 +454,13 @@ def main():
         if tier is not None:
             verify(tier)
         use_full()
-        return torch.stack(lg), ms, hs, ds, dw, pf
+        return torch.stack(lg), ms, hs, ds, dw, pf, un
 
-    def nll(logits, target):
+    def nll(logits, targets):
+        """logits [T, B, V], targets [B][T]: loss per token [T, B]."""
         lp = torch.log_softmax(logits, dim=-1)
-        return -lp[torch.arange(len(target)), torch.tensor(target).cuda()]
+        tg = torch.tensor(targets, device="cuda").T
+        return -lp.gather(-1, tg[..., None])[..., 0]
 
     store.owner = None
     tiers = {}
@@ -439,43 +469,77 @@ def main():
         tiers[name] = Tier(store, n_routed, S, D, M, A)
     arms = ["plain", "resident"] + list(tiers)
     rows = []
-    for di, d in enumerate(doms):
-        nxt = doms[(di + 1) % len(doms)]
-        for kk in range(args.requests):
-            it = items[d][kk]
-            prompt = ids_of(it["context"])
-            for c in ("same", "shift"):
+    # A batch: a label, the domain of its profile, its requests.
+    if args.mix:
+        flat = [(d, kk) for kk in range(args.requests) for d in doms]
+        groups = [
+            ("mixed", flat[i][0], flat[i : i + B]) for i in range(0, len(flat), B)
+        ]
+    else:
+        groups = [
+            (d, d, [(d, kk) for kk in range(i, i + B)])
+            for d in doms
+            for i in range(0, args.requests - B + 1, B)
+        ]
+    groups = [g for g in groups if len(g[2]) == B]
+    kept = []
+    for gi, (label, pd, members) in enumerate(groups):
+        # Requests of one batch need prompts of one length: keep the
+        # last tokens of each, as many as the shortest prompt has.
+        prompts = [ids_of(items[d][kk]["context"]) for d, kk in members]
+        short = min(len(x) for x in prompts)
+        kept.append(short * B / sum(len(x) for x in prompts))
+        prompts = [x[-short:] for x in prompts]
+        for c in ("same", "shift"):
+            conts = []
+            for d, kk in members:
+                it = items[d][kk]
+                nxt = doms[(doms.index(d) + 1) % len(doms)]
                 other = items[d][kk + 1] if c == "same" else items[nxt][kk]
                 text = it["choices"][it["gold"]] + "\n\n" + other["context"]
                 cont = ids_of(text)[:T]
                 assert len(cont) == T, (d, kk, c, len(cont))
-                row = {"domain": d, "cont": c, "id": it["id"], "arms": {}}
-                if kk < args.warmup and di == 0:
-                    for a in arms:
-                        decode(prompt, cont, tiers.get(a), a != "plain" or None, d)
-                    for t in tiers.values():
-                        t.rec, t.recn = [0] * (t.A + 1), [0] * (t.A + 1)
-                ref = None
+                conts.append(cont)
+            row = {
+                "domain": label,
+                "cont": c,
+                "id": [items[d][kk]["id"] for d, kk in members],
+                "arms": {},
+            }
+            if gi < args.warmup:
                 for a in arms:
-                    logits, ms, hs, ds, dw, pf = decode(
-                        prompt, cont, tiers.get(a), None if a == "plain" else a, d
-                    )
-                    v = nll(logits, cont)
-                    r = {"ms": ms, "nll": float(v.mean())}
-                    if a == "plain":
-                        ref, ref_v, ref_top = logits, v, logits.argmax(-1)
-                    else:
-                        r["max_logit_diff"] = float((logits - ref).abs().max())
-                        r["max_nll_diff"] = float((v - ref_v).abs().max())
-                        r["top_same"] = int((logits.argmax(-1) == ref_top).sum())
-                    if a in tiers:
-                        r.update(host=hs, drive=ds, drive_wait_ms=dw)
-                        if tiers[a].A:
-                            r["ahead"] = pf
-                    row["arms"][a] = r
-                    del logits
-                rows.append(row)
-        print(f"{d}: {args.requests} requests done", flush=True)
+                    decode(prompts, conts, tiers.get(a), a != "plain" or None, pd)
+                for t in tiers.values():
+                    t.rec, t.recn = [0] * (t.A + 1), [0] * (t.A + 1)
+            ref = None
+            for a in arms:
+                logits, ms, hs, ds, dw, pf, un = decode(
+                    prompts, conts, tiers.get(a), None if a == "plain" else a, pd
+                )
+                v = nll(logits, conts)
+                r = {"ms": ms, "nll": float(v.mean())}
+                if a == "plain":
+                    ref, ref_v, ref_top = logits, v, logits.argmax(-1)
+                else:
+                    r["max_logit_diff"] = float((logits - ref).abs().max())
+                    r["max_nll_diff"] = float((v - ref_v).abs().max())
+                    r["top_same"] = int((logits.argmax(-1) == ref_top).sum())
+                if a in tiers:
+                    r.update(host=hs, drive=ds, drive_wait_ms=dw, routed=un)
+                    if tiers[a].A:
+                        r["ahead"] = pf
+                row["arms"][a] = r
+                del logits
+            rows.append(row)
+        print(f"batch {gi + 1} of {len(groups)} ({label}) done", flush=True)
+    res.update(batch=B, mixed=args.mix, prompt_tokens_kept=statistics.mean(kept))
+    unit = "token" if B == 1 else f"step of {B} tokens"
+    print(
+        f"batch {B}{' mixed' if args.mix else ''}: kept "
+        f"{res['prompt_tokens_kept']:.3f} of the prompt tokens; peak GPU memory "
+        f"{torch.cuda.max_memory_allocated() / 2**30:.1f} GiB",
+        flush=True,
+    )
 
     summary = {}
     for c in ("same", "shift"):
@@ -489,7 +553,7 @@ def main():
             "resident_ms_p99": quantile(base, 0.99),
         }
         print(
-            f"{c}: plain {s['plain_ms_mean']:.2f} ms per token, with the "
+            f"{c}: plain {s['plain_ms_mean']:.2f} ms per {unit}, with the "
             f"routing hook {s['resident_ms_mean']:.2f} (p99 "
             f"{s['resident_ms_p99']:.2f})",
             flush=True,
@@ -521,7 +585,12 @@ def main():
                 "max_logit_diff": max(r["arms"][a]["max_logit_diff"] for r in sel),
                 "max_nll_diff": max(r["arms"][a]["max_nll_diff"] for r in sel),
                 "top_same": sum(r["arms"][a]["top_same"] for r in sel),
-                "tokens": T * len(sel),
+                "tokens": T * B * len(sel),
+                # Distinct experts a layer routes to in one step.
+                "routed_per_layer_step": statistics.mean(
+                    x for r in sel for x in r["arms"][a]["routed"]
+                )
+                / nl,
             }
             if tiers[a].A:
                 pf = [x for r in sel for x in r["arms"][a]["ahead"]]
@@ -549,9 +618,10 @@ def main():
                 )
             s[a] = v
             print(
-                f"  {a}: added {v['added_ms_mean']:.2f} ms per token (p50 "
+                f"  {a}: {v['routed_per_layer_step']:.1f} experts per layer and "
+                f"step; added {v['added_ms_mean']:.2f} ms per {unit} (p50 "
                 f"{v['added_ms_p50']:.2f}, p99 {v['added_ms_p99']:.2f}, max "
-                f"{v['added_ms_max']:.2f}); fetches per token {v['host_fetches_per_token']:.2f} "
+                f"{v['added_ms_max']:.2f}); fetches per {unit} {v['host_fetches_per_token']:.2f} "
                 f"host, {v['drive_fetches_per_token']:.2f} drive; projected "
                 f"{v['projected_ms_mean']:.2f} (p99 {v['projected_ms_p99']:.2f}); "
                 f"fit {fit[0]:.3f} ms per host fetch, {fit[1]:.3f} per drive "
