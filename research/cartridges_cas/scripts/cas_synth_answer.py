@@ -30,9 +30,11 @@ cartridges tree, does not recover vocabulary ids from a logprobs reply
 to a single token — a silent hard-label dataset. The July token-id patch
 that fixed this for vLLM 0.28 is not in the public tree and does not fit
 vLLM's newer response shape anyway. So we parse the reply here: each
-position carries the chosen token and its top-k alternatives with real
-byte-level-BPE token strings, which the model's own tokenizer maps back
-to ids with `convert_tokens_to_ids`. The result is the genuine top-k the
+position carries the chosen token and its top-k alternatives. The
+request asks vLLM for them as ids (`return_tokens_as_token_ids`, each
+string `token_id:N`), because the token strings vLLM returns changed
+from byte-level-BPE pieces to decoded text in later versions, and
+decoded text does not map back to ids. The result is the genuine top-k the
 distillation objective is meant to see, written through the library's own
 `write_conversations` so the on-disk COO layout matches every other
 dataset the trainer consumes.
@@ -98,26 +100,33 @@ def tokenizer():
     return _TOK
 
 
+def token_id(tok, s):
+    """`token_id:N` from return_tokens_as_token_ids, else a BPE piece."""
+    if s.startswith("token_id:"):
+        return int(s[len("token_id:") :])
+    return tok.convert_tokens_to_ids(s)
+
+
 def parse_answer(content):
     """vLLM logprobs.content -> (assistant token_ids, FlatTopLogprobs).
 
     content is the per-position list: each entry has the chosen token, its
-    logprob, and up to NUM_TOP_LOGPROBS alternatives, all as byte-level-BPE
-    token strings. convert_tokens_to_ids maps those strings to ids; a value
-    the vocab does not know comes back as None and fails the run loudly
+    logprob, and up to NUM_TOP_LOGPROBS alternatives, as `token_id:N`
+    strings (or byte-level-BPE pieces from an older vLLM). A value that
+    does not map to an id comes back as None and fails the run loudly
     rather than silently poisoning a target row."""
     tok = tokenizer()
     token_ids = []
     idx, ids, logps = [], [], []
     for i, pos in enumerate(content):
-        cid = tok.convert_tokens_to_ids(pos["token"])
+        cid = token_id(tok, pos["token"])
         assert cid is not None and cid >= 0, f"chosen token {pos['token']!r} has no id"
         token_ids.append(int(cid))
         alts = pos.get("top_logprobs") or [
             {"token": pos["token"], "logprob": pos["logprob"]}
         ]
         for alt in alts:
-            aid = tok.convert_tokens_to_ids(alt["token"])
+            aid = token_id(tok, alt["token"])
             assert aid is not None and aid >= 0, f"alt token {alt['token']!r} has no id"
             idx.append(i)
             ids.append(int(aid))
@@ -142,6 +151,8 @@ async def answer_one(client, rec):
         "max_tokens": MAX_COMPLETION,
         "logprobs": True,
         "top_logprobs": NUM_TOP_LOGPROBS,
+        # ids, not strings: newer vLLM returns decoded text, not BPE pieces
+        "return_tokens_as_token_ids": True,
         # the paper thinks; our old runs mostly did not
         "chat_template_kwargs": {"enable_thinking": True},
     }
