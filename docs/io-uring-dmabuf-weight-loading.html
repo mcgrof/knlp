@@ -21,18 +21,19 @@
 </nav></header>
 <main id="content">
 <div class="hero">
-<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 4 December 2026</span>
+<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 5 December 2026</span>
 <h1>Loading model weights straight into GPU memory</h1>
 <p class="lead"><strong>fastsafetensors can read a model from NVMe
 straight into GPU memory, with no copy through host memory, and vLLM
 serves the same output with it.</strong> The fastsafetensors maintainers
 welcomed the DMA-BUF copier in <a href="https://github.com/foundation-model-stack/fastsafetensors/issues/139">issue #139</a> and asked for a pull request; we
 are preparing it. It is tested on one AMD GPU and one NVIDIA data-center
-GPU, each with one NVMe drive. On one drive it loads no faster than the
-existing reader once a Linux command limit is lifted, but it uses a fifth
-or less of the host CPU time. The gain we expect needs several drives
-per GPU, and that is the result we most need from you, together with
-arm64 hosts.</p>
+GPU. On one drive it loads no faster than the existing reader once a
+Linux command limit is lifted, but it uses a fifth or less of the host
+CPU time. <strong>On two drives it loaded 2.1 times faster</strong>, at 93%
+of the two drives' combined rate, from one process
+(<a href="#two-drives">results</a>). We most need results with more
+drives, NVIDIA hosts with several drives, and arm64 hosts.</p>
 <nav class="toc" aria-label="On this page"><a href="#what">What we built</a><a href="#upstream">Upstream status</a><a href="#tested">What we tested</a><a href="#results">Results</a><a href="#untested">Not tested yet</a><a href="#value">Why it matters at scale</a><a href="#test">Test it on your hardware</a><a href="#send">Send us your results</a></nav>
 </div>
 
@@ -368,6 +369,50 @@ the copier gives the same layout as <code>nogds</code> at no extra load
 time. This agrees with the rule in <a href="#what">what we built</a>:
 leave the alignment unset for vLLM, which copies the weights, and set
 4096 when you compute on the loaded tensors in place.</p>
+<h3 id="two-drives">On two drives</h3>
+<p>The copier's case is several drives feeding one GPU, so we split the
+checkpoint over two drives on the AMD host. Both are consumer PCIe Gen4
+x4 NVMe SSDs with 512-byte logical blocks and MDTS 9 (2 MiB per
+command): the 4 TB-class drive from the runs above, on a CPU root port,
+and a 1 TB-class drive behind the chipset, the only chipset drive in
+use. Each has its own XFS file system and holds two of the four shards,
+and a directory of links ties them together. The kernel ran with the
+128 KiB limit lifted, so both readers got 2 MiB commands on both drives.
+We used fastsafetensors branch tip
+<a href="https://github.com/mcgrof/fastsafetensors/commit/5145e48"><code>5145e48</code></a>.
+Every trial started with an empty page cache, and the first trial of
+each case matched all 339 tensors to the file bytes. fio, reading the
+same files with 2 MiB direct reads, gives the ceiling: 7.44 GB/s from
+the first drive, 6.56 GB/s from the second and 12.92 GB/s from both.</p>
+<div class="scroll"><table>
+<caption>Qwen2.5-7B (15.2 GB) on one and two Gen4 drives, 128 KiB limit lifted, three trials per reader, one process</caption>
+<thead><tr><th scope="col">Case</th><th scope="col"><code>nogds</code> load time (s)</th><th scope="col">DMA-BUF copier load time (s)</th><th scope="col">Host CPU time, <code>nogds</code> / copier (s)</th></tr></thead>
+<tbody>
+<tr><td>One drive</td><td>2.112 to 2.194 (7.2 GB/s)</td><td>2.113 to 2.145 (7.2 GB/s)</td><td>1.79 to 2.47 / 0.14</td></tr>
+<tr><td>Two drives, one shard at a time (as vLLM loads)</td><td>2.628 to 2.655 (5.8 GB/s)</td><td class="yes">2.241 to 2.263 (6.8 GB/s)</td><td>3.88 to 4.13 / 0.14 to 0.15</td></tr>
+<tr><td>Two drives, two shards at once</td><td>2.673 to 2.691 (5.7 GB/s)</td><td class="yes">1.256 to 1.331 (12.1 GB/s)</td><td>3.74 to 3.88 / 0.08</td></tr>
+</tbody></table></div>
+<p>Reading two shards at once, the copier loads the model 2.1 times
+faster than <code>nogds</code>, at 93% of fio's rate for both drives,
+with about one fiftieth of the host CPU time. One copier process uses
+both drives: two copier processes, one per drive, reach 12.4 to
+12.5 GB/s together, about the same as one. One <code>nogds</code>
+process does not: it is no faster on two drives than on one. We saw the
+same in an earlier <code>nogds</code> run on another host with two PCIe
+Gen3 x4 drives of about 3.3 GB/s each, where one loader took as long as
+one drive and two loaders read 6.72 GB/s. Here two
+<code>nogds</code> processes, one per drive, reach 9.1 GB/s.</p>
+<p>Part of the gap is a <code>nogds</code> slowdown on the second drive
+that we have not traced. Alone, <code>nogds</code> reads that drive at
+4.7 GB/s with about 3 s of host CPU time, where the copier reads it at
+6.1 to 6.3 GB/s and fio at 6.56 GB/s. Direct reads work on both file
+systems, so <code>nogds</code> is not falling back to buffered reads.
+That slowdown lowers every two-drive <code>nogds</code> number. Against
+<code>nogds</code> at its best, two processes, the copier from one
+process still reads 1.33 times faster. vLLM's loading loop reads one
+shard at a time, so it uses one drive at a time and sees only the 15%
+of the second row; the 2.1 times needs a loader that reads several
+shards at once.</p>
 <p>The <a href="io-uring-dmabuf-weight-io-sizes.html">read-size page</a>
 traces what each loader asks the kernel for, next to the NVMe commands,
 for four checkpoints and for single-expert fetches. It also shows how
@@ -412,7 +457,7 @@ correctly on it.</li>
 <tbody>
 <tr><td>NVIDIA data-center GPUs</td><td>One run on an Ampere GPU with the open kernel modules: correct, a fifth of the host CPU time, 9% slower than <code>nogds</code> on a Gen3 drive whose MDTS limits every command to 128 KiB (<a href="#nvidia">results</a>). Not run on a drive with larger commands, on several drives, or on newer GPU generations. GPUs older than Turing cannot export</td><td>The main deployment target</td></tr>
 <tr><td>arm64 hosts</td><td>The io_uring rings use acquire and release ordering for arm64; not run</td><td>Grace-based systems use arm64</td></tr>
-<tr><td>More than one drive</td><td>Copier not run; the tools are ready (<a href="#several-drives">below</a>). With <code>nogds</code> and two PCIe Gen3 x4 drives of about 3.3 GB/s each, one loader reading a shard from each drive at once took as long as one drive. Two loaders in separate processes read 6.72 GB/s, the two drives' full rate</td><td>This is where the value is; see below</td></tr>
+<tr><td>More than two drives</td><td>Two Gen4 drives on the AMD host: the copier loads 2.1 times faster than <code>nogds</code> from one process (<a href="#two-drives">results</a>). Three or more drives, and several drives on NVIDIA, not run; the tools are ready (<a href="#several-drives">below</a>)</td><td>This is where the value is; see below</td></tr>
 <tr><td>Several GPUs (tensor parallel)</td><td>Device selection is fixed for every GPU index; not run</td><td>Large models use several GPUs</td></tr>
 <tr><td>PCIe Gen5 drives and GPUs</td><td>Not run</td><td>Twice the bandwidth per drive and per GPU link</td></tr>
 <tr><td>ext4</td><td>A contributor ran the kernel path and the copier's DMA-BUF unit tests on ext4 with the RFC patches; no checkpoint load yet</td><td>A common file system</td></tr>
@@ -424,7 +469,9 @@ correctly on it.</li>
 <section id="value">
 <h2>Why it matters at scale</h2>
 <p><strong>On one 7 GB/s drive, every reader waits for the drive. The 3%
-gain above is not the reason for this work.</strong> The reason is cost.
+gain above is not the reason for this work.</strong> On two drives the
+copier was 2.1 times faster (<a href="#two-drives">results</a>); the
+projection below is about many more. The reason is cost.
 NVMe bandwidth is cheap to add: put more drives in the server. GPU time
 is expensive, and it costs more on each new GPU generation. A GPU that
 waits for weights does no work, and every load that waits on storage
@@ -453,8 +500,12 @@ twice: the drive writes it, and the GPU reads it. At 112 GB/s that is
 about 224 GB/s of host memory traffic, plus pinned buffers and threads,
 on a host that also serves requests. With the DMA-BUF copier, the drive
 writes into GPU memory directly. When the drive and the GPU are below the
-same PCIe switch, the data does not go to the CPU at all. We do not know
-yet at what rate the host copy becomes the limit. A multi-drive,
+same PCIe switch, the data does not go to the CPU at all. On two Gen4
+drives one copier process reached 93% of the drives' combined rate,
+while <code>nogds</code> reached 5.7 GB/s from one process and 9.1 GB/s
+from two. A <code>nogds</code> slowdown on one of the drives that we have
+not traced is part of that gap, so we do not know yet at what rate the
+host copy itself becomes the limit. A multi-drive,
 multi-GPU comparison of <code>nogds</code> and the DMA-BUF copier that also
 records host memory bandwidth will answer that. It is the most useful
 result you can send us.</p>
@@ -523,9 +574,9 @@ spreads the shards and builds a model directory of links. Run the
 benchmark on that directory with <code>--files-at-once 2</code>: vLLM's
 loading loop reads one shard at a time on one GPU, so without it only
 one drive works at a time. With <code>nogds</code>, even
-<code>--files-at-once 2</code> did not keep two drives busy in our run
-(see <a href="#untested">not tested yet</a>); compare it with two
-benchmark processes, one per drive. Lift the 128 KiB limit on ordinary NVMe
+<code>--files-at-once 2</code> did not keep two drives busy in our runs,
+while the copier did (see <a href="#two-drives">on two drives</a>);
+compare it with two benchmark processes, one per drive. Lift the 128 KiB limit on ordinary NVMe
 commands first, as <a href="#clamp-lifted">described above</a>, or the
 comparison measures that limit instead of the host copy. The
 <a href="https://github.com/mcgrof/knlp/blob/main/scripts/weight_io/README.md#testing-several-drives">README</a>
