@@ -194,9 +194,12 @@ GPU, and the links that several drives share. A shared link caps the
 drives below it: four drives behind one PCIe Gen4 x4 uplink cannot
 deliver more than about 7.9 GB/s together.
 
-`--files-at-once N` matters. fastsafetensors' `ParallelLoader` on one
-GPU reads one shard at a time, so it keeps one drive busy however the
-shards are spread. With `--files-at-once N` the benchmark hands N
+`--files-at-once N` matters with the released fastsafetensors. Its
+`ParallelLoader` on one GPU asks for one shard at a time, and its
+readers then keep one drive busy however the shards are spread. Readers
+that return a shard while its reads are in flight, and read each
+drive's files in order, let `ParallelLoader` read the next shard on
+another drive meanwhile, without this option. With `--files-at-once N` the benchmark hands N
 shards at a time to one `SafeTensorsFileLoader`, which submits the
 reads of all N before it waits for any; the shards are ordered so that
 each group comes from different drives. The GPU must hold the model

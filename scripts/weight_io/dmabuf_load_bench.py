@@ -16,8 +16,11 @@ iterator does on one GPU and copies each tensor into a preallocated
 parameter, as vLLM's model loader does. The model must fit in one GPU
 with room for two shards.
 
-Several drives. ParallelLoader on one GPU reads one shard at a time, so
-it keeps only one drive busy however the shards are spread. With
+Several drives. ParallelLoader on one GPU asks for one shard at a time.
+With the released fastsafetensors readers that keeps only one drive
+busy however the shards are spread; readers that return a shard while
+its reads are in flight, and read each drive's files in order, let
+ParallelLoader read the next shard on another drive meanwhile. With
 --files-at-once N the worker instead hands N shards at a time to one
 SafeTensorsFileLoader, which submits the reads of all N before it waits
 for any, and then copies their tensors into the parameters. Shards are

@@ -34,7 +34,9 @@ CPU time. <strong>On two drives, reading two shards at once, one copier
 process reached 93% of the drives' combined rate</strong>: 2.1 times
 faster than the released <code>nogds</code> reader, and 1.2 to 1.3 times
 faster than <code>nogds</code> with a reader fix we found on the way,
-with about a sixteenth of its host CPU time
+with about a sixteenth of its host CPU time. After a further copier
+change, vLLM's current loading loop, one shard at a time, gets that
+gain with no new option
 (<a href="#two-drives">results</a>). We most need results with more
 drives, NVIDIA hosts with several drives, and arm64 hosts.</p>
 <nav class="toc" aria-label="On this page"><a href="#what">What we built</a><a href="#upstream">Upstream status</a><a href="#tested">What we tested</a><a href="#results">Results</a><a href="#untested">Not tested yet</a><a href="#value">Why it matters at scale</a><a href="#test">Test it on your hardware</a><a href="#send">Send us your results</a></nav>
@@ -417,10 +419,11 @@ and to take requests from the queues in turn. Files on different drives
 are now read at the same time, and files on one drive keep their order.
 We also added a <code>ParallelLoader</code> option,
 <code>files_per_rank</code>, that puts several shards in each batch. The
-copier needs it: it returns a batch only after all of the batch's reads
-finish, so with one shard per batch it still reads one drive at a time.
-Both changes are on a fastsafetensors branch that we have not published
-yet.</p>
+copier as first written needed it: it returned a batch only after all
+of the batch's reads finished, so with one shard per batch it read one
+drive at a time. We changed that too (<a href="#copier-in-flight">below</a>).
+These changes are on a fastsafetensors branch that we have not
+published yet.</p>
 <div class="scroll"><table>
 <caption>Qwen2.5-7B through <code>ParallelLoader</code> with the reader fix, three trials per reader, one process</caption>
 <thead><tr><th scope="col">Case</th><th scope="col"><code>nogds</code> load time (s)</th><th scope="col">DMA-BUF copier load time (s)</th><th scope="col">Host CPU time, <code>nogds</code> / copier (s)</th></tr></thead>
@@ -435,10 +438,37 @@ no new option. One drive does not change: the released reader took 2.098
 to 2.103 s in the same job, run in alternation. The copier with two
 shards per batch is 1.2 to 1.3 times faster than the fixed
 <code>nogds</code>, with about a sixteenth of its host CPU time. So part
-of the earlier 2.1 times came from the reader's queue. To give vLLM's
-current loop the copier's gain without the new option, the copier must
-return a batch while its reads are still in flight, as
-<code>nogds</code> does. We have not done that yet.</p>
+of the earlier 2.1 times came from the reader's queue.</p>
+<p id="copier-in-flight"><strong>The copier with one shard per batch.</strong>
+We then changed the copier to return a batch while its reads are still
+in flight, as <code>nogds</code> does. It returns the tensors' views at
+once, and each tensor waits only for the reads that cover it.
+<code>ParallelLoader</code> reads the next batch on a second thread
+while the current one is used, so two threads now share the copier's
+io_uring ring, under a lock. Views alone were not enough (1.81 to
+2.44 s on two drives). The next shard is often on the same drive as
+the current one, and the drive served the reads of both shards
+interleaved, which delayed the current one. The copier now issues each
+drive's reads in file order, with at most 512 MiB in flight per
+drive.</p>
+<div class="scroll"><table>
+<caption>Qwen2.5-7B through <code>ParallelLoader</code>, copier before and after this change, three trials per reader, one process</caption>
+<thead><tr><th scope="col">Case</th><th scope="col"><code>nogds</code> with the reader fix (s)</th><th scope="col">Copier before (s)</th><th scope="col">Copier now (s)</th><th scope="col">Host CPU time, <code>nogds</code> / copier now (s)</th></tr></thead>
+<tbody>
+<tr><td>One drive, one shard per batch</td><td>2.095 to 2.105 (7.3 GB/s)</td><td>2.117 to 2.150 (7.1 GB/s)</td><td class="yes">2.058 to 2.069 (7.4 GB/s)</td><td>1.76 to 1.85 / 0.02 to 0.03</td></tr>
+<tr><td>Two drives, one shard per batch (as vLLM loads)</td><td>1.619 to 1.628 (9.4 GB/s)</td><td>2.244 to 2.257 (6.8 GB/s)</td><td class="yes">1.282 to 1.284 (11.9 GB/s)</td><td>1.94 to 2.10 / 0.07</td></tr>
+<tr><td>Two drives, <code>files_per_rank=2</code></td><td>1.615 to 1.619 (9.4 GB/s)</td><td>not run</td><td class="yes">1.206 (12.6 GB/s)</td><td>1.91 to 2.02 / 0.04</td></tr>
+</tbody></table></div>
+<p>vLLM's current loop now gets the copier's two-drive gain with no new
+option: 1.27 times faster than the fixed <code>nogds</code>, with
+0.07 s of host CPU time against about 2 s. On one drive the copier is
+3% faster than before. <code>files_per_rank=2</code> is 6% faster
+still: <code>ParallelLoader</code> keeps two batches in flight, so one
+drive sits idle for about 140 ms until the loader asks for the next
+shard on it. The first tensor view of a load waits about 70 ms for the
+reads in flight on its buffer (512 ms when all of the shard's reads
+were in flight); later views do not wait. We have not found which GPU
+runtime call waits.</p>
 <p><strong>Why <code>nogds</code> reads the second drive slowly.</strong>
 Alone, <code>nogds</code> reads the second drive at 4.8 GB/s, where the
 copier reads it at 6.4 to 6.6 GB/s and fio at 6.56 GB/s. That drive is
@@ -501,7 +531,7 @@ correctly on it.</li>
 <tbody>
 <tr><td>NVIDIA data-center GPUs</td><td>One run on an Ampere GPU with the open kernel modules: correct, a fifth of the host CPU time, 9% slower than <code>nogds</code> on a Gen3 drive whose MDTS limits every command to 128 KiB (<a href="#nvidia">results</a>). Not run on a drive with larger commands, on several drives, or on newer GPU generations. GPUs older than Turing cannot export</td><td>The main deployment target</td></tr>
 <tr><td>arm64 hosts</td><td>The io_uring rings use acquire and release ordering for arm64; not run</td><td>Grace-based systems use arm64</td></tr>
-<tr><td>More than two drives</td><td>Two Gen4 drives on the AMD host: from one process, the copier loads 2.1 times faster than the released <code>nogds</code>, and 1.2 to 1.3 times faster than <code>nogds</code> with a reader fix (<a href="#two-drives">results</a>). Three or more drives, and several drives on NVIDIA, not run; the tools are ready (<a href="#several-drives">below</a>)</td><td>This is where the value is; see below</td></tr>
+<tr><td>More than two drives</td><td>Two Gen4 drives on the AMD host: from one process, the copier loads 2.1 times faster than the released <code>nogds</code>, and 1.2 to 1.3 times faster than <code>nogds</code> with a reader fix, also when it loads one shard at a time as vLLM does (<a href="#two-drives">results</a>). Three or more drives, and several drives on NVIDIA, not run; the tools are ready (<a href="#several-drives">below</a>)</td><td>This is where the value is; see below</td></tr>
 <tr><td>Several GPUs (tensor parallel)</td><td>Device selection is fixed for every GPU index; not run</td><td>Large models use several GPUs</td></tr>
 <tr><td>PCIe Gen5 drives and GPUs</td><td>Not run</td><td>Twice the bandwidth per drive and per GPU link</td></tr>
 <tr><td>ext4</td><td>A contributor ran the kernel path and the copier's DMA-BUF unit tests on ext4 with the RFC patches; no checkpoint load yet</td><td>A common file system</td></tr>
@@ -619,8 +649,11 @@ the PCIe links the drives share, and
 <code>multi_drive.py spread --model /models/M --to /mnt/d0 /mnt/d1 --out /models/M-2drives</code>
 spreads the shards and builds a model directory of links. Run the
 benchmark on that directory with <code>--files-at-once 2</code>: vLLM's
-loading loop reads one shard at a time on one GPU, so without it only
-one drive works at a time. With the released <code>nogds</code>, even
+loading loop asks for one shard at a time on one GPU, and with the
+released fastsafetensors only one drive then works at a time. Our
+fastsafetensors branch reads the next shard while the current one is
+used, so there both drives work without the option. With the released
+<code>nogds</code>, even
 <code>--files-at-once 2</code> did not keep two drives busy, because the
 reader finishes one file before it starts the next (see
 <a href="#two-drives">on two drives</a>); compare it with two benchmark
