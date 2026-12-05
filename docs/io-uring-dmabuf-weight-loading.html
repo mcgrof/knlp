@@ -297,7 +297,12 @@ On this one drive, the copier's load-time lead therefore comes from the
 Linux command limit alone. That limit is the default when the IOMMU
 translates device addresses, so the lead is real on such hosts. A host
 that lifts the limit, or runs the IOMMU in passthrough mode where the
-cap does not apply, gets large commands from <code>nogds</code> too. The
+cap does not apply, gets large commands from <code>nogds</code> too.
+<strong>We recommend lifting the limit</strong> on any host that loads
+weights from NVMe: boot a kernel from our branches with
+<code>nvme.lift_dma_opt_clamp=1</code>. Every reader then gets commands
+as large as the drive allows, so a comparison between readers measures
+the readers and not the limit. The
 copier still reads straight into GPU memory with about 130 times fewer
 system calls, and it reads 0.8% fewer bytes from the drive. In a later
 run with the limit lifted, it used 0.13 to 0.14 seconds of host CPU time
@@ -310,12 +315,25 @@ GPU with 40 GB on PCIe Gen4, NVIDIA's open kernel modules with driver
 615.71.09, PyTorch 2.11 with CUDA 12.8, and Linux 7.3-rc2 with the
 DMA-BUF patches and the IOMMU in passthrough mode. The checkpoint was
 again Qwen2.5-7B on XFS, from a different drive: one PCIe Gen3 x4 NVMe
-SSD, 4 TB class, 4 KiB logical blocks, MDTS 5. That drive takes at most
-128 KiB per command, so every reader gets 128 KiB commands and lifting
-the Linux limit changes nothing. Every trial started with an empty page
-cache, and every tensor matched a SHA-256 of the file bytes.</p>
+SSD, 4 TB class, 4 KiB logical blocks. Every trial started with an
+empty page cache, and every tensor matched a SHA-256 of the file
+bytes.</p>
+<p><strong>This drive limits the result.</strong> Its maximum data
+transfer size (MDTS) is 5, so it accepts at most 128 KiB per command.
+That is small for a current drive; the drive in the AMD runs takes
+2 MiB. 128 KiB is also the limit Linux puts on ordinary reads by
+default when the IOMMU translates addresses, and our
+<code>nvme.lift_dma_opt_clamp=1</code> parameter removes that kernel
+limit, as <a href="#clamp-lifted">the section above</a> shows. Here
+the limit is in the drive itself, so no kernel setting can raise it:
+every reader, the copier included, gets 128 KiB commands. On the AMD
+host, the copier's load-time lead came from getting 2 MiB commands
+where <code>nogds</code> got 128 KiB. This drive removes that lead
+before any reader starts, so this run tests whether the copier works
+on NVIDIA and how much CPU time it saves, not how fast it can
+load.</p>
 <div class="scroll"><table>
-<caption>Load into parameters on an NVIDIA data-center GPU, Qwen2.5-7B, four trials per reader, empty page cache</caption>
+<caption>Load into parameters on an NVIDIA data-center GPU, Qwen2.5-7B, one Gen3 drive limited to 128 KiB commands by its MDTS, four trials per reader, empty page cache</caption>
 <thead><tr><th scope="col">Reader</th><th scope="col">Load time (s)</th><th scope="col">Rate</th><th scope="col">Host CPU time (median)</th></tr></thead>
 <tbody>
 <tr><td>fastsafetensors nogds</td><td class="yes">4.559 to 4.563</td><td>3.34 GB/s</td><td>2.59 s</td></tr>
@@ -323,12 +341,14 @@ cache, and every tensor matched a SHA-256 of the file bytes.</p>
 </tbody></table></div>
 <p>The GPU reports DMA-BUF support and the copier exports its memory, so
 the path works on an NVIDIA data-center GPU as it does on AMD. The copier
-uses a fifth of the host CPU time of <code>nogds</code>. On this drive it
-loads 9% slower; <code>nogds</code> reads close to the Gen3 x4 link rate.
-We have not traced the cause. The likely cause is the cost of each
-128 KiB command, which the buffered <code>nogds</code> reads hide. A drive
-that takes larger commands, or several drives, is the useful next test
-on NVIDIA.</p>
+uses a fifth of the host CPU time of <code>nogds</code>. It loads 9%
+slower, and that number belongs to this drive, not to NVIDIA GPUs:
+with every command capped at 128 KiB, <code>nogds</code> already reads
+close to the Gen3 x4 link rate. We have not traced the cause of the 9%.
+The likely cause is the cost of each 128 KiB command, which the
+buffered <code>nogds</code> reads hide. A drive that takes 2 MiB or
+larger commands, on a kernel with the limit lifted, or several drives,
+is the useful next test on NVIDIA.</p>
 <p>We also kept the loaded tensors in place, without a copy into
 parameters, and timed a matrix multiply (<code>F.linear</code>, 1024
 tokens) on the largest weights, in place and on a fresh copy.</p>
@@ -390,7 +410,7 @@ correctly on it.</li>
 <caption>Open questions, and why each one matters</caption>
 <thead><tr><th scope="col">Case</th><th scope="col">Status</th><th scope="col">Why it matters</th></tr></thead>
 <tbody>
-<tr><td>NVIDIA data-center GPUs</td><td>One run on an Ampere GPU with the open kernel modules: correct, a fifth of the host CPU time, 9% slower than <code>nogds</code> on a drive limited to 128 KiB commands (<a href="#nvidia">results</a>). Not run on a drive with larger commands, on several drives, or on newer GPU generations. GPUs older than Turing cannot export</td><td>The main deployment target</td></tr>
+<tr><td>NVIDIA data-center GPUs</td><td>One run on an Ampere GPU with the open kernel modules: correct, a fifth of the host CPU time, 9% slower than <code>nogds</code> on a Gen3 drive whose MDTS limits every command to 128 KiB (<a href="#nvidia">results</a>). Not run on a drive with larger commands, on several drives, or on newer GPU generations. GPUs older than Turing cannot export</td><td>The main deployment target</td></tr>
 <tr><td>arm64 hosts</td><td>The io_uring rings use acquire and release ordering for arm64; not run</td><td>Grace-based systems use arm64</td></tr>
 <tr><td>More than one drive</td><td>Copier not run; the tools are ready (<a href="#several-drives">below</a>). With <code>nogds</code> and two PCIe Gen3 x4 drives of about 3.3 GB/s each, one loader reading a shard from each drive at once took as long as one drive. Two loaders in separate processes read 6.72 GB/s, the two drives' full rate</td><td>This is where the value is; see below</td></tr>
 <tr><td>Several GPUs (tensor parallel)</td><td>Device selection is fixed for every GPU index; not run</td><td>Large models use several GPUs</td></tr>
