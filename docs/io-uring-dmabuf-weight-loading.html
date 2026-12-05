@@ -30,8 +30,11 @@ welcomed the DMA-BUF copier in <a href="https://github.com/foundation-model-stac
 are preparing it. It is tested on one AMD GPU and one NVIDIA data-center
 GPU. On one drive it loads no faster than the existing reader once a
 Linux command limit is lifted, but it uses a fifth or less of the host
-CPU time. <strong>On two drives it loaded 2.1 times faster</strong>, at 93%
-of the two drives' combined rate, from one process
+CPU time. <strong>On two drives, reading two shards at once, one copier
+process reached 93% of the drives' combined rate</strong>: 2.1 times
+faster than the released <code>nogds</code> reader, and 1.2 to 1.3 times
+faster than <code>nogds</code> with a reader fix we found on the way,
+with about a sixteenth of its host CPU time
 (<a href="#two-drives">results</a>). We most need results with more
 drives, NVIDIA hosts with several drives, and arm64 hosts.</p>
 <nav class="toc" aria-label="On this page"><a href="#what">What we built</a><a href="#upstream">Upstream status</a><a href="#tested">What we tested</a><a href="#results">Results</a><a href="#untested">Not tested yet</a><a href="#value">Why it matters at scale</a><a href="#test">Test it on your hardware</a><a href="#send">Send us your results</a></nav>
@@ -377,7 +380,9 @@ command): the 4 TB-class drive from the runs above, on a CPU root port,
 and a 1 TB-class drive behind the chipset, the only chipset drive in
 use. Each has its own XFS file system and holds two of the four shards,
 and a directory of links ties them together. The kernel ran with the
-128 KiB limit lifted, so both readers got 2 MiB commands on both drives.
+128 KiB limit lifted, so the copier's reads went out as 2 MiB commands;
+<code>nogds</code> reads 512 KiB at a time, and each read went out as one
+command.
 We used fastsafetensors branch tip
 <a href="https://github.com/mcgrof/fastsafetensors/commit/5145e48"><code>5145e48</code></a>.
 Every trial started with an empty page cache, and the first trial of
@@ -393,26 +398,65 @@ the first drive, 6.56 GB/s from the second and 12.92 GB/s from both.</p>
 <tr><td>Two drives, two shards at once</td><td>2.673 to 2.691 (5.7 GB/s)</td><td class="yes">1.256 to 1.331 (12.1 GB/s)</td><td>3.74 to 3.88 / 0.08</td></tr>
 </tbody></table></div>
 <p>Reading two shards at once, the copier loads the model 2.1 times
-faster than <code>nogds</code>, at 93% of fio's rate for both drives,
-with about one fiftieth of the host CPU time. One copier process uses
-both drives: two copier processes, one per drive, reach 12.4 to
-12.5 GB/s together, about the same as one. One <code>nogds</code>
-process does not: it is no faster on two drives than on one. We saw the
+faster than the released <code>nogds</code>, at 93% of fio's rate for
+both drives, with about one fiftieth of the host CPU time. One copier
+process uses both drives: two copier processes, one per drive, reach
+12.4 to 12.5 GB/s together, about the same as one. One released
+<code>nogds</code> process does not: it is no faster on two drives than
+on one, and two processes, one per drive, reach 9.1 GB/s. We saw the
 same in an earlier <code>nogds</code> run on another host with two PCIe
-Gen3 x4 drives of about 3.3 GB/s each, where one loader took as long as
-one drive and two loaders read 6.72 GB/s. Here two
-<code>nogds</code> processes, one per drive, reach 9.1 GB/s.</p>
-<p>Part of the gap is a <code>nogds</code> slowdown on the second drive
-that we have not traced. Alone, <code>nogds</code> reads that drive at
-4.7 GB/s with about 3 s of host CPU time, where the copier reads it at
-6.1 to 6.3 GB/s and fio at 6.56 GB/s. Direct reads work on both file
-systems, so <code>nogds</code> is not falling back to buffered reads.
-That slowdown lowers every two-drive <code>nogds</code> number. Against
-<code>nogds</code> at its best, two processes, the copier from one
-process still reads 1.33 times faster. vLLM's loading loop reads one
-shard at a time, so it uses one drive at a time and sees only the 15%
-of the second row; the 2.1 times needs a loader that reads several
-shards at once.</p>
+Gen3 x4 drives of about 3.3 GB/s each.</p>
+<p><strong>Why one <code>nogds</code> process could not use two
+drives.</strong> The <code>nogds</code> reader keeps one queue of read
+requests, and its 16 worker threads finish the reads of one file before
+they start the next. fastsafetensors' <code>ParallelLoader</code>, the
+loader vLLM uses, already asks for the next shard while the current one
+is still being read, so the second drive waited only because of that
+queue. We changed the reader to keep one queue per file system device
+and to take requests from the queues in turn. Files on different drives
+are now read at the same time, and files on one drive keep their order.
+We also added a <code>ParallelLoader</code> option,
+<code>files_per_rank</code>, that puts several shards in each batch. The
+copier needs it: it returns a batch only after all of the batch's reads
+finish, so with one shard per batch it still reads one drive at a time.
+Both changes are on a fastsafetensors branch that we have not published
+yet.</p>
+<div class="scroll"><table>
+<caption>Qwen2.5-7B through <code>ParallelLoader</code> with the reader fix, three trials per reader, one process</caption>
+<thead><tr><th scope="col">Case</th><th scope="col"><code>nogds</code> load time (s)</th><th scope="col">DMA-BUF copier load time (s)</th><th scope="col">Host CPU time, <code>nogds</code> / copier (s)</th></tr></thead>
+<tbody>
+<tr><td>One drive, one shard per batch</td><td>2.096 to 2.104 (7.3 GB/s)</td><td>2.109 to 2.140 (7.2 GB/s)</td><td>1.78 to 1.86 / 0.13 to 0.14</td></tr>
+<tr><td>Two drives, one shard per batch (as vLLM loads)</td><td class="yes">1.618 to 1.623 (9.4 GB/s)</td><td>2.245 to 2.267 (6.8 GB/s)</td><td>1.99 to 2.07 / 0.14 to 0.15</td></tr>
+<tr><td>Two drives, <code>files_per_rank=2</code></td><td>1.614 to 1.623 (9.4 GB/s)</td><td class="yes">1.245 to 1.300 (12.0 GB/s)</td><td>1.91 to 2.04 / 0.11 to 0.12</td></tr>
+</tbody></table></div>
+<p>With the fix, vLLM's current loading loop with <code>nogds</code> loads
+from two drives 1.63 times faster (1.62 s against 2.63 to 2.66 s), with
+no new option. One drive does not change: the released reader took 2.098
+to 2.103 s in the same job, run in alternation. The copier with two
+shards per batch is 1.2 to 1.3 times faster than the fixed
+<code>nogds</code>, with about a sixteenth of its host CPU time. So part
+of the earlier 2.1 times came from the reader's queue. To give vLLM's
+current loop the copier's gain without the new option, the copier must
+return a batch while its reads are still in flight, as
+<code>nogds</code> does. We have not done that yet.</p>
+<p><strong>Why <code>nogds</code> reads the second drive slowly.</strong>
+Alone, <code>nogds</code> reads the second drive at 4.8 GB/s, where the
+copier reads it at 6.4 to 6.6 GB/s and fio at 6.56 GB/s. That drive is
+slow when several readers each read their own part of a file. fio with
+16 jobs reads it at 4.91 GB/s whatever the engine (synchronous reads or
+io_uring), the read size (512 KiB or 2 MiB), the number of jobs (16 or
+32) or the NVMe queues used (all 16, or every job pinned to the CPUs of
+one queue). One io_uring job with 16 or 32 reads in flight reads it at
+6.58 GB/s. The first drive loses only 5% the same way.
+<code>nogds</code>' 16 worker threads behave like fio's 16 jobs, and
+pinning them to one NVMe queue does not help. The copier issues its reads
+from one io_uring and behaves like the single fio job. So this is how
+this drive, or its path through the chipset, serves many readers, not
+<code>nogds</code>' code; other drives may differ either way.
+<code>nogds</code> also used 2.4 to 3.2 s of host CPU on this drive,
+against 0.5 s on the first. Most of the extra is the ROCm runtime
+spinning while it waits for copies to finish; it costs CPU time but does
+not set the speed.</p>
 <p>The <a href="io-uring-dmabuf-weight-io-sizes.html">read-size page</a>
 traces what each loader asks the kernel for, next to the NVMe commands,
 for four checkpoints and for single-expert fetches. It also shows how
@@ -457,7 +501,7 @@ correctly on it.</li>
 <tbody>
 <tr><td>NVIDIA data-center GPUs</td><td>One run on an Ampere GPU with the open kernel modules: correct, a fifth of the host CPU time, 9% slower than <code>nogds</code> on a Gen3 drive whose MDTS limits every command to 128 KiB (<a href="#nvidia">results</a>). Not run on a drive with larger commands, on several drives, or on newer GPU generations. GPUs older than Turing cannot export</td><td>The main deployment target</td></tr>
 <tr><td>arm64 hosts</td><td>The io_uring rings use acquire and release ordering for arm64; not run</td><td>Grace-based systems use arm64</td></tr>
-<tr><td>More than two drives</td><td>Two Gen4 drives on the AMD host: the copier loads 2.1 times faster than <code>nogds</code> from one process (<a href="#two-drives">results</a>). Three or more drives, and several drives on NVIDIA, not run; the tools are ready (<a href="#several-drives">below</a>)</td><td>This is where the value is; see below</td></tr>
+<tr><td>More than two drives</td><td>Two Gen4 drives on the AMD host: from one process, the copier loads 2.1 times faster than the released <code>nogds</code>, and 1.2 to 1.3 times faster than <code>nogds</code> with a reader fix (<a href="#two-drives">results</a>). Three or more drives, and several drives on NVIDIA, not run; the tools are ready (<a href="#several-drives">below</a>)</td><td>This is where the value is; see below</td></tr>
 <tr><td>Several GPUs (tensor parallel)</td><td>Device selection is fixed for every GPU index; not run</td><td>Large models use several GPUs</td></tr>
 <tr><td>PCIe Gen5 drives and GPUs</td><td>Not run</td><td>Twice the bandwidth per drive and per GPU link</td></tr>
 <tr><td>ext4</td><td>A contributor ran the kernel path and the copier's DMA-BUF unit tests on ext4 with the RFC patches; no checkpoint load yet</td><td>A common file system</td></tr>
@@ -470,7 +514,9 @@ correctly on it.</li>
 <h2>Why it matters at scale</h2>
 <p><strong>On one 7 GB/s drive, every reader waits for the drive. The 3%
 gain above is not the reason for this work.</strong> On two drives the
-copier was 2.1 times faster (<a href="#two-drives">results</a>); the
+copier was 2.1 times faster than the released <code>nogds</code> reader,
+and 1.2 to 1.3 times faster than a fixed one
+(<a href="#two-drives">results</a>); the
 projection below is about many more. The reason is cost.
 NVMe bandwidth is cheap to add: put more drives in the server. GPU time
 is expensive, and it costs more on each new GPU generation. A GPU that
@@ -502,10 +548,11 @@ on a host that also serves requests. With the DMA-BUF copier, the drive
 writes into GPU memory directly. When the drive and the GPU are below the
 same PCIe switch, the data does not go to the CPU at all. On two Gen4
 drives one copier process reached 93% of the drives' combined rate,
-while <code>nogds</code> reached 5.7 GB/s from one process and 9.1 GB/s
-from two. A <code>nogds</code> slowdown on one of the drives that we have
-not traced is part of that gap, so we do not know yet at what rate the
-host copy itself becomes the limit. A multi-drive,
+while the released <code>nogds</code> reached 5.7 GB/s from one process,
+and 9.4 GB/s with the reader fix. One of the two drives serves
+<code>nogds</code>' many parallel reads more slowly than one ordered
+stream, which is part of the remaining gap, so we do not know yet at what
+rate the host copy itself becomes the limit. A multi-drive,
 multi-GPU comparison of <code>nogds</code> and the DMA-BUF copier that also
 records host memory bandwidth will answer that. It is the most useful
 result you can send us.</p>
@@ -573,10 +620,13 @@ the PCIe links the drives share, and
 spreads the shards and builds a model directory of links. Run the
 benchmark on that directory with <code>--files-at-once 2</code>: vLLM's
 loading loop reads one shard at a time on one GPU, so without it only
-one drive works at a time. With <code>nogds</code>, even
-<code>--files-at-once 2</code> did not keep two drives busy in our runs,
-while the copier did (see <a href="#two-drives">on two drives</a>);
-compare it with two benchmark processes, one per drive. Lift the 128 KiB limit on ordinary NVMe
+one drive works at a time. With the released <code>nogds</code>, even
+<code>--files-at-once 2</code> did not keep two drives busy, because the
+reader finishes one file before it starts the next (see
+<a href="#two-drives">on two drives</a>); compare it with two benchmark
+processes, one per drive. <code>--files-per-rank 2</code> runs the same
+test through <code>ParallelLoader</code>; it needs a fastsafetensors
+with the <code>files_per_rank</code> option. Lift the 128 KiB limit on ordinary NVMe
 commands first, as <a href="#clamp-lifted">described above</a>, or the
 comparison measures that limit instead of the host copy. The
 <a href="https://github.com/mcgrof/knlp/blob/main/scripts/weight_io/README.md#testing-several-drives">README</a>
