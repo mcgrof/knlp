@@ -48,7 +48,11 @@ is used for its step and then dropped, the worst case for those rules;
 on the step that just ended, so their reads are charged to the next
 step in the ``with refresh`` wait.
 With --batch B, B requests decode in step and share the D slots; a
-step waits for the distinct missed experts of the whole batch.
+step waits for the distinct missed experts of the whole batch. The
+batch table follows --policy and --host when they are given. It also
+counts the layers of a step whose experts outside the fixed set exceed
+the D slots. A real store must run such a layer in parts, and the
+replay does not count the extra fetches that this causes.
 
 The millisecond inputs are per-expert costs measured elsewhere on
 batched reads (a host-memory copy, a drive read, the decode step of
@@ -106,7 +110,7 @@ def simulate(group, S, D, M, policy, period=16, every=4, decay=0.9):
     rows = np.arange(L)[:, None]
     cnt = dict(uses=0, gpu=0, host=0, drive=0, steps=0, moved_host=0, moved_drive=0)
     cnt.update(prompt_host=0, prompt_drive=0)
-    cnt.update(wait_host=[], wait_drive=[], distinct=[])
+    cnt.update(wait_host=[], wait_drive=[], distinct=[], over=[])
     cnt.update(refresh_host=[], refresh_drive=[])
     pend = [0, 0]
 
@@ -159,6 +163,9 @@ def simulate(group, S, D, M, policy, period=16, every=4, decay=0.9):
         cnt["wait_host"].append(int((miss & host).sum()))
         cnt["wait_drive"].append(int((miss & ~host).sum()))
         cnt["distinct"].append(int(used.sum()) / L)
+        # Layers whose experts outside the fixed set exceed the D slots:
+        # a store with that many slots must run the step in parts.
+        cnt["over"].append(int(((used & ~fixed).sum(1) > D).sum()))
         cnt["refresh_host"].append(pend[0])
         cnt["refresh_drive"].append(pend[1])
         pend[:] = [0, 0]
@@ -236,6 +243,7 @@ def report(c, host_ms, drive_ms, decode_ms):
     wait = np.array(c["wait_host"]) * host_ms + np.array(c["wait_drive"]) * drive_ms
     full = wait + np.array(c["refresh_host"]) * host_ms
     full = full + np.array(c["refresh_drive"]) * drive_ms
+    n = np.array(c["wait_host"]) + np.array(c["wait_drive"])
     return {
         "gpu_share": c["gpu"] / c["uses"],
         "host_share": c["host"] / c["uses"],
@@ -246,7 +254,12 @@ def report(c, host_ms, drive_ms, decode_ms):
         "refresh_drive_per_step": c["moved_drive"] / c["steps"],
         "prompt_pick_reads_host": c["prompt_host"],
         "prompt_pick_reads_drive": c["prompt_drive"],
+        "fetch_per_step_p50": float(np.percentile(n, 50)),
+        "fetch_per_step_p99": float(np.percentile(n, 99)),
+        "fetch_per_step_max": int(n.max()),
         "distinct_per_layer_step": float(np.mean(c["distinct"])),
+        "distinct_per_layer_step_max": float(np.max(c["distinct"])),
+        "layers_over_slots_per_step": float(np.mean(c["over"])),
         "projected_wait_ms_mean": float(wait.mean()),
         "projected_wait_ms_p50": float(np.percentile(wait, 50)),
         "projected_wait_ms_p99": float(np.percentile(wait, 99)),
@@ -291,6 +304,14 @@ def main():
     ap.add_argument("--batch", type=int, action="append")
     ap.add_argument("--policy", action="append", choices=POLICIES)
     ap.add_argument("--random-profile", type=int, metavar="SEED")
+    ap.add_argument(
+        "--keep",
+        type=int,
+        default=0,
+        metavar="K0",
+        help="count as if each token used only its K0 most probable "
+        "routed experts in the decode steps",
+    )
     ap.add_argument("--host-ms", type=float, default=0.46)
     ap.add_argument("--drive-ms", type=float, default=1.7)
     ap.add_argument("--decode-ms", type=float, default=14.2)
@@ -303,6 +324,15 @@ def main():
 
     meta, reqs = load(args.trace_dir, random_profile=args.random_profile)
     reqs = [r for r in reqs if r["cont"] == args.cont]
+    if args.keep:
+        # A batch then needs the union of the K0 most probable experts
+        # of its tokens. This gives counts only: the trace holds the
+        # routing of the unchanged model, and a changed routing would
+        # change the later hidden states.
+        for g in reqs:
+            o = np.argsort(-g["w"], axis=-1, kind="stable")[..., : args.keep]
+            g["ids"] = np.take_along_axis(g["ids"], o, -1)
+            g["w"] = np.take_along_axis(g["w"], o, -1)
     L, E = reqs[0]["order"].shape
     gb = lambda n: n * L * args.expert_mb / 1000  # noqa: E731
     P = meta.get("args", {}).get("period", 16)
@@ -362,6 +392,7 @@ def main():
     print(
         "batch mix     GPU S+D  host M  policy   distinct/layer  GPU%  host%  drive%"
         "  projected wait ms mean/p99, with refresh reads mean/p99"
+        "  fetches per step: host, drive; layers over the slots per step"
     )
     for B in args.batch or [1, 2, 4, 8, 16]:
         for mixed in (False, True):
@@ -372,8 +403,8 @@ def main():
                 print(f"{B:3d}: no group of this size")
                 continue
             for S, D in gpus:
-                for pol in ("lru", "decay-admit", "window"):
-                    for M in (0, 32, 64, E - S):
+                for pol in args.policy or ("lru", "decay-admit", "window"):
+                    for M in args.host or (0, 32, 64, E - S):
                         M = min(M, E - S)
                         c = merge([simulate(g, S, D, M, pol, P) for g in grp])
                         v = report(c, *ms)
@@ -384,6 +415,9 @@ def main():
                             f"  {pol:11s} {v['distinct_per_layer_step']:8.1f}"
                             f"      {100 * v['gpu_share']:5.1f} {100 * v['host_share']:5.1f}"
                             f" {100 * v['drive_share']:6.1f}  {tail(v)}"
+                            f"  {v['host_fetch_per_step']:.2f},"
+                            f" {v['drive_fetch_per_step']:.2f};"
+                            f" {v['layers_over_slots_per_step']:.3f}"
                         )
 
     # Bounded mode: the router saw only the first N profile ranks and
