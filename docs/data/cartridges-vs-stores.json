@@ -1,0 +1,325 @@
+{
+  "reviewed": "2026-12-06",
+  "metric": "Mean answer accuracy, 80 questions with six samples each",
+  "scope": "LongHealth patients 01, 03, 05, 06; Qwen3-8B and Qwen3-14B",
+  "bytes": "Decimal MB for patient 01. Store targets, measured cartridge sizes, not total GPU memory. Fractions are nominal: 14B store reference has 614 rows; trained cartridge includes an extra sink row (615). Coded cartridge fraction is approximate.",
+  "source_blobs": {
+    "8b_readout": "79291934b6a9ac503f775e0e85784db361166354",
+    "8b_additional_readout": "52c3aaa28879fc6ab8686e47dc27cbd3cb15df99",
+    "14b_readout": "9b69c7e117aaf3560f81411ff97134fb4a3eeadb"
+  },
+  "models": {
+    "Qwen3-8B": [
+      {
+        "method": "No record",
+        "score": 0.4167,
+        "budget_fraction": 0,
+        "budget_mb_patient_01": 0.0
+      },
+      {
+        "method": "Whole record",
+        "score": 0.875,
+        "budget_fraction": null,
+        "budget_mb_patient_01": null
+      },
+      {
+        "method": "Cartridge \u00b7 K16/V16 \u00b7 seed 42",
+        "score": 0.7188,
+        "budget_fraction": 1,
+        "budget_mb_patient_01": 90.68544
+      },
+      {
+        "method": "Cartridge \u00b7 K16/V16 \u00b7 seed 43",
+        "score": 0.6896,
+        "budget_fraction": 1,
+        "budget_mb_patient_01": 90.68544
+      },
+      {
+        "method": "Native-start cartridge \u00b7 seed 42",
+        "score": 0.6854,
+        "budget_fraction": 1,
+        "budget_mb_patient_01": 90.68544
+      },
+      {
+        "method": "Native-start cartridge \u00b7 seed 43",
+        "score": 0.6792,
+        "budget_fraction": 1,
+        "budget_mb_patient_01": 90.68544
+      },
+      {
+        "method": "Cartridge \u00b7 K8/V4 \u00b7 seed 42",
+        "score": 0.7104,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 34.95514
+      },
+      {
+        "method": "Cartridge \u00b7 K8/V4 \u00b7 seed 43",
+        "score": 0.7021,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 34.95514
+      },
+      {
+        "method": "KVzip store \u00b7 38.5% budget",
+        "score": 0.6062,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 34.91
+      },
+      {
+        "method": "KVzip+ store \u00b7 38.5% budget",
+        "score": 0.6896,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 34.91
+      },
+      {
+        "method": "Fast KVzip \u00b7 2% window \u00b7 38.5% budget",
+        "score": 0.3688,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 34.91
+      },
+      {
+        "method": "KVzap \u00b7 2% window \u00b7 38.5% budget",
+        "score": 0.4521,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 34.91
+      },
+      {
+        "method": "KVzip store \u00b7 77% budget",
+        "score": 0.8167,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 69.83
+      },
+      {
+        "method": "KVzip+ store \u00b7 77% budget",
+        "score": 0.8187,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 69.83
+      },
+      {
+        "method": "Fast KVzip \u00b7 2% window \u00b7 77% budget",
+        "score": 0.7146,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 69.83
+      },
+      {
+        "method": "KVzap \u00b7 2% window \u00b7 77% budget",
+        "score": 0.7625,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 69.83
+      },
+      {
+        "method": "KVzip store \u00b7 K16/V16 \u00b7 77% budget",
+        "score": 0.5333,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 69.83
+      },
+      {
+        "method": "KVzip+ store \u00b7 50% budget",
+        "score": 0.7521,
+        "budget_fraction": 0.5,
+        "budget_mb_patient_01": 45.34
+      },
+      {
+        "method": "KVzip store \u00b7 50% budget",
+        "score": 0.7229,
+        "budget_fraction": 0.5,
+        "budget_mb_patient_01": 45.34
+      },
+      {
+        "method": "Fast KVzip \u00b7 no window \u00b7 38.5% budget",
+        "score": 0.5729,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 34.91
+      },
+      {
+        "method": "Fast KVzip \u00b7 no window \u00b7 77% budget",
+        "score": 0.7625,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 69.83
+      }
+    ],
+    "Qwen3-14B": [
+      {
+        "method": "No record",
+        "score": 0.4688,
+        "budget_fraction": 0,
+        "budget_mb_patient_01": 0.0
+      },
+      {
+        "method": "Whole record",
+        "score": 0.8729,
+        "budget_fraction": null,
+        "budget_mb_patient_01": null
+      },
+      {
+        "method": "Cartridge \u00b7 K16/V16 \u00b7 seed 42",
+        "score": 0.7521,
+        "budget_fraction": 1,
+        "budget_mb_patient_01": 100.7616
+      },
+      {
+        "method": "Cartridge \u00b7 K16/V16 \u00b7 seed 43",
+        "score": 0.7479,
+        "budget_fraction": 1,
+        "budget_mb_patient_01": 100.7616
+      },
+      {
+        "method": "Native-start cartridge \u00b7 seed 42",
+        "score": 0.6896,
+        "budget_fraction": 1,
+        "budget_mb_patient_01": 100.7616
+      },
+      {
+        "method": "Cartridge \u00b7 K8/V4 \u00b7 seed 42",
+        "score": 0.7396,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 38.839044
+      },
+      {
+        "method": "Cartridge \u00b7 K8/V4 \u00b7 seed 43",
+        "score": 0.7375,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 38.839044
+      },
+      {
+        "method": "KVzip+ store \u00b7 20% budget",
+        "score": 0.5,
+        "budget_fraction": 0.2,
+        "budget_mb_patient_01": 20.12
+      },
+      {
+        "method": "KVzip+ store \u00b7 38.5% budget",
+        "score": 0.8,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 38.73
+      },
+      {
+        "method": "KVzip+ store \u00b7 50% budget",
+        "score": 0.8521,
+        "budget_fraction": 0.5,
+        "budget_mb_patient_01": 50.3
+      },
+      {
+        "method": "KVzip+ store \u00b7 77% budget",
+        "score": 0.8708,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 77.46
+      },
+      {
+        "method": "KVzip+ store \u00b7 100% budget",
+        "score": 0.8771,
+        "budget_fraction": 1,
+        "budget_mb_patient_01": 100.6
+      },
+      {
+        "method": "KVzip store \u00b7 38.5% budget",
+        "score": 0.6958,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 38.73
+      },
+      {
+        "method": "KVzip store \u00b7 77% budget",
+        "score": 0.8417,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 77.46
+      },
+      {
+        "method": "Fast KVzip \u00b7 2% window \u00b7 38.5% budget",
+        "score": 0.4396,
+        "budget_fraction": 0.385,
+        "budget_mb_patient_01": 38.73
+      },
+      {
+        "method": "Fast KVzip \u00b7 2% window \u00b7 77% budget",
+        "score": 0.8271,
+        "budget_fraction": 0.77,
+        "budget_mb_patient_01": 77.46
+      }
+    ]
+  },
+  "comparisons": [
+    {
+      "model": "8B",
+      "comparison": "38.5% store vs K8/V4 cartridge",
+      "baseline_seed": 42,
+      "diff": -0.0208,
+      "lo": -0.1,
+      "hi": 0.0604,
+      "up": 17,
+      "down": 28,
+      "p": 0.1351564508456704,
+      "verdict": "no decision"
+    },
+    {
+      "model": "8B",
+      "comparison": "50% store vs K16/V16 cartridge",
+      "baseline_seed": 42,
+      "diff": 0.0333,
+      "lo": -0.0479,
+      "hi": 0.1146,
+      "up": 18,
+      "down": 15,
+      "p": 0.7283324808813632,
+      "verdict": "no decision"
+    },
+    {
+      "model": "8B",
+      "comparison": "77% store vs K16/V16 cartridge",
+      "baseline_seed": 42,
+      "diff": 0.1,
+      "lo": 0.0125,
+      "hi": 0.1875,
+      "up": 24,
+      "down": 13,
+      "p": 0.09887174959294498,
+      "verdict": "no decision"
+    },
+    {
+      "model": "14B",
+      "comparison": "38.5% store vs K8/V4 cartridge",
+      "baseline_seed": 42,
+      "diff": 0.0604,
+      "lo": -0.0167,
+      "hi": 0.1396,
+      "up": 25,
+      "down": 17,
+      "p": 0.27995623852893914,
+      "verdict": "no decision"
+    },
+    {
+      "model": "14B",
+      "comparison": "50% store vs K16/V16 cartridge",
+      "baseline_seed": 42,
+      "diff": 0.1,
+      "lo": 0.0333,
+      "hi": 0.1688,
+      "up": 24,
+      "down": 11,
+      "p": 0.04095959151163697,
+      "verdict": "above"
+    },
+    {
+      "model": "14B",
+      "comparison": "77% store vs K16/V16 cartridge",
+      "baseline_seed": 42,
+      "diff": 0.1188,
+      "lo": 0.05,
+      "hi": 0.1896,
+      "up": 24,
+      "down": 8,
+      "p": 0.0070003666914999485,
+      "verdict": "above"
+    },
+    {
+      "model": "14B",
+      "comparison": "100% store vs K16/V16 cartridge",
+      "baseline_seed": 42,
+      "diff": 0.125,
+      "lo": 0.0604,
+      "hi": 0.1917,
+      "up": 27,
+      "down": 7,
+      "p": 0.0008213953115046024,
+      "verdict": "above"
+    }
+  ]
+}
