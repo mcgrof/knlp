@@ -21,7 +21,7 @@
 </nav></header>
 <main id="content">
 <div class="hero">
-<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 5 December 2026</span>
+<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 6 December 2026</span>
 <h1>Loading model weights straight into GPU memory</h1>
 <p class="lead"><strong>fastsafetensors can read a model from NVMe
 straight into GPU memory, with no copy through host memory, and vLLM
@@ -483,15 +483,39 @@ generated the same tokens as vLLM's own safetensors reader.</p>
 <tr><td><code>nogds</code> with the reader fix</td><td>1.65</td><td>2.10</td></tr>
 <tr><td>Copier before this change</td><td>2.27 to 2.30</td><td>2.13</td></tr>
 <tr><td>Copier now</td><td class="yes">1.21 to 1.22</td><td class="yes">2.06</td></tr>
+<tr><td>Copier now, reusing freed memory</td><td class="yes">1.215</td><td class="yes">2.07</td></tr>
 </tbody></table></div>
 <p>On two drives the copier now loads 1.36 times faster than the fixed
-<code>nogds</code> and 2.2 times faster than the released one. It costs
-memory for a moment: VRAM falls about 60 ms after the copier frees a
-shard's buffer, and the copier now allocates the next shard within that
-time, so three shards' buffers are resident for about 60 ms instead of
-two. Peak VRAM during the load rose by one shard, 3.7 GB here. Reusing
-the freed buffer for the next shard would remove this; we have not done
-it yet.</p>
+<code>nogds</code> and 2.2 times faster than the released one. Without
+reuse it showed one extra shard of memory for a moment. The GPU's
+memory counter keeps counting a freed buffer for about 60 ms, and the
+copier allocates the next shard within that time, so the counter showed
+three shards' buffers instead of two. Peak VRAM during the load rose
+12.8 to 16.3 GB above the level before loading, against 9.0 GB for
+<code>nogds</code>. The freed memory can still be allocated in that
+window (see "Freed memory" below), so this is a peak in what the GPU
+reports, not a failed load.</p>
+<p>The copier now keeps each freed shard buffer in a pool and gives it
+to the next shard that fits, once the GPU has finished its queued work
+on it. The pool frees what it holds when the loader closes. Two of the
+four shards reused a buffer in every trial. Peak VRAM fell to 9.0 to
+10.5 GB above the start on two drives (10.1 to 10.6 GB on one drive,
+from 12.8), with no change in load time and identical weights and
+tokens. Each file still registers its buffer again, because a
+registration belongs to one file, so reuse saves the allocation, not
+the registration.</p>
+<p>The same runs show a larger memory effect that has nothing to do
+with timing. vLLM measures the memory used by loading and sizes its KV
+cache from what is left. After vLLM's own reader it reported 14.37 GiB
+and made room for 241,808 tokens of KV cache. After the copier, with or
+without reuse, it reported 15.51 GiB and 220,416 tokens, 9% fewer.
+After <code>nogds</code>, released or fixed, it reported 22.66 GiB and
+86,352 tokens, 64% fewer. Every trial of a reader gave the same
+numbers. We have not traced either cost. A likely cause for
+<code>nogds</code> is that it allocates its GPU buffers through
+PyTorch, whose caching allocator keeps them after they are freed. This
+is one model on one GPU, with vLLM main's loading loop in an April vLLM
+build.</p>
 <p><strong>Why <code>nogds</code> reads the second drive slowly.</strong>
 Alone, <code>nogds</code> reads the second drive at 4.8 GB/s, where the
 copier reads it at 6.4 to 6.6 GB/s and fio at 6.56 GB/s. That drive is
@@ -521,7 +545,7 @@ than 4 GiB, because it stores the buffer offset in 32 bits. The copier
 starts at 4 GiB minus 2 MiB, so a typical shard is one registration.
 Earlier kernel revisions refused anything above 1 GiB; the copier then
 retries at 1 GiB. We tested both cases on a real kernel.</li>
-<li><strong>Memory reuse.</strong> After the copier frees a piece, the
+<li><strong>Freed memory.</strong> After the copier frees a piece, the
 GPU's memory counter still shows it for 20 to 100 ms. The memory is
 free: on a nearly full GPU, 20 of 20 new allocations succeeded, each in
 about 42 ms. vLLM 0.18.1's loading loop holds one extra shard for both readers; the
