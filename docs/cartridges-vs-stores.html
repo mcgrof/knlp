@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Trained cartridges against scored stores: when training a KV prefix is worth it</title>
+<meta name="description" content="A measured comparison on Qwen3-8B and LongHealth: a trained key-value cartridge against a KVzip-style scored store of the document's own key-value cells, at equal bytes per record, with the build cost of each.">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #0a0e14; --bg2: #10151c; --bg3: #161d26;
+  --surface: #1a222e; --border: #2a3444; --border2: #3a4a5c;
+  --text: #c8d6e5; --text2: #7a8ea0; --text3: #4a5e70;
+  --green: #00e87c; --green2: #00b85f; --green-bg: #00e87c18;
+  --cyan: #00d4c8; --amber: #f0a030; --red: #e84040;
+  --purple: #a070e8; --blue: #4090e8; --orange: #e87840;
+  --s-store: #00a050; --s-repeat: #3a80d8; --s-cart: #c88020; --s-coded: #9060d8;
+  --mono: 'JetBrains Mono', monospace;
+  --sans: 'IBM Plex Sans', sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; line-height: 1.7; }
+.container { max-width: 960px; margin: 0 auto; padding: 16px; }
+header { text-align: center; padding: 40px 0 32px; border-bottom: 1px solid var(--border); margin-bottom: 32px; }
+header h1 { font-family: var(--mono); font-size: 22px; font-weight: 600; color: var(--green); margin-bottom: 8px; }
+header p { color: var(--text2); font-size: 13px; max-width: 680px; margin: 0 auto 6px; }
+header a { color: var(--cyan); text-decoration: none; }
+header a:hover { text-decoration: underline; }
+section { margin-bottom: 40px; scroll-margin-top: 20px; }
+h2 { font-family: var(--mono); font-size: 17px; font-weight: 600; color: var(--text); margin-bottom: 16px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+h3 { font-family: var(--mono); font-size: 14px; font-weight: 500; color: var(--cyan); margin: 22px 0 10px; }
+p { margin-bottom: 14px; color: var(--text2); }
+strong { color: var(--text); font-weight: 600; }
+em { color: var(--amber); font-style: normal; }
+a { color: var(--cyan); text-decoration: none; }
+a:hover { text-decoration: underline; }
+ul, ol { margin: 0 0 14px 20px; color: var(--text2); }
+li { margin-bottom: 8px; }
+.toc { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 0 0 32px; columns: 2; column-gap: 32px; font-family: var(--mono); font-size: 12px; }
+.toc a { color: var(--text2); display: block; padding: 3px 0; }
+.toc a:hover { color: var(--green); text-decoration: none; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 20px 0; }
+.stat { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; text-align: center; }
+.stat .val { font-family: var(--mono); font-size: 26px; font-weight: 700; color: var(--green); }
+.stat .val.amber { color: var(--amber); }
+.stat .val.cyan { color: var(--cyan); }
+.stat .val.purple { color: var(--purple); }
+.stat .label { font-size: 10px; color: var(--text3); margin-top: 6px; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.4; }
+.table-wrap { overflow-x: auto; margin: 16px 0; }
+table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+th { text-align: left; padding: 10px 12px; color: var(--text3); border-bottom: 2px solid var(--border); font-weight: 500; text-transform: uppercase; font-size: 10px; letter-spacing: 0.5px; white-space: nowrap; }
+td { padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--text2); }
+td.wrap { white-space: normal; min-width: 220px; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th.num { text-align: right; }
+td.hi { color: var(--green); font-weight: 600; }
+td.warn { color: var(--amber); font-weight: 600; }
+td.bad { color: var(--red); font-weight: 600; }
+td.pend { color: var(--text3); font-style: italic; }
+tr:hover td { background: var(--bg3); }
+tr.group td { color: var(--text3); font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; background: var(--bg2); padding-top: 12px; }
+.note { background: var(--green-bg); border-left: 3px solid var(--green); padding: 12px 16px; border-radius: 0 6px 6px 0; margin: 16px 0; font-size: 13px; }
+.note strong { color: var(--green); }
+.note.amber { background: #f0a03018; border-left-color: var(--amber); }
+.note.amber strong { color: var(--amber); }
+.note p:last-child { margin-bottom: 0; }
+code { font-family: var(--mono); font-size: 12px; color: var(--cyan); background: var(--bg2); padding: 1px 5px; border-radius: 3px; }
+.chart-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 20px 0; overflow-x: auto; }
+.chart-wrap svg { display: block; width: 100%; min-width: 560px; height: auto; font-family: var(--sans); }
+.chart-title { font-family: var(--mono); font-size: 12px; color: var(--text); margin-bottom: 6px; }
+.chart-sub { font-size: 12px; color: var(--text3); margin-bottom: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--text2); margin: 8px 0 4px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 10px; height: 10px; }
+.legend i.circle { border-radius: 50%; }
+.legend i.hollow { background: transparent !important; border: 2px solid var(--s-cart); }
+.legend i.diamond { transform: rotate(45deg); width: 9px; height: 9px; background: var(--text); }
+.legend i.dash { width: 18px; height: 0; border-top: 2px dashed var(--text3); }
+.flow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 16px 0; font-family: var(--mono); font-size: 12px; }
+.flow .step { background: var(--surface); border: 1px solid var(--border); padding: 8px 14px; border-radius: 6px; color: var(--text2); }
+.flow .arrow { color: var(--green); font-size: 16px; }
+footer { text-align: center; padding: 32px 0; border-top: 1px solid var(--border); margin-top: 40px; color: var(--text3); font-size: 12px; }
+footer a { color: var(--text2); }
+@media (max-width: 640px) { .toc { columns: 1; } header { padding: 24px 0 20px; } }
+</style>
+</head>
+<body>
+<div class="container">
+
+<header>
+  <h1>Trained cartridges against scored stores</h1>
+  <p><strong>When training a key-value prefix is worth it.</strong>
+  One reader, one document panel, one sampler. A trained cartridge and a
+  scored store of the document's own key-value cells were compared at equal
+  bytes per record, with the build cost of each.</p>
+  <p><a href="https://arxiv.org/abs/2506.06266">Cartridges (arXiv:2506.06266)</a>
+  &middot; <a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale (arXiv:2606.04557)</a>
+  &middot; <a href="https://arxiv.org/abs/2505.23416">KVzip (arXiv:2505.23416)</a>
+  &middot; <a href="https://arxiv.org/abs/2601.17668">Fast KVzip (arXiv:2601.17668)</a>
+  &middot; <a href="https://arxiv.org/abs/2601.07891">KVzap (arXiv:2601.07891)</a>
+  &middot; <a href="https://knlp.io/cartridges.html">Cartridges on knlp.io</a></p>
+</header>
+
+<nav class="toc">
+  <a href="#conclusion">1. Conclusion</a>
+  <a href="#numbers">2. Numbers</a>
+  <a href="#chart">3. Score against bytes</a>
+  <a href="#statistics">4. Statistical readings</a>
+  <a href="#compute">5. Compute per part</a>
+  <a href="#method">6. Method</a>
+  <a href="#limits">7. Limits</a>
+  <a href="#qwen3-14b">8. Qwen3-14B, the second reader</a>
+  <a href="#related">9. Related pages</a>
+</nav>
+
+<section id="conclusion">
+<h2>1. Conclusion</h2>
+
+<p><strong>At equal bytes per record, a scored store matches a trained
+cartridge on this panel, on both readers tested. Above equal bytes the
+store leads: from 0.77 of the cartridge's bytes on Qwen3-8B, from 0.5 on
+Qwen3-14B, where at 0.77 it also matches the whole record.</strong> The
+store costs seconds to build. The cartridge costs hours: on Qwen3-14B,
+measured end to end, 4.8 to 5.1 H100 hours per record against 22 to 35
+H100 seconds, about 700 times more. On this panel the cartridge is worth
+training only when bytes per record must stay below about 0.385 of a
+recipe-sized cartridge, a region where no cartridge was trained and the
+store falls off, or when its build cost amortizes over very many reads.</p>
+
+<p>Two ways to stand in for a long document were compared. A
+<strong>trained cartridge</strong> is a learned key-value (KV) prefix that
+replaces the document at read time. It follows
+<a href="https://arxiv.org/abs/2506.06266">Cartridges</a> with the recipe
+from <a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale</a>.
+A <strong>scored store</strong> is a selection of the document's own KV
+cells. The reader prefills the document once, a scorer rates every cell,
+and the store keeps the best cells per attention head. The scorers follow
+<a href="https://arxiv.org/abs/2505.23416">KVzip</a> (the repeat-pass
+scorer), the KVzip+ scorer, the
+<a href="https://arxiv.org/abs/2601.17668">Fast KVzip</a> gate, and the
+<a href="https://arxiv.org/abs/2601.07891">KVzap</a> head.</p>
+
+<p>Both were measured on two readers, Qwen3-8B and Qwen3-14B, and one
+panel: LongHealth, four patient records, 20 questions per record, 80
+questions in all. Sections 2 to 5 give the 8B numbers; section 8 gives
+the 14B numbers, where every build stage was timed. Each
+question was sampled six times with thinking on, a 4,096-token cap,
+temperature 0.6, top-k 20 and top-p 0.95. The score is the mean over 80
+questions and six runs.</p>
+
+<div class="stat-grid">
+  <div class="stat"><div class="val">tie</div><div class="label">store vs coded cartridge at equal bytes, both readers</div></div>
+  <div class="stat"><div class="val">+0.10 / +0.12</div><div class="label">store lead at 0.77 of bytes, 8B / 14B (p&lt;0.01)</div></div>
+  <div class="stat"><div class="val">0.871 vs 0.873</div><div class="label">store at 0.77 vs whole record, 14B (77 MB vs 2.01 GB)</div></div>
+  <div class="stat"><div class="val amber">22-35 s</div><div class="label">store build per record (H100, 14B)</div></div>
+  <div class="stat"><div class="val amber">4.8-5.1 h</div><div class="label">cartridge build per record (H100, 14B, all stages)</div></div>
+</div>
+
+<p>The readings in detail:</p>
+<ul>
+  <li>At equal bytes, 0.385 of the 16-bit cartridge, the KVzip+ store ties
+  the coded cartridge (8-bit keys, 4-bit values). No decision.</li>
+  <li>At 0.5 of the 16-bit cartridge's bytes, the store matches the 16-bit
+  cartridge. The +0.033 difference is not a decision.</li>
+  <li>At 0.77 of the bytes, the store leads the 16-bit cartridge by +0.10.
+  This is a decision: exact sign test p&lt;0.01, and the 95% bootstrap
+  interval excludes 0.</li>
+  <li>The store costs one prefill plus 10 to 17 s of scoring per record on
+  an H100. The cartridge costs self-study synthesis, a fit, and 7.3 to
+  7.5 h of training per record on an A100-40GB (about 2.8 H100 h,
+  estimate).</li>
+  <li>On Qwen3-14B (section 8) the store at equal coded bytes reads
+  +0.060 over the coded cartridge (no decision), at 0.5 of the bytes
+  +0.100 over the 16-bit cartridge (above, p 0.041), at 0.77 +0.119
+  (above, p 0.007) and level with the whole record. The cartridge gained
+  0.03 from the larger reader, the store 0.05 to 0.11.</li>
+</ul>
+
+<div class="note">
+<p><strong>Decision rule.</strong> A result is <em>above</em> or
+<em>below</em> only when the exact two-sided sign test over 80 questions
+gives p&lt;0.05 and the 95% bootstrap interval over the difference
+excludes 0. Everything else is reported as <em>no decision</em>. Section 6
+gives the readout rule.</p>
+</div>
+</section>
+
+<section id="numbers">
+<h2>2. Numbers</h2>
+
+<p>Bytes are for patient record 01. The score is the mean of 80 questions
+times six runs. "Fraction" is the share of the 16-bit cartridge's bytes
+(90.7 MB) that the arm keeps. Two training seeds (42 and 43) were run for
+the cartridge arms.</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>Arm</th><th class="num">Fraction</th><th class="num">Bytes per record</th><th class="num">Score</th><th>Note</th></tr></thead>
+<tbody>
+<tr class="group"><td colspan="5">Anchors</td></tr>
+<tr><td>No record</td><td class="num">0</td><td class="num">0 B</td><td class="num">0.417</td><td class="wrap">Reader answers from the question alone.</td></tr>
+<tr><td>Whole record</td><td class="num">19.96</td><td class="num">1.81 GB</td><td class="num hi">0.875</td><td class="wrap">Full prefill, every KV cell kept at 16 bits.</td></tr>
+<tr class="group"><td colspan="5">Trained cartridges</td></tr>
+<tr><td>Cartridge 16-bit, fitted start, seed 42</td><td class="num">1.00</td><td class="num">90.7 MB</td><td class="num">0.719</td><td class="wrap">Recipe cartridge, 615 rows.</td></tr>
+<tr><td>Cartridge 16-bit, fitted start, seed 43</td><td class="num">1.00</td><td class="num">90.7 MB</td><td class="num">0.733</td><td class="wrap">Seed spread +0.014, no decision.</td></tr>
+<tr><td>Cartridge 16-bit, native start</td><td class="num">1.00</td><td class="num">90.7 MB</td><td class="num">0.700</td><td class="wrap">Start from the first tokens, no local fit.</td></tr>
+<tr><td>Coded cartridge, seed 42</td><td class="num">0.385</td><td class="num">35.0 MB</td><td class="num">0.710</td><td class="wrap">8-bit keys, 4-bit values. Coder costs -0.008, no decision.</td></tr>
+<tr><td>Coded cartridge, seed 43</td><td class="num">0.385</td><td class="num">35.0 MB</td><td class="num">0.721</td><td class="wrap">Coder costs +0.012 here, no decision.</td></tr>
+<tr class="group"><td colspan="5">Scored stores, coded like the cartridge</td></tr>
+<tr><td>Store, KVzip+ scorer</td><td class="num">0.385</td><td class="num">34.5 MB</td><td class="num">0.690</td><td class="wrap">Ties the coded cartridge. Keeps 3.8% of cells.</td></tr>
+<tr><td>Store, repeat-pass scorer (KVzip)</td><td class="num">0.385</td><td class="num">34.5 MB</td><td class="num">0.698</td><td class="wrap"></td></tr>
+<tr><td>Store, KVzip+ scorer</td><td class="num">0.5</td><td class="num">44.7 MB</td><td class="num">0.752</td><td class="wrap">+0.033 over the 16-bit cartridge, no decision.</td></tr>
+<tr><td>Store, repeat-pass scorer (KVzip)</td><td class="num">0.5</td><td class="num">44.7 MB</td><td class="num">0.723</td><td class="wrap"></td></tr>
+<tr><td>Store, KVzip+ scorer</td><td class="num">0.77</td><td class="num">68.8 MB</td><td class="num hi">0.819</td><td class="wrap">+0.10 over the 16-bit cartridge, above (p&lt;0.01).</td></tr>
+<tr><td>Store, repeat-pass scorer (KVzip)</td><td class="num">0.77</td><td class="num">68.8 MB</td><td class="num">0.773</td><td class="wrap">KVzip+ leads repeat by +0.046.</td></tr>
+<tr><td>Store, 16-bit cells, no coder</td><td class="num">0.77</td><td class="num">68.8 MB</td><td class="num">0.773</td><td class="wrap">Fewer cells at 16 bits instead of more cells coded.</td></tr>
+<tr class="group"><td colspan="5">Cheaper scorers</td></tr>
+<tr><td>Fast KVzip gate, 2% window</td><td class="num">0.385</td><td class="num">34.5 MB</td><td class="num bad">0.369</td><td class="wrap">Below the no-record anchor.</td></tr>
+<tr><td>Fast KVzip gate, 2% window</td><td class="num">0.77</td><td class="num">68.8 MB</td><td class="num">0.615</td><td class="wrap"></td></tr>
+<tr><td>Fast KVzip gate, no window</td><td class="num">0.385</td><td class="num">34.5 MB</td><td class="num">0.573</td><td class="wrap">+0.204 over the windowed gate (p 0.0013), still below KVzip+.</td></tr>
+<tr><td>Fast KVzip gate, no window</td><td class="num">0.77</td><td class="num">68.8 MB</td><td class="num">0.762</td><td class="wrap"></td></tr>
+<tr><td>KVzap head, with window</td><td class="num">0.385 / 0.77</td><td class="num">34.5 / 68.8 MB</td><td class="num">below KVzip+</td><td class="wrap">Lower than the KVzip+ store at both budgets.</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Geometry</h3>
+<p>Qwen3-8B uses grouped-query attention (GQA) with 8 KV heads of width 128
+in each of 36 layers. One KV row (one token position, all layers, keys and
+values, bf16) is 36 &times; 8 &times; 128 &times; 2 &times; 2 =
+147,456 bytes. Patient record 01 prefills to 12,274 rows, so the whole
+record is 1.81 GB. The cartridge has 615 rows: one sink row plus the first
+ceil(12,274 / 20) = 614 token rows as the start. The store at 0.385 keeps
+134,784 of the record's 3,534,912 cells (one cell is one row in one head
+in one layer), which is 3.8%. The store also keeps 54 template rows at 16
+bits, 7.96 MB, inside its byte budget.</p>
+</section>
+
+<section id="chart">
+<h2>3. Score against bytes per record</h2>
+
+<div class="chart-wrap">
+  <div class="chart-title">LongHealth score against bytes per record, Qwen3-8B</div>
+  <div class="chart-sub">x: bytes per record in MB, log scale. y: mean score over 80 questions &times; 6 runs. Hover a point for its value.</div>
+  <div class="legend">
+    <span><i class="circle" style="background:var(--s-store)"></i>store, KVzip+ scorer</span>
+    <span><i class="circle" style="background:var(--s-repeat)"></i>store, repeat-pass scorer</span>
+    <span><i style="background:var(--s-cart)"></i>cartridge 16-bit (two seeds)</span>
+    <span><i class="hollow"></i>cartridge 16-bit, native start</span>
+    <span><i style="background:var(--s-coded)"></i>coded cartridge (two seeds)</span>
+    <span><i class="diamond"></i>whole record</span>
+    <span><i class="dash"></i>no record</span>
+  </div>
+  <svg viewBox="0 0 720 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="chart-t chart-d">
+    <title id="chart-t">LongHealth score against bytes per record on Qwen3-8B</title>
+    <desc id="chart-d">Stores at 34.5, 44.7 and 68.8 MB score 0.690, 0.752 and 0.819 with the KVzip+ scorer and 0.698, 0.723 and 0.773 with the repeat scorer. Cartridges at 90.7 MB score 0.719 and 0.733, and 0.700 from a native start. Coded cartridges at 35.0 MB score 0.710 and 0.721. The whole record at 1,810 MB scores 0.875. No record scores 0.417.</desc>
+    <!-- grid -->
+    <g stroke="#2a3444" stroke-width="1">
+      <line x1="70" y1="329.1" x2="690" y2="329.1"/>
+      <line x1="70" y1="267.3" x2="690" y2="267.3"/>
+      <line x1="70" y1="205.5" x2="690" y2="205.5"/>
+      <line x1="70" y1="143.6" x2="690" y2="143.6"/>
+      <line x1="70" y1="81.8" x2="690" y2="81.8"/>
+      <line x1="70" y1="20" x2="690" y2="20"/>
+    </g>
+    <!-- axes -->
+    <line x1="70" y1="20" x2="70" y2="360" stroke="#3a4a5c" stroke-width="1"/>
+    <line x1="70" y1="360" x2="690" y2="360" stroke="#3a4a5c" stroke-width="1"/>
+    <!-- y ticks -->
+    <g font-size="11" fill="#7a8ea0" text-anchor="end">
+      <text x="62" y="333">0.4</text>
+      <text x="62" y="271">0.5</text>
+      <text x="62" y="209">0.6</text>
+      <text x="62" y="147">0.7</text>
+      <text x="62" y="85">0.8</text>
+      <text x="62" y="24">0.9</text>
+    </g>
+    <text x="16" y="190" font-size="11" fill="#7a8ea0" transform="rotate(-90 16 190)" text-anchor="middle">score</text>
+    <!-- x ticks -->
+    <g font-size="11" fill="#7a8ea0" text-anchor="middle">
+      <text x="70" y="378">10</text>
+      <text x="151.1" y="378">20</text>
+      <text x="258.3" y="378">50</text>
+      <text x="339.4" y="378">100</text>
+      <text x="420.5" y="378">200</text>
+      <text x="527.8" y="378">500</text>
+      <text x="608.9" y="378">1000</text>
+      <text x="690" y="378">2000</text>
+    </g>
+    <text x="380" y="396" font-size="11" fill="#7a8ea0" text-anchor="middle">bytes per record (MB, log scale)</text>
+    <!-- no record line -->
+    <line x1="70" y1="318.6" x2="690" y2="318.6" stroke="#4a5e70" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="78" y="313" font-size="11" fill="#7a8ea0">no record 0.417</text>
+    <!-- repeat store line -->
+    <polyline points="214.9,144.9 245.2,129.4 295.7,98.5" fill="none" stroke="#3a80d8" stroke-width="2"/>
+    <!-- KVzip+ store line -->
+    <polyline points="214.9,149.8 245.2,111.5 295.7,70.1" fill="none" stroke="#00a050" stroke-width="2"/>
+    <!-- repeat store points -->
+    <g fill="#3a80d8" stroke="#1a222e" stroke-width="2">
+      <circle cx="214.9" cy="144.9" r="5.5"><title>store, repeat scorer, 0.385 of bytes: 34.5 MB, score 0.698</title></circle>
+      <circle cx="245.2" cy="129.4" r="5.5"><title>store, repeat scorer, 0.5 of bytes: 44.7 MB, score 0.723</title></circle>
+      <circle cx="295.7" cy="98.5" r="5.5"><title>store, repeat scorer, 0.77 of bytes: 68.8 MB, score 0.773</title></circle>
+    </g>
+    <!-- KVzip+ store points -->
+    <g fill="#00a050" stroke="#1a222e" stroke-width="2">
+      <circle cx="214.9" cy="149.8" r="5.5"><title>store, KVzip+ scorer, 0.385 of bytes: 34.5 MB, score 0.690</title></circle>
+      <circle cx="245.2" cy="111.5" r="5.5"><title>store, KVzip+ scorer, 0.5 of bytes: 44.7 MB, score 0.752</title></circle>
+      <circle cx="295.7" cy="70.1" r="5.5"><title>store, KVzip+ scorer, 0.77 of bytes: 68.8 MB, score 0.819</title></circle>
+    </g>
+    <!-- coded cartridge points -->
+    <g fill="#9060d8" stroke="#1a222e" stroke-width="2">
+      <rect x="211.6" y="132.5" width="10" height="10"><title>coded cartridge, seed 42: 35.0 MB, score 0.710</title></rect>
+      <rect x="211.6" y="125.7" width="10" height="10"><title>coded cartridge, seed 43: 35.0 MB, score 0.721</title></rect>
+    </g>
+    <!-- cartridge 16-bit points -->
+    <g fill="#c88020" stroke="#1a222e" stroke-width="2">
+      <rect x="323" y="126.9" width="10" height="10"><title>cartridge 16-bit, fitted start, seed 42: 90.7 MB, score 0.719</title></rect>
+      <rect x="323" y="118.2" width="10" height="10"><title>cartridge 16-bit, fitted start, seed 43: 90.7 MB, score 0.733</title></rect>
+    </g>
+    <rect x="323" y="138.6" width="10" height="10" fill="#1a222e" stroke="#c88020" stroke-width="2"><title>cartridge 16-bit, native start: 90.7 MB, score 0.700</title></rect>
+    <!-- whole record -->
+    <rect x="672.3" y="29.5" width="12" height="12" fill="#c8d6e5" stroke="#1a222e" stroke-width="2" transform="rotate(45 678.3 35.5)"><title>whole record: 1,810 MB, score 0.875</title></rect>
+    <!-- labels -->
+    <g font-size="11" fill="#c8d6e5">
+      <text x="304" y="66">KVzip+ store 0.819</text>
+      <text x="304" y="104">repeat store 0.773</text>
+      <text x="339" y="128">cartridge 16-bit</text>
+      <text x="339" y="141" fill="#7a8ea0">0.719 / 0.733</text>
+      <text x="339" y="154" fill="#7a8ea0">native start 0.700</text>
+      <text x="205" y="127" text-anchor="end">coded cartridge</text>
+      <text x="205" y="140" text-anchor="end" fill="#7a8ea0">0.710 / 0.721</text>
+      <text x="205" y="156" text-anchor="end" fill="#7a8ea0">stores 0.690 / 0.698</text>
+      <text x="662" y="40" text-anchor="end">whole record 0.875</text>
+      <text x="662" y="53" text-anchor="end" fill="#7a8ea0">1.81 GB</text>
+    </g>
+  </svg>
+</div>
+
+<p>The two store lines climb with bytes. The cartridge sits at one byte
+size, 90.7 MB, and its coded form at 35.0 MB. At 35 MB the coded
+cartridge and the store share the same score band. From 45 MB up the
+KVzip+ store is at or above the 16-bit cartridge while it uses fewer
+bytes.</p>
+</section>
+
+<section id="statistics">
+<h2>4. Statistical readings</h2>
+
+<p>Each row compares arm A against arm B on the same 80 questions. The
+difference is A minus B in mean score. The decision follows the readout
+rule in section 6.</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>A</th><th>B</th><th class="num">Difference</th><th>Decision</th></tr></thead>
+<tbody>
+<tr><td>Store KVzip+ at 0.385</td><td>Coded cartridge at 0.385</td><td class="num">within +0.03 / -0.02</td><td>no decision (tie at equal bytes)</td></tr>
+<tr><td>Store KVzip+ at 0.5</td><td>Cartridge 16-bit</td><td class="num">+0.033</td><td>no decision (match)</td></tr>
+<tr><td>Store KVzip+ at 0.77</td><td>Cartridge 16-bit</td><td class="num">+0.10</td><td class="hi">above, p&lt;0.01</td></tr>
+<tr><td>Store KVzip+ at 0.77</td><td>Store repeat at 0.77</td><td class="num">+0.046</td><td>KVzip+ leads</td></tr>
+<tr><td>Fast KVzip gate, no window, 0.385</td><td>Fast KVzip gate, 2% window, 0.385</td><td class="num">+0.204</td><td class="hi">above, p 0.0013; still below KVzip+</td></tr>
+<tr><td>Cartridge seed 43</td><td>Cartridge seed 42</td><td class="num">+0.014</td><td>no decision (seed spread)</td></tr>
+<tr><td>Coded cartridge</td><td>Cartridge 16-bit, same seed</td><td class="num">-0.008 / +0.012</td><td>no decision (coder is free)</td></tr>
+<tr><td>Cartridge, fitted start</td><td>Cartridge, native start</td><td class="num">+0.019</td><td>no decision</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>Three readings matter for the decision. The tie at equal bytes means
+the training did not buy quality that the store cannot select. The +0.10
+lead at 0.77 means more of the record's own cells beat a learned prefix
+once the budget allows them. The seed spread, coder cost and start
+difference are all inside the no-decision band, so the cartridge result
+is not an unlucky seed or a coder artifact.</p>
+</section>
+
+<section id="compute">
+<h2>5. Compute per part</h2>
+
+<p>All times are measured unless marked as an estimate. The cartridge
+pipeline has three parts: synthesis, a fitted start, and training. The
+store pipeline has one part: a prefill plus scoring.</p>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>Part</th><th>Work</th><th class="num">Time</th><th>Device</th></tr></thead>
+<tbody>
+<tr class="group"><td colspan="4">Cartridge</td></tr>
+<tr><td>Synthesis</td><td class="wrap">About 3,250 to 4,420 answered questions per record. Questions written by a 70B model. Answers and top-20 log-probabilities by the reader through vLLM.</td><td class="num">38.5 min on four H100 for 15,500 answers (2.5 GPU h; 0.5 to 0.7 GPU h per record), measured on Qwen3-14B</td><td>H100</td></tr>
+<tr><td>Fitted start</td><td class="wrap">Teacher capture, then a local key-value fit on 192 held conversations.</td><td class="num">5 to 14 min + 5 to 6 min</td><td>H100</td></tr>
+<tr><td>Training</td><td class="wrap">18.7 s per update &times; 1,440 updates of 32 packed 2,048-token sequences.</td><td class="num warn">7.3 to 7.5 h</td><td>A100-40GB</td></tr>
+<tr><td>Training, Qwen3-14B</td><td class="wrap">10.3 to 10.6 s per update &times; 1,440 updates, measured on twelve cartridges.</td><td class="num warn">4.1 to 4.2 h</td><td>H100</td></tr>
+<tr class="group"><td colspan="4">Store</td></tr>
+<tr><td>Repeat-pass scorer</td><td class="wrap">One prefill, one repeat pass, score every cell.</td><td class="num">9 to 14 s</td><td>H100</td></tr>
+<tr><td>KVzip+ scorer</td><td class="wrap">One prefill, score every cell.</td><td class="num hi">10 to 17 s</td><td>H100</td></tr>
+<tr><td>KVzip+ scorer</td><td class="wrap">Same, on a consumer GPU.</td><td class="num">15 to 23 s</td><td>RTX 4090</td></tr>
+<tr><td>Four-record cut</td><td class="wrap">Score and cut all four records, including model load.</td><td class="num">62 to 68 s</td><td>H100</td></tr>
+<tr class="group"><td colspan="4">Panel evaluation, 480 answers</td></tr>
+<tr><td>No record</td><td class="wrap">80 questions &times; 6 runs.</td><td class="num">0.7 h</td><td>H100</td></tr>
+<tr><td>Cartridges</td><td class="wrap">Same panel.</td><td class="num">1.5 h</td><td>H100</td></tr>
+<tr><td>Stores</td><td class="wrap">Same panel.</td><td class="num">3 h</td><td>H100</td></tr>
+<tr><td>Whole record</td><td class="wrap">Same panel.</td><td class="num">4.9 h</td><td>H100</td></tr>
+<tr class="group"><td colspan="4">Build compute per record</td></tr>
+<tr><td>Cartridge, Qwen3-8B</td><td class="wrap">Fitted start plus training. Synthesis not included (unmeasured on 8B).</td><td class="num warn">about 2.8 to 3.0 H100 h (estimate)</td><td>H100 equivalent</td></tr>
+<tr><td>Store, Qwen3-8B</td><td class="wrap">Prefill plus KVzip+ scoring.</td><td class="num hi">about 15 s</td><td>H100</td></tr>
+<tr><td>Cartridge, Qwen3-14B</td><td class="wrap">This record's share of the synthesis, native start, fit and training, all measured.</td><td class="num warn">4.8 to 5.1 h</td><td>H100</td></tr>
+<tr><td>Store, Qwen3-14B</td><td class="wrap">One quarter of a four-record cut with the model load.</td><td class="num hi">22 to 35 s</td><td>H100</td></tr>
+<tr><td>Ratio</td><td class="wrap">Cartridge build over store build: 8B before synthesis (estimate), 14B measured end to end.</td><td class="num warn">near 700&times; on both</td><td></td></tr>
+</tbody>
+</table>
+</div>
+
+<p>On Qwen3-8B the A100-40GB training time was converted to H100 hours
+by an estimate, and synthesis was not counted, so the 8B ratio is a lower
+bound. On Qwen3-14B every stage was timed on the H100, and the ratio
+comes out the same: 17,300 to 18,200 GPU seconds for a cartridge against
+22 to 35 for a store. The evaluation times differ by arm because the
+arms write answers of different lengths: on 14B the cartridge arms took
+1.6 to 1.8 h for 480 answers (median 350 to 410 thinking tokens), the
+stores 2.3 to 3.6 h (median 480 to 1,040) and the whole record 4.4 h.</p>
+</section>
+
+<section id="method">
+<h2>6. Method</h2>
+
+<h3>The store pipeline</h3>
+<div class="flow">
+  <div class="step">prefill once</div><div class="arrow">&rarr;</div>
+  <div class="step">score every cell per head</div><div class="arrow">&rarr;</div>
+  <div class="step">keep best cells, per-layer grid</div><div class="arrow">&rarr;</div>
+  <div class="step">code keys 8-bit, values 4-bit</div><div class="arrow">&rarr;</div>
+  <div class="step">keep 54 template rows at 16 bits</div>
+</div>
+<p>The reader prefills the record once. A scorer rates every KV cell in
+every head. The store keeps the best cells per head. A per-layer grid
+over all 36 layers sets how many cells each layer keeps. Keys are coded
+at 8 bits with a per-channel scale. Values are coded at 4 bits with a
+range per row. The 54 template rows (the chat template around the record)
+stay at 16 bits. The byte target per record is the coded or 16-bit bytes
+of that record's cartridge, so each store is compared against a cartridge
+of the same size.</p>
+
+<h3>The cartridge recipe</h3>
+<p>The cartridge follows the Cartridges at Scale recipe. The
+<strong>fitted start</strong> takes the first tokens of the record as the
+start and then runs a local key-value fit on 192 held conversations.
+Training uses 32 packed 2,048-token sequences per update, a rate of
+0.035, 1,440 updates, Adam beta2 0.999, float32 master weights and
+FlexAttention. The training data are the self-study conversations from
+synthesis: questions written by a 70B model, answers and top-20
+log-probabilities from the reader itself.</p>
+
+<h3>The readout rule</h3>
+<p>Each question has six sampled runs per arm. A question is <em>up</em>
+for arm A against arm B when more of A's six runs are right than B's. A
+question with equal counts is a tie and is dropped from the sign test.
+The exact two-sided sign test runs over the 80 questions. A 95% bootstrap
+interval over the mean difference uses 10,000 draws. An arm is
+<em>above</em> or <em>below</em> only when p&lt;0.05 and the interval
+excludes 0. All other results are <em>no decision</em>.</p>
+</section>
+
+<section id="limits">
+<h2>7. Limits</h2>
+<ul>
+  <li>Two readers of one family (Qwen3-8B, Qwen3-14B), one domain
+  (medical records), four records, 80 questions. The result may not
+  transfer to other reader families or domains.</li>
+  <li>No cartridge was trained below 0.385 of the recipe's bytes. On 14B
+  the store falls from 0.800 at 0.385 to 0.500 at 0.2 of the bytes, so
+  whether a small cartridge wins there is open.</li>
+  <li>Stores and cartridges were both evaluated through the same Hugging
+  Face sampler, not a serving engine. The comparison is fair, but the
+  absolute scores are not serving numbers.</li>
+  <li>Serving-side latency was not measured here. A store and a cartridge
+  of equal bytes load in the same time, but the store's cells keep their
+  original positions, which some serving paths handle differently.</li>
+  <li>The H100 equivalent of the A100-40GB training time is an estimate.
+  Synthesis wall time was not measured on Qwen3-8B; on Qwen3-14B every
+  stage was measured (section 8).</li>
+  <li>The seed spread uses two seeds. The no-decision band is wide
+  (about &plusmn;0.03) at 80 questions.</li>
+</ul>
+</section>
+
+<section id="qwen3-14b">
+<h2>8. Qwen3-14B, the second reader</h2>
+
+<p>The same arms were run on Qwen3-14B as a second reader, with store
+budgets at 0.2 and 1.0 of the cartridge's bytes added and the Fast KVzip
+gate released for 14B. Qwen3-14B has 40 layers with 8 KV heads of width
+128, so one KV row is 40 &times; 8 &times; 128 &times; 2 &times; 2 =
+163,840 bytes; patient record 01 prefills to 12,274 rows, 2.01 GB. The
+recipe cartridge has 615 rows, 100.6 MB at 16 bits. Every build stage was
+timed on this reader: synthesis of 15,500 self-study answers, the native
+and fitted starts, twelve trainings (fitted start with two seeds, native
+start with one, four records) and the store cuts. The sampler, questions,
+runs and readout rule are those of section 6. Bytes are for patient
+record 01.</p>
+
+<div class="stat-grid">
+  <div class="stat"><div class="val">0.800 vs 0.740</div><div class="label">KVzip+ store vs coded cartridge at equal bytes (no decision)</div></div>
+  <div class="stat"><div class="val">+0.100</div><div class="label">store at 0.5 of bytes over 16-bit cartridge (p 0.041)</div></div>
+  <div class="stat"><div class="val">+0.119</div><div class="label">store at 0.77 over 16-bit cartridge (p 0.007)</div></div>
+  <div class="stat"><div class="val">0.871 vs 0.873</div><div class="label">store at 0.77 (77 MB) vs whole record (2.01 GB)</div></div>
+  <div class="stat"><div class="val amber">~700&times;</div><div class="label">cartridge build over store build, measured</div></div>
+</div>
+
+<div class="table-wrap">
+<table>
+<thead><tr><th>Arm</th><th class="num">Fraction</th><th class="num">Bytes per record</th><th class="num">Score</th><th class="num">Build per record (H100)</th><th>Note</th></tr></thead>
+<tbody>
+<tr class="group"><td colspan="6">Anchors</td></tr>
+<tr><td>No record</td><td class="num">0</td><td class="num">0 B</td><td class="num">0.469</td><td class="num">0</td><td class="wrap">Above the 8B reader's 0.417.</td></tr>
+<tr><td>Whole record</td><td class="num">19.99</td><td class="num">2.01 GB</td><td class="num hi">0.873</td><td class="num">prefill only</td><td class="wrap">Every KV cell at 16 bits.</td></tr>
+<tr class="group"><td colspan="6">Trained cartridges</td></tr>
+<tr><td>Cartridge 16-bit, fitted start, seed 42</td><td class="num">1.00</td><td class="num">100.6 MB</td><td class="num">0.752</td><td class="num warn">4.8 to 5.1 h</td><td class="wrap">Synthesis share 0.5 to 0.7 h, start 9 min, training 4.1 h.</td></tr>
+<tr><td>Cartridge 16-bit, fitted start, seed 43</td><td class="num">1.00</td><td class="num">100.6 MB</td><td class="num">0.748</td><td class="num warn">4.8 to 5.1 h</td><td class="wrap">Seed spread -0.004, no decision.</td></tr>
+<tr><td>Cartridge 16-bit, native start</td><td class="num">1.00</td><td class="num">100.6 MB</td><td class="num">0.690</td><td class="num warn">4.7 to 4.9 h</td><td class="wrap">Fitted start +0.062 over it (p 0.017, interval low end +0.000: no decision).</td></tr>
+<tr><td>Coded cartridge, seed 42</td><td class="num">0.385</td><td class="num">38.8 MB</td><td class="num">0.740</td><td class="num warn">cartridge + 20 s</td><td class="wrap">Coder costs -0.012, no decision.</td></tr>
+<tr><td>Coded cartridge, seed 43</td><td class="num">0.385</td><td class="num">38.8 MB</td><td class="num">0.738</td><td class="num warn">cartridge + 20 s</td><td class="wrap">Coder costs -0.010, no decision.</td></tr>
+<tr class="group"><td colspan="6">Scored stores, coded like the cartridge</td></tr>
+<tr><td>Store, KVzip+ scorer</td><td class="num">0.2</td><td class="num">20.1 MB</td><td class="num bad">0.500</td><td class="num hi">23 s</td><td class="wrap">Below the 16-bit cartridge by 0.252 (p 3e-6). The store's floor is between 0.2 and 0.385.</td></tr>
+<tr><td>Store, KVzip+ scorer</td><td class="num">0.385</td><td class="num">38.7 MB</td><td class="num">0.800</td><td class="num hi">22 s</td><td class="wrap">+0.060 over the coded cartridge, no decision (p 0.28).</td></tr>
+<tr><td>Store, KVzip+ scorer</td><td class="num">0.5</td><td class="num">50.3 MB</td><td class="num">0.852</td><td class="num hi">22 s</td><td class="wrap">+0.100 over the 16-bit cartridge, above (p 0.041).</td></tr>
+<tr><td>Store, KVzip+ scorer</td><td class="num">0.77</td><td class="num">77.5 MB</td><td class="num hi">0.871</td><td class="num hi">35 s</td><td class="wrap">+0.119 over the 16-bit cartridge, above (p 0.007). Level with the whole record (+0.002).</td></tr>
+<tr><td>Store, KVzip+ scorer</td><td class="num">1.0</td><td class="num">100.6 MB</td><td class="num hi">0.877</td><td class="num hi">22 s</td><td class="wrap">+0.125 over the 16-bit cartridge at the same bytes (p 0.0008).</td></tr>
+<tr><td>Store, repeat-pass scorer (KVzip)</td><td class="num">0.385</td><td class="num">38.7 MB</td><td class="num">0.696</td><td class="num hi">20 s</td><td class="wrap">KVzip+ leads repeat by +0.104 (p 0.0003).</td></tr>
+<tr><td>Store, repeat-pass scorer (KVzip)</td><td class="num">0.77</td><td class="num">77.5 MB</td><td class="num">0.842</td><td class="num hi">21 s</td><td class="wrap">KVzip+ leads by +0.029, no decision.</td></tr>
+<tr class="group"><td colspan="6">Cheaper scorer</td></tr>
+<tr><td>Fast KVzip gate (14B release), 2% window</td><td class="num">0.385</td><td class="num">38.7 MB</td><td class="num bad">0.440</td><td class="num hi">6 s</td><td class="wrap">Below KVzip+ by 0.360 (p 2e-10); below the no-record anchor.</td></tr>
+<tr><td>Fast KVzip gate (14B release), 2% window</td><td class="num">0.77</td><td class="num">77.5 MB</td><td class="num">0.827</td><td class="num hi">7 s</td><td class="wrap">-0.044 under KVzip+, no decision (p 0.115).</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="chart-wrap">
+  <div class="chart-title">LongHealth score against bytes per record, Qwen3-14B</div>
+  <div class="chart-sub">x: bytes per record in MB, log scale. y: mean score over 80 questions &times; 6 runs. Hover a point for its value.</div>
+  <div class="legend">
+    <span><i class="circle" style="background:var(--s-store)"></i>store, KVzip+ scorer</span>
+    <span><i class="circle" style="background:var(--s-repeat)"></i>store, repeat-pass scorer</span>
+    <span><i class="circle" style="background:#d84040"></i>store, Fast KVzip gate</span>
+    <span><i style="background:var(--s-cart)"></i>cartridge 16-bit (two seeds)</span>
+    <span><i class="hollow"></i>cartridge 16-bit, native start</span>
+    <span><i style="background:var(--s-coded)"></i>coded cartridge (two seeds)</span>
+    <span><i class="diamond"></i>whole record</span>
+    <span><i class="dash"></i>no record</span>
+  </div>
+  <svg viewBox="0 0 720 400" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="chart14-t chart14-d">
+    <title id="chart14-t">LongHealth score against bytes per record on Qwen3-14B</title>
+    <desc id="chart14-d">KVzip+ stores at 20.1, 38.7, 50.3, 77.5 and 100.6 MB score 0.500, 0.800, 0.852, 0.871 and 0.877. Repeat stores at 38.7 and 77.5 MB score 0.696 and 0.842; the gate 0.440 and 0.827. Cartridges at 100.6 MB score 0.752 and 0.748, and 0.690 from a native start. Coded cartridges at 38.8 MB score 0.740 and 0.738. The whole record at 2,010 MB scores 0.873. No record scores 0.469.</desc>
+    <g stroke="#2a3444" stroke-width="1">
+      <line x1="70" y1="329.1" x2="690" y2="329.1"/>
+      <line x1="70" y1="267.3" x2="690" y2="267.3"/>
+      <line x1="70" y1="205.5" x2="690" y2="205.5"/>
+      <line x1="70" y1="143.6" x2="690" y2="143.6"/>
+      <line x1="70" y1="81.8" x2="690" y2="81.8"/>
+      <line x1="70" y1="20" x2="690" y2="20"/>
+    </g>
+    <line x1="70" y1="20" x2="70" y2="360" stroke="#3a4a5c" stroke-width="1"/>
+    <line x1="70" y1="360" x2="690" y2="360" stroke="#3a4a5c" stroke-width="1"/>
+    <g font-size="11" fill="#7a8ea0" text-anchor="end">
+      <text x="62" y="333">0.4</text>
+      <text x="62" y="271">0.5</text>
+      <text x="62" y="209">0.6</text>
+      <text x="62" y="147">0.7</text>
+      <text x="62" y="85">0.8</text>
+      <text x="62" y="24">0.9</text>
+    </g>
+    <text x="16" y="190" font-size="11" fill="#7a8ea0" transform="rotate(-90 16 190)" text-anchor="middle">score</text>
+    <g font-size="11" fill="#7a8ea0" text-anchor="middle">
+      <text x="70" y="378">10</text>
+      <text x="151.1" y="378">20</text>
+      <text x="258.3" y="378">50</text>
+      <text x="339.4" y="378">100</text>
+      <text x="420.5" y="378">200</text>
+      <text x="527.8" y="378">500</text>
+      <text x="608.9" y="378">1000</text>
+      <text x="690" y="378">2000</text>
+    </g>
+    <text x="380" y="396" font-size="11" fill="#7a8ea0" text-anchor="middle">bytes per record (MB, log scale)</text>
+    <line x1="70" y1="286.4" x2="690" y2="286.4" stroke="#4a5e70" stroke-width="2" stroke-dasharray="6 5"/>
+    <text x="78" y="281.4" font-size="11" fill="#7a8ea0">no record 0.469</text>
+    <polyline points="228.4,304.4 309.6,65.1" fill="none" stroke="#d84040" stroke-width="2" stroke-dasharray="3 3"/>
+    <polyline points="228.4,146.1 309.6,55.9" fill="none" stroke="#3a80d8" stroke-width="2"/>
+    <polyline points="151.7,267.3 228.4,81.8 259.0,49.7 309.6,37.9 340.1,34.2" fill="none" stroke="#00a050" stroke-width="2"/>
+    <g fill="#d84040" stroke="#1a222e" stroke-width="2">
+      <circle cx="228.4" cy="304.4" r="5.5"><title>store, Fast KVzip gate with window, 38.7 MB, score 0.440</title></circle>
+      <circle cx="309.6" cy="65.1" r="5.5"><title>store, Fast KVzip gate with window, 77.5 MB, score 0.827</title></circle>
+    </g>
+    <g fill="#3a80d8" stroke="#1a222e" stroke-width="2">
+      <circle cx="228.4" cy="146.1" r="5.5"><title>store, repeat scorer, 38.7 MB, score 0.696</title></circle>
+      <circle cx="309.6" cy="55.9" r="5.5"><title>store, repeat scorer, 77.5 MB, score 0.842</title></circle>
+    </g>
+    <g fill="#00a050" stroke="#1a222e" stroke-width="2">
+      <circle cx="151.7" cy="267.3" r="5.5"><title>store, KVzip+ scorer, 20.1 MB, score 0.500</title></circle>
+      <circle cx="228.4" cy="81.8" r="5.5"><title>store, KVzip+ scorer, 38.7 MB, score 0.800</title></circle>
+      <circle cx="259.0" cy="49.7" r="5.5"><title>store, KVzip+ scorer, 50.3 MB, score 0.852</title></circle>
+      <circle cx="309.6" cy="37.9" r="5.5"><title>store, KVzip+ scorer, 77.5 MB, score 0.871</title></circle>
+      <circle cx="340.1" cy="34.2" r="5.5"><title>store, KVzip+ scorer, 100.6 MB, score 0.877</title></circle>
+    </g>
+    <g fill="#9060d8" stroke="#1a222e" stroke-width="2">
+      <rect x="223.7" y="113.9" width="10" height="10"><title>coded cartridge, seed 42: 38.8 MB, score 0.740</title></rect>
+      <rect x="223.7" y="115.1" width="10" height="10"><title>coded cartridge, seed 43: 38.8 MB, score 0.738</title></rect>
+    </g>
+    <g fill="#c88020" stroke="#1a222e" stroke-width="2">
+      <rect x="335.1" y="106.5" width="10" height="10"><title>cartridge 16-bit, fitted start, seed 42: 100.6 MB, score 0.752</title></rect>
+      <rect x="335.1" y="109.0" width="10" height="10"><title>cartridge 16-bit, fitted start, seed 43: 100.6 MB, score 0.748</title></rect>
+    </g>
+    <rect x="335.1" y="144.8" width="10" height="10" fill="#1a222e" stroke="#c88020" stroke-width="2"><title>cartridge 16-bit, native start: 100.6 MB, score 0.690</title></rect>
+    <rect x="672.3" y="30.700000000000003" width="12" height="12" fill="#c8d6e5" stroke="#1a222e" stroke-width="2" transform="rotate(45 678.3 36.7)"><title>whole record: 2,010 MB, score 0.873</title></rect>
+    <g font-size="11" fill="#c8d6e5">
+      <text x="352" y="30">KVzip+ store 0.871 / 0.877</text>
+      <text x="300" y="60" text-anchor="end">repeat store 0.842</text>
+      <text x="300" y="73" text-anchor="end" fill="#7a8ea0">gate 0.827</text>
+      <text x="352" y="116">cartridge 16-bit</text>
+      <text x="352" y="129" fill="#7a8ea0">0.752 / 0.748</text>
+      <text x="352" y="154" fill="#7a8ea0">native start 0.690</text>
+      <text x="219" y="86" text-anchor="end">KVzip+ store 0.800</text>
+      <text x="219" y="124" text-anchor="end">coded cartridge</text>
+      <text x="219" y="137" text-anchor="end" fill="#7a8ea0">0.740 / 0.738</text>
+      <text x="219" y="150" text-anchor="end" fill="#7a8ea0">repeat store 0.696</text>
+      <text x="238" y="309" fill="#7a8ea0">gate 0.440</text>
+      <text x="160" y="283" fill="#7a8ea0">KVzip+ at 0.2: 0.500</text>
+      <text x="662" y="27.700000000000003" text-anchor="end">whole record 0.873</text>
+      <text x="662" y="40.7" text-anchor="end" fill="#7a8ea0">2.01 GB</text>
+    </g>
+  </svg>
+</div>
+
+<p>The KVzip+ line rises steeply from 0.2 to 0.5 of the cartridge's bytes
+and is flat from 0.5 up, level with the whole record from 0.77. The
+cartridge at 100.6 MB sits 0.12 under the store at the same bytes, and
+its coded form at 38.8 MB sits 0.06 under the store at that size, inside
+the no-decision band. The gate's 2% window takes most of its budget at
+the small size and it drops below the no-record anchor there.</p>
+
+<h3>Statistical readings</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>A</th><th>B</th><th class="num">Difference</th><th class="num">95% interval</th><th class="num">Up / down</th><th class="num">p</th><th>Decision</th></tr></thead>
+<tbody>
+<tr><td>Whole record</td><td>No record</td><td class="num">+0.404</td><td class="num">+0.304 to +0.506</td><td class="num">48 / 5</td><td class="num">7e-10</td><td>above (reader check)</td></tr>
+<tr><td>Store KVzip+ at 0.385</td><td>Coded cartridge, seed 42</td><td class="num">+0.060</td><td class="num">-0.017 to +0.140</td><td class="num">25 / 17</td><td class="num">0.28</td><td>no decision (tie at equal bytes)</td></tr>
+<tr><td>Store KVzip+ at 0.5</td><td>Cartridge 16-bit, seed 42</td><td class="num">+0.100</td><td class="num">+0.033 to +0.169</td><td class="num">24 / 11</td><td class="num">0.041</td><td class="hi">above</td></tr>
+<tr><td>Store KVzip+ at 0.77</td><td>Cartridge 16-bit, seed 42</td><td class="num">+0.119</td><td class="num">+0.050 to +0.190</td><td class="num">24 / 8</td><td class="num">0.007</td><td class="hi">above</td></tr>
+<tr><td>Store KVzip+ at 0.2</td><td>Cartridge 16-bit, seed 42</td><td class="num">-0.252</td><td class="num">-0.356 to -0.148</td><td class="num">12 / 48</td><td class="num">3e-6</td><td>below</td></tr>
+<tr><td>Store KVzip+ at 0.77</td><td>Whole record</td><td class="num">-0.002</td><td class="num">-0.042 to +0.035</td><td class="num">9 / 9</td><td class="num">1</td><td>no decision (level)</td></tr>
+<tr><td>Store KVzip+ at 0.385</td><td>Store repeat at 0.385</td><td class="num">+0.104</td><td class="num">+0.054 to +0.156</td><td class="num">31 / 8</td><td class="num">0.0003</td><td class="hi">above (KVzip+ replaces repeat)</td></tr>
+<tr><td>Store KVzip+ at 0.77</td><td>Store repeat at 0.77</td><td class="num">+0.029</td><td class="num">-0.002 to +0.067</td><td class="num">13 / 5</td><td class="num">0.096</td><td>no decision</td></tr>
+<tr><td>Fast KVzip gate at 0.385</td><td>Store KVzip+ at 0.385</td><td class="num">-0.360</td><td class="num">-0.452 to -0.267</td><td class="num">8 / 58</td><td class="num">2e-10</td><td>below</td></tr>
+<tr><td>Cartridge, fitted start</td><td>Cartridge, native start</td><td class="num">+0.062</td><td class="num">+0.000 to +0.125</td><td class="num">25 / 10</td><td class="num">0.017</td><td>no decision (interval touches 0)</td></tr>
+<tr><td>Cartridge seed 43</td><td>Cartridge seed 42</td><td class="num">-0.004</td><td class="num">-0.052 to +0.042</td><td class="num">17 / 12</td><td class="num">0.46</td><td>no decision (seed spread)</td></tr>
+<tr><td>Coded cartridge</td><td>Cartridge 16-bit, same seed</td><td class="num">-0.012 / -0.010</td><td class="num"></td><td class="num"></td><td class="num">0.52 / 1</td><td>no decision (coder is free)</td></tr>
+<tr><td>Whole record</td><td>Cartridge 16-bit, seed 42</td><td class="num">+0.121</td><td class="num">+0.054 to +0.192</td><td class="num">26 / 5</td><td class="num">0.0002</td><td>above</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Compute, every stage measured</h3>
+<div class="table-wrap">
+<table>
+<thead><tr><th>Part</th><th>Work</th><th class="num">Time</th><th>Device</th></tr></thead>
+<tbody>
+<tr class="group"><td colspan="4">Cartridge</td></tr>
+<tr><td>Synthesis</td><td class="wrap">15,500 answers with top-20 log-probabilities by the reader through vLLM, four servers, 3,875 prompts each.</td><td class="num">2,169 to 2,321 s per server; 38.5 min of wall, 2.5 GPU h</td><td>4 &times; H100</td></tr>
+<tr><td>Native start</td><td class="wrap">The KV state of the record's first tokens, one row in 20.</td><td class="num">16 s</td><td>H100</td></tr>
+<tr><td>Fitted start</td><td class="wrap">Teacher capture (9.5 GB on disk), then a layer-by-layer key-value fit.</td><td class="num">7.5 to 9 min (fit 6 to 8 min)</td><td>H100</td></tr>
+<tr><td>Training</td><td class="wrap">1,440 updates of 32 packed 2,048-token sequences, float32 masters, FlexAttention.</td><td class="num warn">4.1 to 4.2 h (10.3 to 10.6 s per update)</td><td>H100</td></tr>
+<tr><td>Build per record</td><td class="wrap">Synthesis share by the record's rows, start and training.</td><td class="num warn">17,300 to 18,200 s (4.8 to 5.1 h)</td><td>H100</td></tr>
+<tr class="group"><td colspan="4">Store</td></tr>
+<tr><td>Four-record cut, KVzip+ or repeat</td><td class="wrap">Model load, one prefill per record, score, keep, code.</td><td class="num hi">81 to 140 s</td><td>H100</td></tr>
+<tr><td>Four-record cut, gate</td><td class="wrap">Same with the released gate on the prefill's hidden states.</td><td class="num hi">24 to 27 s</td><td>H100</td></tr>
+<tr><td>Build per record</td><td class="wrap">One quarter of the cut.</td><td class="num hi">22 to 35 s</td><td>H100</td></tr>
+<tr class="group"><td colspan="4">Panel evaluation, 480 answers</td></tr>
+<tr><td>No record / cartridges / stores / whole record</td><td class="wrap">80 questions &times; 6 runs; time follows the answers' thinking length.</td><td class="num">0.65 h / 1.6 to 1.8 h / 2.3 to 3.6 h / 4.4 h</td><td>H100</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>The 15,500 self-study questions were an input, written once by a
+larger model for the 8B work and reused; their cost is not in the
+cartridge's build time, which favors the cartridge. Even so, the
+cartridge costs about 700 times the store's build compute for a lower
+score at every byte budget from 0.385 of its bytes up.</p>
+
+<h3>What changed from Qwen3-8B</h3>
+<p>The cartridge improved by 0.03 on the larger reader (0.752 against
+0.719 at 16 bits). The store improved by 0.11 at equal coded bytes (0.800
+against 0.690), by 0.10 at half the bytes and by 0.05 at 0.77, where it
+now matches the whole record. The crossing stays at 0.385 of the bytes,
+but the store's lead above it is decided on 14B where on 8B it was a
+match at 0.5 and a lead at 0.77. KVzip+ stays the scorer. The fitted
+start's edge over the native start grew from +0.019 to +0.062 but stays
+inside the rule's no-decision band. A reader that attends more
+selectively lets a sparser selection of its own cells keep what its
+answers use; the cartridge must learn the record through self-study
+whose teacher is the same reader, and the better teacher moved it less.
+This is a reading of the numbers, not a demonstrated mechanism.</p>
+</section>
+
+<section id="related">
+<h2>9. Related pages</h2>
+<ul>
+  <li><a href="https://knlp.io/cartridges.html">Cartridges on knlp.io</a>:
+  what a cartridge is, prefill speedup, quality and the serving
+  connector.</li>
+  <li><a href="https://kvcache.io/cartridge-economics.html">Cartridge
+  economics</a>: the break-even calculator that uses the numbers on this
+  page to find how many reads a cartridge must serve before its build cost
+  pays back.</li>
+  <li><a href="https://arxiv.org/abs/2506.06266">Cartridges
+  (arXiv:2506.06266)</a> and <a href="https://arxiv.org/abs/2606.04557">Cartridges
+  at Scale (arXiv:2606.04557)</a>: the cartridge method and recipe.</li>
+  <li><a href="https://arxiv.org/abs/2505.23416">KVzip
+  (arXiv:2505.23416)</a>, <a href="https://arxiv.org/abs/2601.17668">Fast
+  KVzip (arXiv:2601.17668)</a> and <a href="https://arxiv.org/abs/2601.07891">KVzap
+  (arXiv:2601.07891)</a>: the store scorers.</li>
+</ul>
+</section>
+
+<footer>
+<a href="https://knlp.io/cartridges.html">&larr; Cartridges</a>
+&nbsp;&middot;&nbsp;
+<a href="https://kvcache.io/cartridge-economics.html">Cartridge economics</a>
+&nbsp;&middot;&nbsp;
+<a href="https://github.com/mcgrof/knlp">knlp</a>
+&nbsp;&middot;&nbsp;
+<a href="index.html">Home</a>
+</footer>
+
+</div>
+</body>
+</html>
