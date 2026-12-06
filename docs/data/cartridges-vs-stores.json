@@ -59,49 +59,49 @@
         "budget_mb_patient_01": 34.95514
       },
       {
-        "method": "KVzip store \u00b7 38.5% budget",
+        "method": "KVzip store \u00b7 K8/V4 \u00b7 38.5% budget",
         "score": 0.6062,
         "budget_fraction": 0.385,
         "budget_mb_patient_01": 34.91
       },
       {
-        "method": "KVzip+ store \u00b7 38.5% budget",
+        "method": "KVzip+ store \u00b7 K8/V4 \u00b7 38.5% budget",
         "score": 0.6896,
         "budget_fraction": 0.385,
         "budget_mb_patient_01": 34.91
       },
       {
-        "method": "Fast KVzip \u00b7 2% window \u00b7 38.5% budget",
+        "method": "Fast KVzip store \u00b7 K8/V4 \u00b7 2% window \u00b7 38.5% budget",
         "score": 0.3688,
         "budget_fraction": 0.385,
         "budget_mb_patient_01": 34.91
       },
       {
-        "method": "KVzap \u00b7 2% window \u00b7 38.5% budget",
+        "method": "KVzap store \u00b7 K8/V4 \u00b7 2% window \u00b7 38.5% budget",
         "score": 0.4521,
         "budget_fraction": 0.385,
         "budget_mb_patient_01": 34.91
       },
       {
-        "method": "KVzip store \u00b7 77% budget",
+        "method": "KVzip store \u00b7 K8/V4 \u00b7 77% budget",
         "score": 0.8167,
         "budget_fraction": 0.77,
         "budget_mb_patient_01": 69.83
       },
       {
-        "method": "KVzip+ store \u00b7 77% budget",
+        "method": "KVzip+ store \u00b7 K8/V4 \u00b7 77% budget",
         "score": 0.8187,
         "budget_fraction": 0.77,
         "budget_mb_patient_01": 69.83
       },
       {
-        "method": "Fast KVzip \u00b7 2% window \u00b7 77% budget",
+        "method": "Fast KVzip store \u00b7 K8/V4 \u00b7 2% window \u00b7 77% budget",
         "score": 0.7146,
         "budget_fraction": 0.77,
         "budget_mb_patient_01": 69.83
       },
       {
-        "method": "KVzap \u00b7 2% window \u00b7 77% budget",
+        "method": "KVzap store \u00b7 K8/V4 \u00b7 2% window \u00b7 77% budget",
         "score": 0.7625,
         "budget_fraction": 0.77,
         "budget_mb_patient_01": 69.83
@@ -113,25 +113,25 @@
         "budget_mb_patient_01": 69.83
       },
       {
-        "method": "KVzip+ store \u00b7 50% budget",
+        "method": "KVzip+ store \u00b7 K8/V4 \u00b7 50% budget",
         "score": 0.7521,
         "budget_fraction": 0.5,
         "budget_mb_patient_01": 45.34
       },
       {
-        "method": "KVzip store \u00b7 50% budget",
+        "method": "KVzip store \u00b7 K8/V4 \u00b7 50% budget",
         "score": 0.7229,
         "budget_fraction": 0.5,
         "budget_mb_patient_01": 45.34
       },
       {
-        "method": "Fast KVzip \u00b7 no window \u00b7 38.5% budget",
+        "method": "Fast KVzip store \u00b7 K8/V4 \u00b7 no window \u00b7 38.5% budget",
         "score": 0.5729,
         "budget_fraction": 0.385,
         "budget_mb_patient_01": 34.91
       },
       {
-        "method": "Fast KVzip \u00b7 no window \u00b7 77% budget",
+        "method": "Fast KVzip store \u00b7 K8/V4 \u00b7 no window \u00b7 77% budget",
         "score": 0.7625,
         "budget_fraction": 0.77,
         "budget_mb_patient_01": 69.83
@@ -181,55 +181,55 @@
         "budget_mb_patient_01": 38.839044
       },
       {
-        "method": "KVzip+ store \u00b7 20% budget",
+        "method": "KVzip+ store \u00b7 K8/V4 \u00b7 20% budget",
         "score": 0.5,
         "budget_fraction": 0.2,
         "budget_mb_patient_01": 20.12
       },
       {
-        "method": "KVzip+ store \u00b7 38.5% budget",
+        "method": "KVzip+ store \u00b7 K8/V4 \u00b7 38.5% budget",
         "score": 0.8,
         "budget_fraction": 0.385,
         "budget_mb_patient_01": 38.73
       },
       {
-        "method": "KVzip+ store \u00b7 50% budget",
+        "method": "KVzip+ store \u00b7 K8/V4 \u00b7 50% budget",
         "score": 0.8521,
         "budget_fraction": 0.5,
         "budget_mb_patient_01": 50.3
       },
       {
-        "method": "KVzip+ store \u00b7 77% budget",
+        "method": "KVzip+ store \u00b7 K8/V4 \u00b7 77% budget",
         "score": 0.8708,
         "budget_fraction": 0.77,
         "budget_mb_patient_01": 77.46
       },
       {
-        "method": "KVzip+ store \u00b7 100% budget",
+        "method": "KVzip+ store \u00b7 K8/V4 \u00b7 100% budget",
         "score": 0.8771,
         "budget_fraction": 1,
         "budget_mb_patient_01": 100.6
       },
       {
-        "method": "KVzip store \u00b7 38.5% budget",
+        "method": "KVzip store \u00b7 K8/V4 \u00b7 38.5% budget",
         "score": 0.6958,
         "budget_fraction": 0.385,
         "budget_mb_patient_01": 38.73
       },
       {
-        "method": "KVzip store \u00b7 77% budget",
+        "method": "KVzip store \u00b7 K8/V4 \u00b7 77% budget",
         "score": 0.8417,
         "budget_fraction": 0.77,
         "budget_mb_patient_01": 77.46
       },
       {
-        "method": "Fast KVzip \u00b7 2% window \u00b7 38.5% budget",
+        "method": "Fast KVzip store \u00b7 K8/V4 \u00b7 2% window \u00b7 38.5% budget",
         "score": 0.4396,
         "budget_fraction": 0.385,
         "budget_mb_patient_01": 38.73
       },
       {
-        "method": "Fast KVzip \u00b7 2% window \u00b7 77% budget",
+        "method": "Fast KVzip store \u00b7 K8/V4 \u00b7 2% window \u00b7 77% budget",
         "score": 0.8271,
         "budget_fraction": 0.77,
         "budget_mb_patient_01": 77.46
@@ -321,5 +321,14 @@
       "p": 0.0008213953115046024,
       "verdict": "above"
     }
-  ]
+  ],
+  "definitions": {
+    "store": "A saved selection of existing key/value cells from the document cache; no per-document memory training.",
+    "cartridge": "A trained replacement key/value prefix for the document; model weights stay fixed.",
+    "KVzip": "Scores cached cells from attention during document reconstruction.",
+    "KVzip+": "Weights reconstruction attention by projected value contribution size, normalized by query input size.",
+    "K16/V16": "16-bit bfloat16 keys and values.",
+    "K8/V4": "k8v4r: signed 8-bit integer keys with per-channel scales; packed 4-bit integer values with per-row range. Store template rows and cartridge sink remain 16-bit.",
+    "measurement": "Main store results combine cell selection and K8/V4 coding; they are not results for selection alone."
+  }
 }

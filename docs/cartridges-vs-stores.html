@@ -1,18 +1,19 @@
 <!doctype html>
+
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta charset="utf-8" />
+    <meta content="width=device-width, initial-scale=1" name="viewport" />
     <title>Cartridges vs. stores: what the measurements show | knlp</title>
     <meta
+      content="Compare trained document memory with selected cache cells encoded using 8-bit keys and 4-bit values. Plain-language explanations of KVzip, KVzip+, the coder and the measured results."
       name="description"
-      content="KVzip+ stores beat trained cartridges on Qwen3-14B at half the memory budget and above. Compare quality, memory and build cost, with reviewed Qwen3-8B results and explicit limits."
     />
-    <link rel="canonical" href="https://knlp.io/cartridges-vs-stores.html" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://knlp.io/cartridges-vs-stores.html" rel="canonical" />
+    <link href="https://fonts.googleapis.com" rel="preconnect" />
+    <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
     <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap"
       rel="stylesheet"
     />
     <style>
@@ -554,6 +555,40 @@
           break-inside: avoid;
         }
       }
+
+      .explain-table td {
+        white-space: normal;
+        min-width: 220px;
+      }
+      .bit-comparison {
+        margin-top: 24px;
+      }
+      .bit-track {
+        display: flex;
+        height: 36px;
+        background: #263542;
+        margin-top: 18px;
+        font-size: 14px;
+        font-weight: 600;
+        color: #08121a;
+        line-height: 36px;
+      }
+      .bit-track span {
+        text-align: center;
+        white-space: nowrap;
+      }
+      .key-bits {
+        background: var(--green);
+      }
+      .value-bits {
+        background: var(--violet);
+      }
+      .summary .barlabel {
+        flex-wrap: wrap;
+      }
+      .summary .barlabel strong {
+        margin-left: auto;
+      }
     </style>
   </head>
   <body>
@@ -570,7 +605,7 @@
         </div>
       </div>
     </div>
-    <main id="main" class="wrap">
+    <main class="wrap" id="main">
       <header class="hero" id="conclusion">
         <div class="eyebrow">
           KV memory · LongHealth · Reviewed December 6, 2026
@@ -578,11 +613,20 @@
         <h1>Cartridges vs. stores.<br />Does training pay off?</h1>
         <p class="lead">
           <strong
-            >On Qwen3-14B, selecting the document’s own KV cells is the better
-            measured tradeoff.</strong
+            >For these medical-record questions, keeping selected pieces of the
+            model’s document memory beats training a replacement memory on
+            Qwen3-14B.</strong
           >
-          A KVzip+ store beats the trained cartridge from half its 16-bit memory
-          budget, and takes seconds to build. The 8B evidence is less decisive.
+          The saved selection is called a <strong>store</strong>. The trained
+          replacement is called a <strong>cartridge</strong>. The 8B evidence is
+          less decisive.
+        </p>
+        <p class="intro">
+          We also compress the numbers inside that memory. The headline store
+          uses <strong>8-bit keys and 4-bit values</strong>; the cartridge
+          baseline uses <strong>16 bits for both</strong>. A cartridge
+          compressed with the same 8-bit-key/4-bit-value coder is tested
+          separately below.
         </p>
         <p class="scope">
           Two readers: Qwen3-8B and Qwen3-14B · Four patient records · 80
@@ -599,9 +643,10 @@
               >
             </p>
             <p class="small">
-              KVzip+ store vs. fitted K16/V16 cartridge, seed 42. Sign-test p =
-              0.0008; 95% interval for the gain: +6.0 to +19.2 percentage
-              points.
+              Selected document memory, encoded with 8-bit keys and 4-bit
+              values, vs. a trained cartridge with 16-bit keys and values (seed
+              42). Sign-test p = 0.0008; 95% interval for the gain: +6.0 to
+              +19.2 percentage points.
             </p>
           </div>
           <div>
@@ -611,7 +656,8 @@
             </p>
             <div class="barrow">
               <div class="barlabel">
-                <span>KVzip+ store</span><strong>87.7%</strong>
+                <span>Selected memory · 8-bit keys / 4-bit values</span
+                ><strong>87.7%</strong>
               </div>
               <div class="track">
                 <div class="bar" style="width: 87.71%"></div>
@@ -619,7 +665,8 @@
             </div>
             <div class="barrow">
               <div class="barlabel">
-                <span>Trained cartridge</span><strong>75.2%</strong>
+                <span>Trained memory · 16-bit keys / 16-bit values</span
+                ><strong>75.2%</strong>
               </div>
               <div class="track">
                 <div class="bar cart" style="width: 75.21%"></div>
@@ -627,7 +674,8 @@
             </div>
             <div class="barrow">
               <div class="barlabel">
-                <span>Whole record · 2.01 GB</span><strong>87.3%</strong>
+                <span>Full document memory · 2.01 GB</span
+                ><strong>87.3%</strong>
               </div>
               <div class="track">
                 <div class="bar full" style="width: 87.29%"></div>
@@ -640,7 +688,7 @@
           </div>
         </div>
       </header>
-      <nav class="subnav" aria-label="On this page">
+      <nav aria-label="On this page" class="subnav">
         <a href="#comparison">What was tested</a
         ><a href="#chart">Quality &amp; memory</a
         ><a href="#compute">Build cost</a
@@ -648,36 +696,214 @@
         ><a href="#evidence">Data &amp; corrections</a>
       </nav>
       <section id="comparison">
-        <h2>Learn a prefix, or keep useful cells?</h2>
+        <h2>What exactly are we storing?</h2>
         <p class="intro">
-          Both methods replace the document’s full key-value (KV) cache when the
-          model answers a question. The model weights stay fixed. The difference
-          is how the memory is built.
+          When a language model reads a document, it builds a
+          <strong>key-value (KV) cache</strong>: arrays of numbers it can reuse
+          when answering questions. <strong>Keys</strong> help a new query
+          decide which earlier information to attend to.
+          <strong>Values</strong> carry the information combined into the answer
+          computation. Both are learned numerical representations, not literal
+          keywords or text passages.
         </p>
         <div class="duo">
           <div class="definition">
-            <h3>Trained cartridge</h3>
+            <h3>Cartridge: train replacement memory</h3>
             <p>
-              Learn a compact KV prefix through self-study: generate training
-              conversations, fit an initial prefix, then train it for 1,440
-              updates. Test both the original <strong>K16/V16</strong> prefix
-              and a coded <strong>K8/V4</strong> version.
+              Start with a short block of keys and values, then adjust those
+              numbers so the model can answer using that block instead of the
+              full document. The experiment uses self-study conversations and
+              1,440 training updates per cartridge. The model’s own weights stay
+              fixed.
             </p>
           </div>
           <div class="definition">
-            <h3>Scored store</h3>
+            <h3>Store: save selected existing memory</h3>
             <p>
-              Prefill the document, score its existing KV cells, keep the most
-              useful cells per attention head, then encode them as
-              <strong>K8/V4</strong>. KVzip+ is the main scorer here. There is
-              no per-document training.
+              Run the model over the document once, a step called
+              <strong>prefill</strong>. Score the resulting memory cells, keep
+              selected cells, and save their keys and values in a file. Load
+              that file as context when answering later questions. This route
+              does not train a new memory for the document.
             </p>
           </div>
         </div>
         <p class="small" style="margin-top: 22px">
-          K8/V4 means 8-bit keys and 4-bit values in this study’s codec. Store
-          template rows stay at 16 bits and count toward the budget.
+          A cell here is one key vector and its matching value vector at one
+          token position, in one attention head of one model layer. Different
+          heads and layers can keep different positions. “Store” is our name for
+          the saved selection; it is not the name of a separate algorithm.
         </p>
+        <h3 style="margin-top: 32px">
+          KVzip and KVzip+ decide which cells to keep.
+        </h3>
+        <p class="intro">
+          A <strong>scorer</strong> assigns each cell an importance score. The
+          experiment then keeps high-scoring cells within a memory budget. These
+          names describe the scoring methods used in our pipeline:
+        </p>
+        <div
+          aria-label="Memory selection methods explained"
+          class="table-scroll"
+          role="region"
+          tabindex="0"
+        >
+          <table class="explain-table">
+            <thead>
+              <tr>
+                <th scope="col">Scorer</th>
+                <th scope="col">How it scores memory</th>
+                <th scope="col">Role in this experiment</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">
+                  <a href="https://arxiv.org/abs/2505.23416">KVzip</a>
+                </th>
+                <td>
+                  Ask the model to reconstruct the document using its cache.
+                  Cells that receive more attention during that reconstruction
+                  get higher scores.
+                </td>
+                <td>
+                  The repeat-pass baseline. It measures which cached cells the
+                  model looks at.
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">KVzip+</th>
+                <td>
+                  Adjust the attention score using the size of each value’s
+                  contribution after the attention output projection, normalized
+                  by the query input’s size.
+                </td>
+                <td>
+                  The main selector. It accounts for the contribution carried by
+                  a value, as well as the attention it receives.
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <a href="https://arxiv.org/abs/2601.17668">Fast KVzip</a>
+                </th>
+                <td>
+                  A small pretrained scoring model predicts cell importance from
+                  the model’s internal activations during prefill.
+                </td>
+                <td>
+                  A cheaper scoring alternative; tested with a protected
+                  recent-token window and, on 8B, without it.
+                </td>
+              </tr>
+              <tr>
+                <th scope="row">
+                  <a href="https://arxiv.org/abs/2601.07891">KVzap</a>
+                </th>
+                <td>
+                  Another pretrained scoring model predicts which cells to
+                  retain from internal activations.
+                </td>
+                <td>
+                  An additional 8B control, tested with a protected recent-token
+                  window.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="intro">
+          <strong
+            >KVzip+ selection is only one part of the reported result.</strong
+          >
+          After choosing cells, we compress their numbers with a separate coder.
+          The green curve below measures the combination:
+          <strong>KVzip+ selection plus 8-bit-key/4-bit-value coding</strong>.
+        </p>
+        <div class="anchor" id="codec">
+          <h3>Then the coder reduces the bits in each kept cell.</h3>
+          <p class="intro">
+            The <strong>coder</strong> (or codec) is the software that packs and
+            restores the numbers. It uses <strong>quantization</strong>:
+            rounding numbers to a smaller set of representable values. Selection
+            saves space by keeping fewer cells; coding saves space by using
+            fewer bits for each number in the cells that remain.
+          </p>
+          <div class="duo bit-comparison">
+            <div class="definition">
+              <h3>K16/V16: 16-bit keys, 16-bit values</h3>
+              <p>
+                The original bfloat16 representation used by the full document
+                cache and the uncompressed cartridge.
+              </p>
+              <div
+                aria-label="16 bits for a key number and 16 bits for a value number"
+                class="bit-track"
+              >
+                <span class="key-bits" style="width: 50%">K: 16</span
+                ><span class="value-bits" style="width: 50%">V: 16</span>
+              </div>
+            </div>
+            <div class="definition">
+              <h3>K8/V4: 8-bit keys, 4-bit values</h3>
+              <p>
+                The asymmetric integer coder used for the main stores and the
+                compressed-cartridge controls.
+              </p>
+              <div
+                aria-label="8 bits for a key number and 4 bits for a value number, on the same 32-bit scale"
+                class="bit-track"
+              >
+                <span class="key-bits" style="width: 25%">K: 8</span
+                ><span class="value-bits" style="width: 12.5%">V: 4</span>
+              </div>
+            </div>
+          </div>
+          <p class="small" style="margin-top: 20px">
+            For the same number of cells, the raw key/value payload falls from
+            32 to 12 bits per paired key/value component:
+            <strong>62.5% fewer payload bits</strong>, before scales, metadata
+            and rows kept at 16 bits. This is a bit-count calculation, not the
+            measured file compression ratio or a speedup.
+          </p>
+          <div class="note">
+            <p>
+              <strong>The coder changes what fits.</strong> On Qwen3-8B at the
+              77% budget, the KVzip repeat-pass store scores
+              <strong>81.7% with K8/V4 coding</strong>, versus
+              <strong>53.3% with 16-bit keys and values</strong>. The coded
+              version fits more cells into the same byte budget. This comparison
+              changes both precision and the number of retained cells.
+            </p>
+          </div>
+          <details>
+            <summary>Exact coder used: k8v4r</summary>
+            <p>
+              Keys use signed 8-bit integers with a separate scale for each
+              channel within each layer and attention head. Values use packed
+              4-bit integers with a separate minimum and step size for each
+              value row; those two parameters are stored as 16-bit floats. The
+              <code>r</code> in <code>k8v4r</code> names this per-row value
+              range. The 8-bit keys are integer-quantized, not FP8.
+            </p>
+            <p>
+              The store’s 54 chat-template rows remain at 16 bits. The
+              compressed cartridge’s initial attention-sink row also remains at
+              16 bits. Those rows and the coding overhead count toward the saved
+              size. The compressed cartridge is coded after training; it uses
+              the same coder as the main store. See the
+              <a
+                href="https://github.com/mcgrof/knlp/blob/main/research/kv_compactor/headstore.py"
+                >coder implementation</a
+              >
+              and
+              <a
+                href="https://github.com/mcgrof/knlp/blob/main/research/kv_compactor/panel.py"
+                >evaluation pipeline</a
+              >.
+            </p>
+          </details>
+        </div>
       </section>
       <section id="chart">
         <h2>More room helps the store.</h2>
@@ -692,19 +918,30 @@
           at 50% and above, with the K16/V16 cartridge.
         </p>
         <div class="legend">
-          <span><i class="key"></i>KVzip+ store</span
-          ><span><i class="key cart"></i>K16/V16 cartridge · two seeds</span
-          ><span><i class="key coded"></i>K8/V4 cartridge · two seeds</span>
+          <span
+            ><i class="key"></i>Selected store · KVzip+ scorer + K8/V4
+            coder</span
+          ><span
+            ><i class="key cart"></i>Trained cartridge · K16/V16 · two
+            seeds</span
+          ><span
+            ><i class="key coded"></i>Trained cartridge · same K8/V4 coder · two
+            seeds</span
+          >
         </div>
         <div class="duo">
           <article class="plot" id="qwen3-14b">
             <span class="tag">Clear advantage at 50–100%</span>
             <h3>Qwen3-14B</h3>
             <p class="small">100% budget: 100.6 MB for patient 01</p>
+            <p class="small">
+              Green line: selected cells scored by KVzip+, then coded with 8-bit
+              keys and 4-bit values (K8/V4).
+            </p>
             <svg
-              viewBox="0 0 550 360"
-              role="img"
               aria-labelledby="14B-title 14B-desc"
+              role="img"
+              viewbox="0 0 550 360"
             >
               <title id="14B-title">Accuracy by memory budget, Qwen3-14B</title>
               <desc id="14B-desc">
@@ -713,84 +950,84 @@
                 are horizontal references; their memory sizes are not on this
                 axis. All exact scores are in the table below.
               </desc>
-              <path d="M58 310H520" class="gridline" />
-              <text x="47" y="315" text-anchor="end">0</text>
-              <path d="M58 242.5H520" class="gridline" />
-              <text x="47" y="247.5" text-anchor="end">25</text>
-              <path d="M58 175.0H520" class="gridline" />
-              <text x="47" y="180.0" text-anchor="end">50</text>
-              <path d="M58 107.5H520" class="gridline" />
-              <text x="47" y="112.5" text-anchor="end">75</text>
-              <path d="M58 40H520" class="gridline" />
-              <text x="47" y="45" text-anchor="end">100</text>
-              <text x="58" y="334" text-anchor="middle">0</text>
-              <text x="148.0" y="334" text-anchor="middle">20</text>
-              <text x="231.25" y="334" text-anchor="middle">38.5</text>
-              <text x="283.0" y="334" text-anchor="middle">50</text>
-              <text x="404.5" y="334" text-anchor="middle">77</text>
-              <text x="508" y="334" text-anchor="middle">100</text>
+              <path class="gridline" d="M58 310H520"></path>
+              <text text-anchor="end" x="47" y="315">0</text>
+              <path class="gridline" d="M58 242.5H520"></path>
+              <text text-anchor="end" x="47" y="247.5">25</text>
+              <path class="gridline" d="M58 175.0H520"></path>
+              <text text-anchor="end" x="47" y="180.0">50</text>
+              <path class="gridline" d="M58 107.5H520"></path>
+              <text text-anchor="end" x="47" y="112.5">75</text>
+              <path class="gridline" d="M58 40H520"></path>
+              <text text-anchor="end" x="47" y="45">100</text>
+              <text text-anchor="middle" x="58" y="334">0</text>
+              <text text-anchor="middle" x="148.0" y="334">20</text>
+              <text text-anchor="middle" x="231.25" y="334">38.5</text>
+              <text text-anchor="middle" x="283.0" y="334">50</text>
+              <text text-anchor="middle" x="404.5" y="334">77</text>
+              <text text-anchor="middle" x="508" y="334">100</text>
               <text x="58" y="21">Accuracy (%)</text>
-              <text x="290" y="355" text-anchor="middle">
+              <text text-anchor="middle" x="290" y="355">
                 Budget (% of K16/V16 cartridge)
               </text>
-              <path d="M58 74.31700000000001H520" class="reference" />
-              <text x="515" y="67.31700000000001" text-anchor="end">
+              <path class="reference" d="M58 74.31700000000001H520"></path>
+              <text text-anchor="end" x="515" y="67.31700000000001">
                 Whole record 87.3%
               </text>
-              <path d="M58 183.424H520" class="reference" />
-              <text x="515" y="176.424" text-anchor="end">No record 46.9%</text>
+              <path class="reference" d="M58 183.424H520"></path>
+              <text text-anchor="end" x="515" y="176.424">No record 46.9%</text>
               <polyline
                 class="store-line"
                 points="148.0,175.0 231.25,94.0 283.0,79.93300000000002 404.5,74.88399999999999 508,73.18299999999999"
-              />
-              <circle cx="148.0" cy="175.0" r="5" class="store-dot">
-                <title>KVzip+ store · 20% budget: 50.0%</title>
+              ></polyline>
+              <circle class="store-dot" cx="148.0" cy="175.0" r="5">
+                <title>KVzip+ store · K8/V4 · 20% budget: 50.0%</title>
               </circle>
-              <circle cx="231.25" cy="94.0" r="5" class="store-dot">
-                <title>KVzip+ store · 38.5% budget: 80.0%</title>
+              <circle class="store-dot" cx="231.25" cy="94.0" r="5">
+                <title>KVzip+ store · K8/V4 · 38.5% budget: 80.0%</title>
               </circle>
-              <circle cx="283.0" cy="79.93300000000002" r="5" class="store-dot">
-                <title>KVzip+ store · 50% budget: 85.2%</title>
+              <circle class="store-dot" cx="283.0" cy="79.93300000000002" r="5">
+                <title>KVzip+ store · K8/V4 · 50% budget: 85.2%</title>
               </circle>
-              <circle cx="404.5" cy="74.88399999999999" r="5" class="store-dot">
-                <title>KVzip+ store · 77% budget: 87.1%</title>
+              <circle class="store-dot" cx="404.5" cy="74.88399999999999" r="5">
+                <title>KVzip+ store · K8/V4 · 77% budget: 87.1%</title>
               </circle>
-              <circle cx="508" cy="73.18299999999999" r="5" class="store-dot">
-                <title>KVzip+ store · 100% budget: 87.7%</title>
+              <circle class="store-dot" cx="508" cy="73.18299999999999" r="5">
+                <title>KVzip+ store · K8/V4 · 100% budget: 87.7%</title>
               </circle>
               <rect
+                class="cart-dot"
+                height="8"
+                width="8"
                 x="504"
                 y="102.93299999999999"
-                width="8"
-                height="8"
-                class="cart-dot"
               >
                 <title>Cartridge · K16/V16 · seed 42: 75.2%</title>
               </rect>
               <rect
+                class="cart-dot"
+                height="8"
+                width="8"
                 x="504"
                 y="104.06700000000001"
-                width="8"
-                height="8"
-                class="cart-dot"
               >
                 <title>Cartridge · K16/V16 · seed 43: 74.8%</title>
               </rect>
               <rect
+                class="coded-dot"
+                height="8"
+                width="8"
                 x="227.25"
                 y="106.30799999999999"
-                width="8"
-                height="8"
-                class="coded-dot"
               >
                 <title>Cartridge · K8/V4 · seed 42: 74.0%</title>
               </rect>
               <rect
+                class="coded-dot"
+                height="8"
+                width="8"
                 x="227.25"
                 y="106.875"
-                width="8"
-                height="8"
-                class="coded-dot"
               >
                 <title>Cartridge · K8/V4 · seed 43: 73.8%</title>
               </rect>
@@ -804,10 +1041,10 @@
             <details>
               <summary>All 14B scores</summary>
               <div
-                class="table-scroll"
-                tabindex="0"
-                role="region"
                 aria-label="All measured scores"
+                class="table-scroll"
+                role="region"
+                tabindex="0"
               >
                 <table>
                   <thead>
@@ -854,47 +1091,51 @@
                       <td>73.8%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip+ store · 20% budget</th>
+                      <th scope="row">KVzip+ store · K8/V4 · 20% budget</th>
                       <td>20.1</td>
                       <td>50.0%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip+ store · 38.5% budget</th>
+                      <th scope="row">KVzip+ store · K8/V4 · 38.5% budget</th>
                       <td>38.7</td>
                       <td>80.0%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip+ store · 50% budget</th>
+                      <th scope="row">KVzip+ store · K8/V4 · 50% budget</th>
                       <td>50.3</td>
                       <td>85.2%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip+ store · 77% budget</th>
+                      <th scope="row">KVzip+ store · K8/V4 · 77% budget</th>
                       <td>77.5</td>
                       <td>87.1%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip+ store · 100% budget</th>
+                      <th scope="row">KVzip+ store · K8/V4 · 100% budget</th>
                       <td>100.6</td>
                       <td>87.7%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip store · 38.5% budget</th>
+                      <th scope="row">KVzip store · K8/V4 · 38.5% budget</th>
                       <td>38.7</td>
                       <td>69.6%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip store · 77% budget</th>
+                      <th scope="row">KVzip store · K8/V4 · 77% budget</th>
                       <td>77.5</td>
                       <td>84.2%</td>
                     </tr>
                     <tr>
-                      <th scope="row">Fast KVzip · 2% window · 38.5% budget</th>
+                      <th scope="row">
+                        Fast KVzip store · K8/V4 · 2% window · 38.5% budget
+                      </th>
                       <td>38.7</td>
                       <td>44.0%</td>
                     </tr>
                     <tr>
-                      <th scope="row">Fast KVzip · 2% window · 77% budget</th>
+                      <th scope="row">
+                        Fast KVzip store · K8/V4 · 2% window · 77% budget
+                      </th>
                       <td>77.5</td>
                       <td>82.7%</td>
                     </tr>
@@ -909,10 +1150,14 @@
             >
             <h3>Qwen3-8B</h3>
             <p class="small">100% budget: 90.7 MB for patient 01</p>
+            <p class="small">
+              Green line: selected cells scored by KVzip+, then coded with 8-bit
+              keys and 4-bit values (K8/V4).
+            </p>
             <svg
-              viewBox="0 0 550 360"
-              role="img"
               aria-labelledby="8B-title 8B-desc"
+              role="img"
+              viewbox="0 0 550 360"
             >
               <title id="8B-title">Accuracy by memory budget, Qwen3-8B</title>
               <desc id="8B-desc">
@@ -921,84 +1166,84 @@
                 are horizontal references; their memory sizes are not on this
                 axis. All exact scores are in the table below.
               </desc>
-              <path d="M58 310H520" class="gridline" />
-              <text x="47" y="315" text-anchor="end">0</text>
-              <path d="M58 242.5H520" class="gridline" />
-              <text x="47" y="247.5" text-anchor="end">25</text>
-              <path d="M58 175.0H520" class="gridline" />
-              <text x="47" y="180.0" text-anchor="end">50</text>
-              <path d="M58 107.5H520" class="gridline" />
-              <text x="47" y="112.5" text-anchor="end">75</text>
-              <path d="M58 40H520" class="gridline" />
-              <text x="47" y="45" text-anchor="end">100</text>
-              <text x="58" y="334" text-anchor="middle">0</text>
-              <text x="148.0" y="334" text-anchor="middle">20</text>
-              <text x="231.25" y="334" text-anchor="middle">38.5</text>
-              <text x="283.0" y="334" text-anchor="middle">50</text>
-              <text x="404.5" y="334" text-anchor="middle">77</text>
-              <text x="508" y="334" text-anchor="middle">100</text>
+              <path class="gridline" d="M58 310H520"></path>
+              <text text-anchor="end" x="47" y="315">0</text>
+              <path class="gridline" d="M58 242.5H520"></path>
+              <text text-anchor="end" x="47" y="247.5">25</text>
+              <path class="gridline" d="M58 175.0H520"></path>
+              <text text-anchor="end" x="47" y="180.0">50</text>
+              <path class="gridline" d="M58 107.5H520"></path>
+              <text text-anchor="end" x="47" y="112.5">75</text>
+              <path class="gridline" d="M58 40H520"></path>
+              <text text-anchor="end" x="47" y="45">100</text>
+              <text text-anchor="middle" x="58" y="334">0</text>
+              <text text-anchor="middle" x="148.0" y="334">20</text>
+              <text text-anchor="middle" x="231.25" y="334">38.5</text>
+              <text text-anchor="middle" x="283.0" y="334">50</text>
+              <text text-anchor="middle" x="404.5" y="334">77</text>
+              <text text-anchor="middle" x="508" y="334">100</text>
               <text x="58" y="21">Accuracy (%)</text>
-              <text x="290" y="355" text-anchor="middle">
+              <text text-anchor="middle" x="290" y="355">
                 Budget (% of K16/V16 cartridge)
               </text>
-              <path d="M58 73.75H520" class="reference" />
-              <text x="515" y="66.75" text-anchor="end">
+              <path class="reference" d="M58 73.75H520"></path>
+              <text text-anchor="end" x="515" y="66.75">
                 Whole record 87.5%
               </text>
-              <path d="M58 197.49099999999999H520" class="reference" />
-              <text x="515" y="190.49099999999999" text-anchor="end">
+              <path class="reference" d="M58 197.49099999999999H520"></path>
+              <text text-anchor="end" x="515" y="190.49099999999999">
                 No record 41.7%
               </text>
               <polyline
                 class="store-line"
                 points="231.25,123.80799999999999 283.0,106.93299999999999 404.5,88.951"
-              />
+              ></polyline>
               <circle
+                class="store-dot"
                 cx="231.25"
                 cy="123.80799999999999"
                 r="5"
-                class="store-dot"
               >
-                <title>KVzip+ store · 38.5% budget: 69.0%</title>
+                <title>KVzip+ store · K8/V4 · 38.5% budget: 69.0%</title>
               </circle>
               <circle
+                class="store-dot"
                 cx="283.0"
                 cy="106.93299999999999"
                 r="5"
-                class="store-dot"
               >
-                <title>KVzip+ store · 50% budget: 75.2%</title>
+                <title>KVzip+ store · K8/V4 · 50% budget: 75.2%</title>
               </circle>
-              <circle cx="404.5" cy="88.951" r="5" class="store-dot">
-                <title>KVzip+ store · 77% budget: 81.9%</title>
+              <circle class="store-dot" cx="404.5" cy="88.951" r="5">
+                <title>KVzip+ store · K8/V4 · 77% budget: 81.9%</title>
               </circle>
-              <rect x="504" y="111.924" width="8" height="8" class="cart-dot">
+              <rect class="cart-dot" height="8" width="8" x="504" y="111.924">
                 <title>Cartridge · K16/V16 · seed 42: 71.9%</title>
               </rect>
               <rect
+                class="cart-dot"
+                height="8"
+                width="8"
                 x="504"
                 y="119.80799999999999"
-                width="8"
-                height="8"
-                class="cart-dot"
               >
                 <title>Cartridge · K16/V16 · seed 43: 69.0%</title>
               </rect>
               <rect
+                class="coded-dot"
+                height="8"
+                width="8"
                 x="227.25"
                 y="114.19199999999998"
-                width="8"
-                height="8"
-                class="coded-dot"
               >
                 <title>Cartridge · K8/V4 · seed 42: 71.0%</title>
               </rect>
               <rect
+                class="coded-dot"
+                height="8"
+                width="8"
                 x="227.25"
                 y="116.43300000000002"
-                width="8"
-                height="8"
-                class="coded-dot"
               >
                 <title>Cartridge · K8/V4 · seed 43: 70.2%</title>
               </rect>
@@ -1012,10 +1257,10 @@
             <details>
               <summary>All 8B scores, including scorer controls</summary>
               <div
-                class="table-scroll"
-                tabindex="0"
-                role="region"
                 aria-label="All measured scores"
+                class="table-scroll"
+                role="region"
+                tabindex="0"
               >
                 <table>
                   <thead>
@@ -1067,42 +1312,50 @@
                       <td>70.2%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip store · 38.5% budget</th>
+                      <th scope="row">KVzip store · K8/V4 · 38.5% budget</th>
                       <td>34.9</td>
                       <td>60.6%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip+ store · 38.5% budget</th>
+                      <th scope="row">KVzip+ store · K8/V4 · 38.5% budget</th>
                       <td>34.9</td>
                       <td>69.0%</td>
                     </tr>
                     <tr>
-                      <th scope="row">Fast KVzip · 2% window · 38.5% budget</th>
+                      <th scope="row">
+                        Fast KVzip store · K8/V4 · 2% window · 38.5% budget
+                      </th>
                       <td>34.9</td>
                       <td>36.9%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzap · 2% window · 38.5% budget</th>
+                      <th scope="row">
+                        KVzap store · K8/V4 · 2% window · 38.5% budget
+                      </th>
                       <td>34.9</td>
                       <td>45.2%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip store · 77% budget</th>
+                      <th scope="row">KVzip store · K8/V4 · 77% budget</th>
                       <td>69.8</td>
                       <td>81.7%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip+ store · 77% budget</th>
+                      <th scope="row">KVzip+ store · K8/V4 · 77% budget</th>
                       <td>69.8</td>
                       <td>81.9%</td>
                     </tr>
                     <tr>
-                      <th scope="row">Fast KVzip · 2% window · 77% budget</th>
+                      <th scope="row">
+                        Fast KVzip store · K8/V4 · 2% window · 77% budget
+                      </th>
                       <td>69.8</td>
                       <td>71.5%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzap · 2% window · 77% budget</th>
+                      <th scope="row">
+                        KVzap store · K8/V4 · 2% window · 77% budget
+                      </th>
                       <td>69.8</td>
                       <td>76.2%</td>
                     </tr>
@@ -1112,22 +1365,26 @@
                       <td>53.3%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip+ store · 50% budget</th>
+                      <th scope="row">KVzip+ store · K8/V4 · 50% budget</th>
                       <td>45.3</td>
                       <td>75.2%</td>
                     </tr>
                     <tr>
-                      <th scope="row">KVzip store · 50% budget</th>
+                      <th scope="row">KVzip store · K8/V4 · 50% budget</th>
                       <td>45.3</td>
                       <td>72.3%</td>
                     </tr>
                     <tr>
-                      <th scope="row">Fast KVzip · no window · 38.5% budget</th>
+                      <th scope="row">
+                        Fast KVzip store · K8/V4 · no window · 38.5% budget
+                      </th>
                       <td>34.9</td>
                       <td>57.3%</td>
                     </tr>
                     <tr>
-                      <th scope="row">Fast KVzip · no window · 77% budget</th>
+                      <th scope="row">
+                        Fast KVzip store · K8/V4 · no window · 77% budget
+                      </th>
                       <td>69.8</td>
                       <td>76.2%</td>
                     </tr>
@@ -1163,10 +1420,10 @@
             points.
           </p>
           <div
-            class="table-scroll"
-            tabindex="0"
-            role="region"
             aria-label="Paired statistical comparisons"
+            class="table-scroll"
+            role="region"
+            tabindex="0"
           >
             <table>
               <thead>
@@ -1294,7 +1551,9 @@
         </p>
         <div class="costs">
           <div class="cost">
-            <span class="tag">KVzip+ store · per record</span>
+            <span class="tag"
+              >Selected store · KVzip+ selection / K8/V4 coding</span
+            >
             <div class="big">22–35 seconds</div>
             <p class="small">
               One quarter of the four-record build.<br />Model load included.
@@ -1317,10 +1576,10 @@
         <details>
           <summary>Where the cartridge time goes</summary>
           <div
-            class="table-scroll"
-            tabindex="0"
-            role="region"
             aria-label="Cartridge build stages"
+            class="table-scroll"
+            role="region"
+            tabindex="0"
           >
             <table>
               <thead>
@@ -1411,7 +1670,7 @@
             GPU memory use.
           </dd>
         </dl>
-        <div id="limits" class="anchor">
+        <div class="anchor" id="limits">
           <h3>What remains uncertain</h3>
           <ul>
             <li>
@@ -1448,7 +1707,7 @@
           additional budgets, and the 14B comparison. This review did not rerun
           training or independently rescore every answer.
         </p>
-        <a class="download" href="data/cartridges-vs-stores.json" download
+        <a class="download" download="" href="data/cartridges-vs-stores.json"
           >Download reviewed scores and statistics (JSON)</a
         >
         <details>
@@ -1460,10 +1719,10 @@
             baseline scores.
           </p>
           <div
-            class="table-scroll"
-            tabindex="0"
-            role="region"
             aria-label="Corrections to previous page"
+            class="table-scroll"
+            role="region"
+            tabindex="0"
           >
             <table class="audit-table">
               <thead>
