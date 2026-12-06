@@ -79,8 +79,10 @@ routing of arXiv 2511.02237: each token keeps its K0 most probable
 experts and fills its other places from the experts that some token of
 the batch keeps, so a layer runs only the union of the kept sets. Each
 expert has the weight that the unchanged router gives it. 'norm' is
-'fill' with the router probabilities taken over that union only. Such
-an arm runs on the full weights. Its output is not that of the
+'fill' with the router probabilities taken over that union only. 'cap'
+bounds the set: a layer runs only the K0 experts with the most router
+probability summed over the batch, with the unchanged router's
+weights. Such an arm runs on the full weights. Its output is not that of the
 unchanged model, so it is judged by its loss per token against the
 unchanged model on the same continuation. With S D M the arm also runs
 on that store, which must reproduce the logits of the full-weight arm
@@ -442,7 +444,8 @@ def main():
         "of each token. 'fill' lets each token use its most probable "
         "experts among those that some token of the batch keeps. "
         "'norm' is 'fill' with the router probabilities taken over "
-        "that set only. The arm runs on the full weights; with S D M "
+        "that set only. 'cap' uses the K0 experts with the most "
+        "router probability summed over the batch. The arm runs on the full weights; with S D M "
         "it also runs on that store",
     )
     ap.add_argument("--host-ms", type=float, default=0.46)
@@ -512,10 +515,15 @@ def main():
         assert 0 <= N <= n_routed - k, N
     routes, route_tiers = {}, []
     for spec in args.route:
-        if len(spec) not in (2, 5) or spec[0] not in ("keep", "fill", "norm"):
-            ap.error("--route takes keep|fill|norm K0 [S D M]")
+        if len(spec) not in (2, 5) or spec[0] not in (
+            "keep",
+            "fill",
+            "norm",
+            "cap",
+        ):
+            ap.error("--route takes keep|fill|norm|cap K0 [S D M]")
         rule, k0 = spec[0], int(spec[1])
-        assert 1 <= k0 <= k, spec
+        assert 1 <= k0 <= (n_routed if rule == "cap" else k), spec
         routes[f"{rule} {k0}"] = (rule, k0)
         if len(spec) == 5:
             S, D, M = map(int, spec[2:])
@@ -594,7 +602,12 @@ def main():
                         # keeps. A layer that runs in halves uses the
                         # set of the whole batch.
                         allow = torch.zeros(n_routed, dtype=torch.bool, device=p.device)
-                        allow[pick[:, :k0].reshape(-1)] = True
+                        if rule == "cap":
+                            # The K0 experts with the most router
+                            # probability summed over the batch.
+                            allow[torch.topk(p.sum(0), k0).indices] = True
+                        else:
+                            allow[pick[:, :k0].reshape(-1)] = True
                         live["allow"][li] = allow
                     allow = live["allow"][li]
                     if rule == "norm":
