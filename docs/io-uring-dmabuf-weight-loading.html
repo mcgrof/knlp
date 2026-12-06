@@ -469,6 +469,29 @@ shard on it. The first tensor view of a load waits about 70 ms for the
 reads in flight on its buffer (512 ms when all of the shard's reads
 were in flight); later views do not wait. We have not found which GPU
 runtime call waits.</p>
+<p><strong>In the vLLM engine.</strong> We repeated the comparison inside
+a vLLM engine, timing its <code>load_weights</code> step, with the
+fastsafetensors loading loop of current vLLM main (one shard per batch)
+in an April vLLM build. Every trial loaded identical parameters and
+generated the same tokens as vLLM's own safetensors reader.</p>
+<div class="scroll"><table>
+<caption>Qwen2.5-7B, vLLM <code>load_weights</code>, cold page cache, three trials on two drives and two on one</caption>
+<thead><tr><th scope="col">Reader</th><th scope="col">Two drives (s)</th><th scope="col">One drive (s)</th></tr></thead>
+<tbody>
+<tr><td>vLLM's safetensors reader</td><td>5.31 to 5.35</td><td>not run</td></tr>
+<tr><td>Released <code>nogds</code></td><td>2.63</td><td>not run</td></tr>
+<tr><td><code>nogds</code> with the reader fix</td><td>1.65</td><td>2.10</td></tr>
+<tr><td>Copier before this change</td><td>2.27 to 2.30</td><td>2.13</td></tr>
+<tr><td>Copier now</td><td class="yes">1.21 to 1.22</td><td class="yes">2.06</td></tr>
+</tbody></table></div>
+<p>On two drives the copier now loads 1.36 times faster than the fixed
+<code>nogds</code> and 2.2 times faster than the released one. It costs
+memory for a moment: VRAM falls about 60 ms after the copier frees a
+shard's buffer, and the copier now allocates the next shard within that
+time, so three shards' buffers are resident for about 60 ms instead of
+two. Peak VRAM during the load rose by one shard, 3.7 GB here. Reusing
+the freed buffer for the next shard would remove this; we have not done
+it yet.</p>
 <p><strong>Why <code>nogds</code> reads the second drive slowly.</strong>
 Alone, <code>nogds</code> reads the second drive at 4.8 GB/s, where the
 copier reads it at 6.4 to 6.6 GB/s and fio at 6.56 GB/s. That drive is
@@ -536,7 +559,7 @@ correctly on it.</li>
 <tr><td>PCIe Gen5 drives and GPUs</td><td>Not run</td><td>Twice the bandwidth per drive and per GPU link</td></tr>
 <tr><td>ext4</td><td>A contributor ran the kernel path and the copier's DMA-BUF unit tests on ext4 with the RFC patches; no checkpoint load yet</td><td>A common file system</td></tr>
 <tr><td>The smallest kernel patch set</td><td>Not run (see <a href="#kernel">kernel requirements</a>)</td><td>The path most users will build</td></tr>
-<tr><td>Serving on current vLLM</td><td>Only the loader call was reproduced</td><td>Confirms the end-to-end path</td></tr>
+<tr><td>Serving on current vLLM</td><td>An April vLLM engine with current main's fastsafetensors loading loop loads correct weights and output on the AMD host (<a href="#copier-in-flight">results</a>); no server built from current main, no NVIDIA host</td><td>Confirms the end-to-end path</td></tr>
 </tbody></table></div>
 </section>
 
