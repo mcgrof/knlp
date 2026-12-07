@@ -505,16 +505,29 @@ tokens. Each file still registers its buffer again, because a
 registration belongs to one file, so reuse saves the allocation, not
 the registration.</p>
 <p>The same runs show a larger memory effect that has nothing to do
-with timing. vLLM measures the memory used by loading and sizes its KV
-cache from what is left. After vLLM's own reader it reported 14.37 GiB
-and made room for 241,808 tokens of KV cache. After the copier, with or
-without reuse, it reported 15.51 GiB and 220,416 tokens, 9% fewer.
-After <code>nogds</code>, released or fixed, it reported 22.66 GiB and
-86,352 tokens, 64% fewer. Every trial of a reader gave the same
-numbers. We have not traced either cost. A likely cause for
-<code>nogds</code> is that it allocates its GPU buffers through
-PyTorch, whose caching allocator keeps them after they are freed. This
-is one model on one GPU, with vLLM main's loading loop in an April vLLM
+with timing, and a trace shows it is how this vLLM build counts memory.
+vLLM measures the memory used by loading and sizes its KV cache from
+what is left. After vLLM's own reader it reported 14.37 GiB and made
+room for 241,808 tokens of KV cache. After the copier, with or without
+reuse, it reported 15.51 GiB and 220,416 tokens, 9% fewer. After
+<code>nogds</code>, released or fixed, it reported 22.66 GiB and 86,352
+tokens, 64% fewer. On ROCm this build counts all memory in use on the
+device after loading, including memory PyTorch has cached after it was
+freed. <code>nogds</code> takes its shard buffers from PyTorch, and
+<code>ParallelLoader</code> clones every tensor it hands to a
+single-process caller, so the freed buffers and clones stay in that
+cache: 8.4 GiB for <code>nogds</code>, 1.2 GiB of clones for the copier.
+Every reader leaves the same 14.25 GiB of PyTorch memory in use, and
+emptying the cache brings the device back to the same level, so nothing
+is held. Current vLLM removes the effect twice over: since v0.21.0 ROCm
+counts only PyTorch's allocated bytes after emptying its cache, as CUDA
+always has (<a href="https://github.com/vllm-project/vllm/pull/39801">#39801</a>),
+and since v0.32.0 the loader empties the cache after loading
+(<a href="https://github.com/vllm-project/vllm/pull/57516">#57516</a>).
+With the first rule patched into this build, <code>nogds</code> gets
+243,920 tokens, the copier 244,032 and vLLM's own reader 244,032, with
+identical weights and generated tokens in all eight trials. This is one
+model on one GPU, with vLLM main's loading loop in an April vLLM
 build.</p>
 <p><strong>Why <code>nogds</code> reads the second drive slowly.</strong>
 Alone, <code>nogds</code> reads the second drive at 4.8 GB/s, where the
