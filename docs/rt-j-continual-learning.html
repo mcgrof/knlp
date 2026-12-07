@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RT-J continual learning and storage I/O | knlp</title>
+  <meta name="description" content="Chronological RT-J adaptation on RelBench Amazon, from mature label context and weight updates to storage I/O in the relational sampler.">
+  <link rel="canonical" href="https://knlp.io/rt-j-continual-learning.html">
+  <link rel="stylesheet" href="assets/knlp.css">
+  <style>
+    .rtj-study .site-lead { max-width: 760px; }
+    .rtj-study .site-section > p { max-width: 78ch; }
+    .rtj-study .site-section a { color: var(--site-cyan); text-decoration: underline; text-underline-offset: 3px; }
+    .rtj-study .site-section a:hover { color: var(--site-amber); }
+    .rtj-study h3 { margin: 32px 0 12px; }
+    .rtj-study .rtj-note { color: var(--site-muted); }
+    .rtj-study .rtj-table { overflow-x: auto; border: 1px solid var(--site-border); border-radius: 12px; }
+    .rtj-study table { border-collapse: collapse; width: 100%; background: #111b2d; font-size: 14px; }
+    .rtj-study caption { text-align: left; padding: 14px; background: var(--site-panel); font-weight: 650; }
+    .rtj-study th, .rtj-study td { padding: 11px 14px; border-top: 1px solid var(--site-border); text-align: left; vertical-align: top; }
+    .rtj-study thead th { color: var(--site-muted); font-weight: 650; }
+    .rtj-study .num { text-align: right; font-variant-numeric: tabular-nums; }
+    .rtj-study .date { white-space: nowrap; }
+    .rtj-study .best { color: var(--site-amber); }
+    .rtj-study pre { overflow: auto; margin: 16px 0; padding: 16px; border: 1px solid var(--site-border); border-radius: 10px; background: #111b2d; }
+    .rtj-study :not(pre) > code { overflow-wrap: anywhere; }
+    .rtj-study .site-archive summary { color: var(--site-text); }
+    .rtj-study .rtj-io-bars { margin: 20px 0; display: grid; gap: 12px; }
+    .rtj-study .rtj-io-bars h4 { margin: 0 0 8px; font-size: 15px; }
+    .rtj-study .rtj-io-bar { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 3fr) minmax(102px, auto); gap: 10px; align-items: center; font-size: 14px; }
+    .rtj-study .rtj-io-track { height: 12px; overflow: hidden; border-radius: 8px; background: var(--site-border); }
+    .rtj-study .rtj-io-track > span { display: block; width: var(--share); height: 100%; min-width: 2px; background: var(--site-cyan); }
+    .rtj-study .rtj-io-count { color: var(--site-muted); text-align: right; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="site-page">
+  <a class="site-skip" href="#main">Skip to content</a>
+  <header class="site-nav">
+    <a class="site-brand" href="index.html" aria-label="knlp home">knlp</a>
+    <nav class="site-nav-links" aria-label="Main navigation">
+      <a href="index.html#research">AI R&amp;D</a>
+      <a href="#quality">Quality</a>
+      <a href="#io">Storage I/O</a>
+      <a href="#projections">At scale</a>
+      <a href="#reproduce">Reproduce</a>
+    </nav>
+  </header>
+  <main id="main" class="site-wrap rtj-study">
+    <section class="site-hero" aria-labelledby="intro-title">
+      <h1 id="intro-title">RT-J continual learning and storage I/O</h1>
+      <p class="site-lead">RT-J can take weight updates as new outcomes mature. In a three-window Amazon pilot, both update recipes lowered error relative to the frozen relational transformer. Predicting zero still had lower error in every forward window.</p>
+      <p>The sampler copied 768 B text rows. Cold NVMe reads to the embedding file were predominantly 4 KiB by command count. The warm repeat served the same workload from memory.</p>
+      <div class="site-actions">
+        <a class="site-button primary" href="#quality">See the pilot results</a>
+        <a class="site-button" href="#io">Follow the sampler reads</a>
+      </div>
+    </section>
+
+    <section id="protocol" class="site-section" aria-labelledby="protocol-title">
+      <div class="site-section-head">
+        <h2 id="protocol-title">How the model sees new data</h2>
+      </div>
+      <p>RT-J is Stanford’s released 86 million parameter relational foundation model. It reads cells from linked database tables and predicts a masked target cell. At inference, the model can use labeled examples in the context it receives. A training step can also change the model weights. We measure both forms of adaptation on Amazon reviews. <a href="https://arxiv.org/abs/2610.17867v3">RT-J paper</a> · <a href="https://github.com/stanford-star/relational-transformer">Stanford implementation</a></p>
+      <p>The RelBench <code>user-ltv</code> task sums the prices of products a customer reviews in the 91 days after a query date. The customer must have reviewed a product in the preceding 91 days. A support label becomes eligible only after its 91-day outcome window closes. The sampler also gates time-stamped review features by the date of each query or support example. <a href="https://huggingface.co/datasets/stanford-star/relbench-v1/blob/d8e976fd0a4b78877204bc8dfbcfc9a9f7f48600/rel-amazon/tasks/user-ltv/manifest.yaml">RelBench task definition</a></p>
+      <ul>
+        <li><strong>Frozen, fixed context.</strong> Keep the original weights and draw labeled examples from the first training cohort.</li>
+        <li><strong>Frozen, recent context.</strong> Keep the original weights and prefer the most recent mature support examples.</li>
+        <li><strong>New supervised targets.</strong> Update weights with the current cohort. Mature labels from earlier cohorts remain eligible as input context.</li>
+        <li><strong>Bounded replay.</strong> Use the same update budget and replace two of eight supervised targets per step with older targets after the first window.</li>
+      </ul>
+      <p>The pilot sampled a graph with 1,472 customers, 20,930 products, and 26,528 reviews. Each arm used four labeled examples per forward query. Each update used 32 steps with eight supervised targets per step. The two seeds change model sampling and updates on the same graph and evaluation cohorts.</p>
+      <p class="rtj-note">This is a retrospective evaluation with fixed preprocessing and static product attributes. The first two forward cohorts are chronological holdouts drawn from the official training archive. The January 2016 cohort is a subset of the official test archive. The compact contexts and induced graph differ from Stanford’s leaderboard recipe.</p>
+    </section>
+
+    <section id="quality" class="site-section" aria-labelledby="quality-title">
+      <div class="site-section-head">
+        <h2 id="quality-title">Model quality across three windows</h2>
+        <p>Each comparison uses 128 matched held-out customers. Lower mean absolute error is better.</p>
+      </div>
+      <div class="rtj-table" tabindex="0" role="region" aria-label="Forward mean absolute error table">
+        <table>
+          <caption>Forward MAE in original target units</caption>
+          <thead>
+            <tr><th scope="col">Sampling seed</th><th scope="col">Query date</th><th scope="col" class="num">Frozen fixed</th><th scope="col" class="num">Frozen recent</th><th scope="col" class="num">New targets</th><th scope="col" class="num">25% replay</th><th scope="col" class="num">Predict zero</th><th scope="col" class="num">CPU tree</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">42</th><td class="date">2015-01-01</td><td class="num">17.72</td><td class="num">17.72</td><td class="num">15.71</td><td class="num">15.71</td><td class="num best">13.25</td><td class="num">13.52</td></tr>
+            <tr><th scope="row">42</th><td class="date">2015-07-02</td><td class="num">25.10</td><td class="num">24.80</td><td class="num">21.06</td><td class="num">20.94</td><td class="num">20.65</td><td class="num best">20.58</td></tr>
+            <tr><th scope="row">42</th><td class="date">2016-01-01</td><td class="num">26.45</td><td class="num">25.66</td><td class="num">23.68</td><td class="num">23.20</td><td class="num best">22.95</td><td class="num best">22.95</td></tr>
+            <tr><th scope="row">2718</th><td class="date">2015-01-01</td><td class="num">17.91</td><td class="num">17.91</td><td class="num">13.75</td><td class="num">13.75</td><td class="num best">13.25</td><td class="num">13.52</td></tr>
+            <tr><th scope="row">2718</th><td class="date">2015-07-02</td><td class="num">24.89</td><td class="num">25.17</td><td class="num">21.68</td><td class="num">21.36</td><td class="num">20.65</td><td class="num best">20.58</td></tr>
+            <tr><th scope="row">2718</th><td class="date">2016-01-01</td><td class="num">26.06</td><td class="num">25.62</td><td class="num">23.55</td><td class="num">23.34</td><td class="num best">22.95</td><td class="num best">22.95</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Zero was the median of the first training cohort and occurred in 56–63% of forward targets. The CPU tree uses review-derived features from each query date and fits a fresh regressor per window. The first window gives both frozen arms the same support bank and yields identical predictions within each seed. Both update arms also finish that window with identical weights. Every window update changed the effective BF16 weights.</p>
+      <p>In the final window, replay reduced error by 9.6% and 8.9% relative to the frozen model with recent context. Relative to updating on new targets only, replay lowered MAE by 0.48 and 0.21. The respective paired 95% intervals for this reduction were 0.09 to 0.87 and −0.09 to 0.49. Against zero, the final replay estimates were worse by 0.25 and 0.39, with both paired intervals crossing zero.</p>
+      <p class="rtj-note">The paired bootstrap resamples customers within the same evaluation cohort. It describes uncertainty across these rows for the fitted models. Performance across new cohorts and other hyperparameters remains open. For a normalized score, divide raw MAE by the standard deviation of the official training targets. <a href="https://github.com/stanford-star/relational-transformer/blob/cf91f4566c685043fb3db560dd44b237d494a7f3/src/rt/eval/relbench.py#L31-L36">Stanford’s normalization</a></p>
+      <h3>Earlier holdout with no mature labeled supports</h3>
+      <div class="rtj-table" tabindex="0" role="region" aria-label="Retained mean absolute error table">
+        <table>
+          <caption>Retained MAE after the final update</caption>
+          <thead>
+            <tr><th scope="col">Sampling seed</th><th scope="col" class="num">Frozen</th><th scope="col" class="num">New targets</th><th scope="col" class="num">25% replay</th><th scope="col" class="num">Predict zero</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">42</th><td class="num">21.60</td><td class="num">17.66</td><td class="num">17.49</td><td class="num best">16.77</td></tr>
+            <tr><th scope="row">2718</th><td class="num">21.60</td><td class="num">17.08</td><td class="num">16.96</td><td class="num best">16.77</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The retained panel contains 128 earlier customers whose query date predates the maturity of the first support cohort. Both updated models ended below the frozen MAE. The final update increased retained error on seed 42 and decreased it on seed 2718. Replay’s effect on forgetting remains unresolved.</p>
+    </section>
+
+    <section id="io" class="site-section" aria-labelledby="io-title">
+      <div class="site-section-head">
+        <h2 id="io-title">What the RT-J sampler reads</h2>
+      </div>
+      <p>The public RT-J sampler uses memory-mapped graph records, reverse adjacency, and precomputed text embeddings. It loads the row-offset index into process memory at startup. A sample can access a small range within a mapped file without issuing a <code>read()</code> for that range. A page fault can fetch the bytes from storage, while a resident page can serve the same access from RAM. <a href="https://github.com/stanford-star/relational-transformer/blob/cf91f4566c685043fb3db560dd44b237d494a7f3/rustler/src/fly.rs#L761-L797">Stanford’s file reader</a></p>
+      <ul>
+        <li><strong>Logical intent</strong> counts the ranges from a sampler instrumented at the source. A text row copy has an exact size. The serialized ranges for graph records and adjacency describe the bytes available to the access and can exceed the bytes the CPU actually reads. Repeat accesses count toward logical demand.</li>
+        <li><strong>Mapped pages</strong> count the aligned pages that cover those ranges. Distinct pages estimate the address footprint for one pass.</li>
+        <li><strong>Device reads</strong> count commands and bytes attributed to the graph files. Device read amplification divides those bytes by logical demand bytes. A warm pass can have zero device reads while doing the same logical work.</li>
+      </ul>
+      <h3 id="io-intent">What the sampler requests</h3>
+      <p>RT-J uses 384 dimensions per text row and stores two bytes per dimension. Each text row copy requests 768 B from the mapped embedding file. The instrumented seed-42 run matched the stock predictions exactly. It copied 7,763,460 rows, moving 5,962,337,280 logical bytes including repeats. It touched 46,601 distinct rows covering 35,789,568 bytes. Of those distinct rows, 5,815 crossed a page boundary. <a href="#capture-intent">Capture source-level intent</a></p>
+      <figure class="rtj-io-bars" aria-labelledby="intent-sizes-title">
+        <figcaption><h4 id="intent-sizes-title">Logical copy sizes for the text embedding file</h4></figcaption>
+        <div class="rtj-io-bar"><span>768 B</span><span class="rtj-io-track" aria-hidden="true"><span style="--share: 100%"></span></span><span class="rtj-io-count">7,763,460 (100%)</span></div>
+      </figure>
+      <details class="site-archive">
+        <summary>Graph record and adjacency ranges</summary>
+        <p>The sampler records full encoded spans for nodes and adjacency records. A search or traversal can inspect only part of those spans. The table counts repeat visits to these ranges.</p>
+        <div class="rtj-table" tabindex="0" role="region" aria-label="Recorded range envelopes by kind">
+          <table>
+            <caption>Encoded archive spans by kind</caption>
+            <thead><tr><th scope="col">Range kind</th><th scope="col" class="num">Ranges</th><th scope="col" class="num">Encoded span bytes</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Graph node records</th><td class="num">3,812,774</td><td class="num">1,107,134,776</td></tr>
+              <tr><th scope="row">Adjacency roots</th><td class="num">1,139,606</td><td class="num">18,233,696</td></tr>
+              <tr><th scope="row">Adjacency row descriptors</th><td class="num">1,139,606</td><td class="num">18,233,696</td></tr>
+              <tr><th scope="row">Candidate edge spans</th><td class="num">556,199</td><td class="num">165,834,040</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>The offset index is a separate exact startup copy of 403,240 B. All kinds together account for 14,411,646 captured ranges.</p>
+      </details>
+      <h3 id="io-sizes">Cold and warm NVMe reads</h3>
+      <p>At the start of the matched seed-42 cold pass, every monitored file had zero resident pages. The observer attributed 11,529 commands and 244.26 MB to input reads. Checkpoint load accounted for 1,573 commands and 171.17 MB. Graph files accounted for 9,956 commands and 73.09 MB, of which 72.69 MB was associated with sampler phases.</p>
+      <div class="rtj-table" tabindex="0" role="region" aria-label="Device bytes by file and cache state">
+        <table>
+          <caption>Input read bytes attributed by NVMe command and file extent</caption>
+          <thead><tr><th scope="col">Input file</th><th scope="col" class="num">Cold</th><th scope="col" class="num">Warm</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Text embeddings</th><td class="num">57,585,664</td><td class="num">0</td></tr>
+            <tr><th scope="row">Graph nodes</th><td class="num">13,201,408</td><td class="num">0</td></tr>
+            <tr><th scope="row">Reverse adjacency</th><td class="num">1,900,544</td><td class="num">0</td></tr>
+            <tr><th scope="row">Row offsets</th><td class="num">405,504</td><td class="num">0</td></tr>
+            <tr><th scope="row">Graph total</th><td class="num">73,093,120</td><td class="num">0</td></tr>
+            <tr><th scope="row">Model weights</th><td class="num">171,167,744</td><td class="num">0</td></tr>
+            <tr><th scope="row">Monitored input total</th><td class="num">244,260,864</td><td class="num">0</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The warm repeat produced exactly the same predictions. It issued zero NVMe commands or page-cache insertions to the monitored files. Nine graph mmap faults resolved within the page cache. At the start, 14,059 of 17,591 embedding pages and 3,223 of 3,890 node pages were already resident. Those resident pages served the repeated query stream. Both passes recorded zero dropped or partially overlapping NVMe commands. The extent join excluded 18 unrelated reads in the warm capture.</p>
+      <figure class="rtj-io-bars" aria-labelledby="nvme-sizes-title">
+        <figcaption><h4 id="nvme-sizes-title">Cold NVMe command sizes for the text embedding file</h4></figcaption>
+        <div class="rtj-io-bar"><span>4 KiB</span><span class="rtj-io-track" aria-hidden="true"><span style="--share: 96.55%"></span></span><span class="rtj-io-count">9,432 (96.55%)</span></div>
+        <div class="rtj-io-bar"><span>128 KiB</span><span class="rtj-io-track" aria-hidden="true"><span style="--share: 1.05%"></span></span><span class="rtj-io-count">103 (1.05%)</span></div>
+        <div class="rtj-io-bar"><span>8 KiB</span><span class="rtj-io-track" aria-hidden="true"><span style="--share: 0.88%"></span></span><span class="rtj-io-count">86 (0.88%)</span></div>
+        <div class="rtj-io-bar"><span>12 KiB</span><span class="rtj-io-track" aria-hidden="true"><span style="--share: 0.53%"></span></span><span class="rtj-io-count">52 (0.53%)</span></div>
+        <div class="rtj-io-bar"><span>Other sizes</span><span class="rtj-io-track" aria-hidden="true"><span style="--share: 0.98%"></span></span><span class="rtj-io-count">96 (0.98%)</span></div>
+      </figure>
+      <p>In the embedding file, 4 KiB commands supplied 67.1% of device bytes and 128 KiB commands supplied 23.4%. Across all graph files, 9,438 commands were 4 KiB, or 94.8% by count. The mmap observer counted 9,530 faults on the embedding file, including 9,523 classified as major. The two startup read syscalls on the row-offset file requested a total of 403,272 bytes including the final read that checked for end of file.</p>
+      <h3 id="read-amplification">Embedding read amplification</h3>
+      <p>Divide the 57,585,664 cold device bytes attributed to the embedding file by the corresponding exact logical demand. The ratio is 0.00966× per byte copied when repeats count. Pages loaded earlier in the run can serve many copies. Divide by the union of distinct requested bytes and the same read total is 1.61×. This second ratio captures the extra bytes read around the unique rows used in the run.</p>
+      <div class="rtj-table" tabindex="0" role="region" aria-label="Embedding read amplification by denominator">
+        <table>
+          <caption>NVMe bytes divided by exact text embedding request bytes</caption>
+          <thead><tr><th scope="col">Logical denominator</th><th scope="col" class="num">Bytes</th><th scope="col" class="num">Cold</th><th scope="col" class="num">Warm</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">All copies, with repeats</th><td class="num">5,962,337,280</td><td class="num">0.00966×</td><td class="num">0×</td></tr>
+            <tr><th scope="row">Distinct requested ranges</th><td class="num">35,789,568</td><td class="num">1.61×</td><td class="num">0×</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The warm run still asks for the embedding rows. The ratio is zero because there are no device bytes to divide. These ratios cover the text embedding file. The node and adjacency ranges above describe encoded spans, which can be larger than the byte loads completed by the CPU.</p>
+      <p>At the current layout, the distinct text ranges spanned 13,893 pages, or 56,905,728 B. Cold device traffic was 1.012× that page footprint. The observed 1.61× gap to requested row bytes comes mainly from fetching whole pages. A layout that touches fewer pages could reduce cold traffic. Keeping pages resident reduces traffic on later runs.</p>
+      <p>Aligning command timestamps with phase markers places 72,585,216 B of graph reads during evaluation sampling and 102,400 B during training batch preparation. Evaluation ran before the first weight update and warmed the graph. The 192 training math and optimizer calls had no attributed input reads. They totaled about 49.4 seconds in both passes.</p>
+      <p>The program saved two output checkpoints of about 171.16 MB each. The syscall tracer counted 146 writes per output file, sized 401,408 B to 2 MiB. These are application write bytes. Physical write amplification requires separate attribution of device writes.</p>
+      <p>The reference-free buffered-read patch targets eligible reads through the file-copy path. RT-J’s mapped graph files use the mmap fault path. To test the buffered path against that kernel patch, use the separate DiskGraph procedure. <a href="small-random-reads-ai.html#page-cache">Linux page-cache background</a> · <a href="kumo-diskgraph-page-cache.html#kernel">DiskGraph kernel comparison</a> · <a href="https://ebpf.kvcache.io/showcase/gnn-readamp">DGraphFin read amplification</a></p>
+      <h3 id="capture">Capture a cold pass and a warm repeat</h3>
+      <p>The observer requires a Linux kernel with BPF Type Format information and permission to attach eBPF programs. Put the prepared graph and <code>model.safetensors</code> on the same local XFS filesystem backed by an NVMe namespace. The observer records page residency with <code>mincore()</code> and joins NVMe commands to the physical file extents. <a href="https://github.com/SamsungDS/ebpf-syscall/blob/main/mmap_readamp.bpf.c">Page-cache and mmap tracer</a> · <a href="https://github.com/SamsungDS/ebpf-syscall/blob/main/nvme_tp_monitor.bpf.c">NVMe command tracer</a></p>
+      <pre><code>EBPF_SRC=/path/to/ebpf-syscall
+RTJ_PRE=/path/to/preprocessed
+RTJ_MODEL=/path/to/model.safetensors
+RTJ_WINDOWS=/path/to/windows.json
+make -C "$EBPF_SRC" mmap_readamp nvme_tp_monitor
+
+make defconfig-rtj-continual-io
+make RTJ_CHECKPOINT="$(dirname "$RTJ_MODEL")" \
+  RTJ_PREPROCESSED="$RTJ_PRE" RTJ_WINDOWS="$RTJ_WINDOWS" \
+  RTJ_MMAP_MONITOR="$EBPF_SRC/mmap_readamp" \
+  RTJ_NVME_MONITOR="$EBPF_SRC/nvme_tp_monitor" \
+  RTJ_OUT=/path/on/xfs/new-output-directory</code></pre>
+      <p>The I/O preset makes dedicated input copies in the new output directory and checks that predictions and saved weights match between cold and warm passes. To see how the tracing tools attach, run the direct observer on prepared input files using the same parameters.</p>
+      <pre><code>for cache in cold warm; do
+  capture_dir="build/rtj-observe-$cache"
+  python tools/reproduce/rtj_continual/io_observe.py capture \
+    --graph "$RTJ_PRE/rel-amazon" --checkpoint "$RTJ_MODEL" \
+    --output "$capture_dir" --cache "$cache" \
+    --mmap-monitor "$EBPF_SRC/mmap_readamp" \
+    --nvme-monitor "$EBPF_SRC/nvme_tp_monitor" -- \
+    python tools/reproduce/rtj_continual/io_intent.py capture \
+      --phases "$capture_dir/phases.jsonl" -- tools/reproduce/rtj_continual/run.py \
+      --pre-dir "$RTJ_PRE" --checkpoint "$RTJ_MODEL" \
+      --windows "$RTJ_WINDOWS" --device cuda --seed 42 \
+      --steps 32 --batch-size 8 --query-tokens 256 \
+      --context-tokens 128 --context-examples 4 \
+      --out "$capture_dir/pilot" --checkpoint-out "$capture_dir/models"
+  python tools/reproduce/rtj_continual/io_intent.py device "$capture_dir/commands.json" \
+    --phases "$capture_dir/phases.jsonl" --output "$capture_dir/phase-nvme.json"
+done</code></pre>
+      <p>Use fresh output directories for both passes. The cold pass advises the kernel to evict only the monitored input files. The warm pass repeats the same queries and update schedule without eviction. Check the recorded starting residency and compare the matched workload. The physical access capture covers the monitored inputs, including startup checkpoint reads. Its results describe storage access during this run.</p>
+      <details class="site-archive" id="capture-intent">
+        <summary>Capture source-level read intent</summary>
+        <p>Use a separate Python environment. Build RT from the pinned revision with the sampler capture patch, then install the resulting wheel in that environment. With the stock wheel, omit <code>--intent</code> to capture phase markers only. <a href="https://github.com/stanford-star/relational-transformer/tree/cf91f4566c685043fb3db560dd44b237d494a7f3">Pinned RT source</a> · <a href="https://github.com/mcgrof/knlp/blob/main/tools/reproduce/rtj_continual/patches/rtj-io-intent.patch">Sampler capture patch</a></p>
+        <pre><code>KNLP_SRC=/path/to/knlp
+RT_SRC=/path/to/relational-transformer
+RTJ_PYTHON=/path/to/venv/bin/python
+
+git -C "$RT_SRC" apply "$KNLP_SRC/tools/reproduce/rtj_continual/patches/rtj-io-intent.patch"
+(cd "$RT_SRC" &amp;&amp; RUSTUP_TOOLCHAIN=1.99.1 uv build --wheel)
+uv pip install --python "$RTJ_PYTHON" --reinstall --no-deps \
+  "$RT_SRC"/dist/relational_transformer-1.11.0-*.whl</code></pre>
+        <p>Run from the knlp directory with the same graph, model and window inputs as the device capture. The report groups file spans by size and phase. The source capture measures logical access before page-cache effects.</p>
+        <pre><code>"$RTJ_PYTHON" tools/reproduce/rtj_continual/io_intent.py capture \
+  --phases rtj-phases.jsonl --intent rtj-intent.tsv -- \
+  tools/reproduce/rtj_continual/run.py \
+    --pre-dir "$RTJ_PRE" --checkpoint "$RTJ_MODEL" \
+    --windows "$RTJ_WINDOWS" --device cuda --seed 42 \
+    --steps 32 --batch-size 8 --query-tokens 256 \
+    --context-tokens 128 --context-examples 4 --out build/rtj-intent-run
+
+"$RTJ_PYTHON" tools/reproduce/rtj_continual/io_intent.py report rtj-intent.tsv \
+  --phases rtj-phases.jsonl --output rtj-intent-summary.json</code></pre>
+      </details>
+    </section>
+
+    <section id="projections" class="site-section" aria-labelledby="projections-title">
+      <div class="site-section-head">
+        <h2 id="projections-title">Sizing a larger deployment</h2>
+      </div>
+      <p>Stanford’s full preprocessed Amazon runtime files with one set of text embeddings total about 44 GB. The released checkpoint is about 171 MB. The graph and checkpoint need separate capacity budgets. <a href="https://huggingface.co/datasets/stanford-star/relbench-preprocessed/tree/1016626ddb30c027b92458bf866903850cc205e1/rel-amazon">Released graph files</a> · <a href="https://huggingface.co/stanford-star/rt-j/tree/4ee4c583895304cb3529120bf86fc9e04711b4b6">Released checkpoint files</a></p>
+      <p>For 100 independent, fully cold runs with the observed pilot footprint and no shared page cache, scaling the measured input bytes gives 24.43 GB read in total. That includes 17.12 GB for weights and 7.31 GB for graph inputs. Saving 100 checkpoints at the observed size writes 17.12 GB at the application layer. These totals scale the same workload and file sizes. Throughput and latency on a larger graph depend on its locality and cache behavior.</p>
+      <p>If the 46,601 embedding rows touched in this trace could be packed together in advance, they would occupy at least 8,738 pages, or 35.79 MB. That lower bound is about 38% below the observed cold embedding traffic. It assumes exact knowledge of future row requests. A practical layout needs to save pages on held-out queries.</p>
+      <h3>Hypothetical embedding page demand</h3>
+      <p>A 768 B packed row can start at 16 different offsets within a 4 KiB page, and two of those starts cross into the next page. Uniform row requests therefore touch 1.125 pages per row on average. With no page reuse or readahead, all of those pages would be fetched, or 4,608 B per row. That is 6× the copied row size.</p>
+      <div class="rtj-table" tabindex="0" role="region" aria-label="Modeled embedding page demand">
+        <table>
+          <caption>Modeled text embedding page demand at 100,000 logical rows per second</caption>
+          <thead><tr><th scope="col">Page miss fraction</th><th scope="col" class="num">Page reads/s</th><th scope="col" class="num">Bytes/s</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">100%</th><td class="num">112,500</td><td class="num">460.8 MB/s</td></tr>
+            <tr><th scope="row">50%</th><td class="num">56,250</td><td class="num">230.4 MB/s</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>This model covers one feature file. It assumes misses are a fraction of touched pages and counts the page reads individually. Actual device commands can combine reads and fetch extra pages through readahead. Graph access patterns and sampler concurrency determine the observed miss rate.</p>
+      <p>Size storage from a serving trace measured under the anticipated memory and concurrency conditions. For the same workload mix, multiply request rate by measured NVMe commands per query to estimate read IOPS. Multiply it by measured NVMe bytes per query to estimate read bandwidth.</p>
+      <pre><code>required read IOPS = queries/s × device read commands/query
+required read bandwidth = queries/s × device read bytes/query</code></pre>
+      <p>Use separate rates for cold requests and a resident or partially resident working set. Queue latency and the spread in per-query reads determine whether throughput leaves enough headroom for a latency target. A full-size graph changes locality and cache hit rates, so a projection from this pilot needs a representative production trace.</p>
+      <p>Track memory for the row-offset index, page cache, in-flight contexts, and model. Training also carries optimizer state and processes multiple supervised targets per step. At the measured shapes, the training math and optimizer calls averaged about 8.2 seconds per 32-step update. Sampling and evaluation add their own time.</p>
+    </section>
+
+    <section id="reproduce" class="site-section" aria-labelledby="reproduce-title">
+      <div class="site-section-head">
+        <h2 id="reproduce-title">Reproduce the adaptation pilot</h2>
+      </div>
+      <p>Use Python 3.11 or newer with PyTorch and <code>relational-transformer==1.11.0</code>. Model updates use a GPU runtime with PyTorch support for FlexAttention training. Start with the two-step smoke check, then run the three-window comparison. The full reproduction prepares the public RelBench graph, embeds its text, runs both training seeds and scores the CPU reference.</p>
+      <pre><code>make rtj-continual-doctor RTJ_PYTHON=/path/to/python
+make defconfig-rtj-continual-smoke
+make
+
+make defconfig-rtj-continual
+make</code></pre>
+      <p>Pass <code>RTJ_PYTHON=/path/to/python</code> to the run targets as well if the selected environment is outside your shell’s <code>PATH</code>. Set <code>RTJ_RAW</code> to reuse the original Amazon source data. The preparation target builds a reusable graph below <code>RTJ_DIR/prepared</code>.</p>
+      <p>To reuse a prepared graph for one seed, give the run target its preprocessed directory and matching window manifest. Set <code>RTJ_SEED=2718</code> for the confirmation seed. Runs use a new output directory by default.</p>
+      <pre><code>make rtj-continual-run \
+  RTJ_PREPROCESSED=/path/to/preprocessed \
+  RTJ_WINDOWS=/path/to/windows.json</code></pre>
+      <p>The CPU reference fits from tabular review history and provides an independent check on the task. The storage capture uses the same prepared graph and model inputs. <a href="#capture">Run the cold and warm passes</a></p>
+    </section>
+
+    <section id="sources" class="site-section" aria-labelledby="sources-title">
+      <div class="site-section-head">
+        <h2 id="sources-title">Sources</h2>
+      </div>
+      <ul>
+        <li>Stanford’s release describes frozen in-context prediction, fine-tuning, and test-time scaling. <a href="https://arxiv.org/abs/2610.17867v3">RT-J paper</a> · <a href="https://huggingface.co/stanford-star/rt-j/tree/4ee4c583895304cb3529120bf86fc9e04711b4b6">Pinned checkpoint</a></li>
+        <li>The Amazon dataset contains public reviews, product information and user records. <a href="https://huggingface.co/datasets/stanford-star/relbench-v1/tree/d8e976fd0a4b78877204bc8dfbcfc9a9f7f48600/rel-amazon">Pinned RelBench release</a></li>
+        <li>DiskGraph uses a different relational sampling and I/O implementation. <a href="kumo.html">Kumo R&amp;D</a> · <a href="small-random-reads-ai.html#graph-research">Small random reads in graph models</a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
