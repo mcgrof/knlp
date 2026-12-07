@@ -67,10 +67,23 @@ SEED = int(os.environ.get("SEED", "0"))
 OUT = os.environ.get("OUT", "")  # required in main(); optional for imports
 DEVICE = os.environ.get("DEVICE", "cuda")
 NFROZEN = 1
-# the library's Qwen system-prompt layout
+# the library's Qwen system-prompt layout; main() replaces these with the
+# frame of the reader's own template (Seed-OSS: <seed:bos>system\n ... <seed:eos>)
 HEADER = [151644, 8948, 198]  # <|im_start|>system\n
 FOOTER = [151645, 198]  # <|im_end|>\n
 FIRST_SPECIAL = 151643
+
+
+def system_frame(tok):
+    """The token ids a reader's chat template puts before and after the
+    content of a system turn, found by rendering a probe content."""
+    probe = "zqxjv"
+    ids = tok.apply_chat_template([{"role": "system", "content": probe}], tokenize=True)
+    if not isinstance(ids, list):
+        ids = list(ids["input_ids"])
+    pids = tok.encode(probe, add_special_tokens=False)
+    at = next(i for i in range(len(ids)) if ids[i : i + len(pids)] == pids)
+    return ids[:at], ids[at + len(pids) :]
 
 
 def resolve_p(tok, doc_ids):
@@ -136,6 +149,11 @@ def kv_from_ids(model, attn, ids):
 def main():
     assert OUT and RECORD, "OUT= and RECORD= are required"
     tok = AutoTokenizer.from_pretrained(MODEL)
+    global HEADER, FOOTER, FIRST_SPECIAL
+    HEADER, FOOTER = system_frame(tok)
+    if not tok.name_or_path.lower().startswith("qwen/"):
+        FIRST_SPECIAL = tok.vocab_size  # randvocab draws from the whole vocabulary
+    print(f"system frame header={HEADER} footer={FOOTER}", flush=True)
     with open(RECORD) as f:
         text = f.read()
     # the trainer counts document tokens with the bare tokenizer
