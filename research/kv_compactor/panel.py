@@ -260,11 +260,13 @@ def window_rows(model, n):
     return out
 
 
-def cond(layers, cells, heads, full=None):
-    """The grid rule that keeps ``cells`` cells in layers 0 to ``layers``;
-    ``full`` is the number of those layers without a sliding window,
-    which alone take the grid's cells."""
-    rows = cells // (heads * (full or layers))
+def cond(layers, cells, heads):
+    """The grid rule that keeps ``cells`` cells in layers 0 to ``layers``.
+    The rule spreads the total over the layers by their score mass, so
+    on a reader with sliding windows, whose windowed layers carry the
+    floor score, the full-attention layers take the whole total by
+    themselves; the count must not be divided by their number again."""
+    rows = cells // (heads * layers)
     return f"0-{layers}:{rows}@grid{heads}"
 
 
@@ -714,7 +716,7 @@ def cmd_cut(args):
             # set the cell count from the bytes of a first cut, then
             # correct it from the bytes of the last one
             cells, size = 100_000, None
-            full = sum(1 for w in windows[:layers] if w is None)
+            full = sum(1 for w in windows[:layers] if w is None)  # for the room check
             # On a reader with sliding windows the template rows (kept at
             # 16 bits in every layer) and the window rows of the sliding
             # layers are a fixed cost that the small rows of such a
@@ -725,7 +727,7 @@ def cmd_cut(args):
             # Readers without windows keep everything inside the budget.
             windowed = [i for i in range(layers) if windows[i] is not None]
             for _ in range(5):
-                c = cond(layers, cells, heads, full)
+                c = cond(layers, cells, heads)
                 keep = C.cond_mask(c, scores, protected)
                 for i, keep_i in enumerate(wrows[:layers]):
                     if keep_i is not None:
@@ -734,6 +736,24 @@ def cmd_cut(args):
                 size = sum(v.numel() * v.element_size() for v in t.values())
                 over = fixed_bytes(t, windowed) if windowed else 0
                 scored_b = size - over
+                print(
+                    "CUT_ITER",
+                    p.patient_id,
+                    c,
+                    "cells",
+                    cells,
+                    "size",
+                    size,
+                    "fixed",
+                    over,
+                    "scored",
+                    scored_b,
+                    "target",
+                    target,
+                    "counts",
+                    int(t["counts"].sum()),
+                    flush=True,
+                )
                 if 0.98 * target <= scored_b <= 0.995 * target:
                     break
                 per = H.cell_bytes(t) / int(t["counts"].sum())
