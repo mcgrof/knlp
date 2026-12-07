@@ -270,21 +270,35 @@ def cond(layers, cells, heads):
     return f"0-{layers}:{rows}@grid{heads}"
 
 
+PREFILL_CHUNK = 512
+
+
 @torch.no_grad()
 def prefill(model, ids):
     """``K.full_prefix`` without the output layer, whose logits for a
-    long record do not fit next to an 8B reader on a 24 GB card."""
+    long record do not fit next to an 8B reader on a 24 GB card. Under
+    eager attention (gpt-oss) the record goes in chunks of
+    ``PREFILL_CHUNK`` rows: eager attention holds the whole
+    [heads, queries, keys] logit block in 32-bit floats, 40 GB for a
+    12,800-row record on 64 heads, and 1.7 GB per chunk of 512."""
     from transformers import DynamicCache
 
     cache = DynamicCache()
-    model.model(
-        input_ids=torch.tensor([ids], device=model.device),
-        past_key_values=cache,
-        position_ids=torch.arange(len(ids), device=model.device)[None],
-        use_cache=True,
-    )
+    n = len(ids)
+    eager = getattr(model.config, "_attn_implementation", None) == "eager"
+    step = PREFILL_CHUNK if eager else n
+    dev = model.device
+    for at in range(0, n, step):
+        part = ids[at : at + step]
+        model.model(
+            input_ids=torch.tensor([part], device=dev),
+            past_key_values=cache,
+            position_ids=torch.arange(at, at + len(part), device=dev)[None],
+            cache_position=torch.arange(at, at + len(part), device=dev),
+            use_cache=True,
+        )
     layers = [K._layer(cache, i) for i in range(model.config.num_hidden_layers)]
-    return K.Prefix(layers, torch.arange(len(ids)), len(ids))
+    return K.Prefix(layers, torch.arange(n), n)
 
 
 def chat_ids(tok, user, think):
