@@ -611,9 +611,10 @@ def cmd_cut(args):
         wrows = window_rows(model, len(block))
         for i, keep_i in enumerate(wrows):
             if keep_i is not None:
-                # the lowest finite score: ranked last by the grid, and
-                # the score validator takes finite values only
-                scores[i] = torch.finfo(scores.dtype).min
+                # below every real score (attention masses are at least
+                # 0), finite, and safe in the grid's means over heads,
+                # where the dtype's minimum overflows to minus infinity
+                scores[i] = -1.0
         prot = torch.zeros(len(block), dtype=torch.bool)
         prot[torch.tensor(sorted(protected))] = True
         if carts:
