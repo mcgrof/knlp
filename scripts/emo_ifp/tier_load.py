@@ -88,6 +88,13 @@ unchanged model on the same continuation. With S D M the arm also runs
 on that store, which must reproduce the logits of the full-weight arm
 with the same routing.
 
+--answers Q scores the items as multiple-choice questions and stops:
+each choice is decoded as the continuation of its question, and the
+choice with the highest log probability per character is the answer.
+The last Q tokens of the question are decoded as well, so a changed
+routing then also applies to them. Batches hold prompts of like
+length.
+
 The run prints the GPU memory at each stage: in tensors, held by the
 PyTorch allocator, and in use on the device. --compact moves the model
 through host memory once after the load, so that its weights sit in
@@ -407,6 +414,17 @@ def main():
         default=1,
         help="requests decoded together; a layer then needs the union "
         "of the experts its router picks for them",
+    )
+    ap.add_argument(
+        "--answers",
+        type=int,
+        metavar="Q",
+        help="score the answers of the multiple-choice items and stop. "
+        "Each choice is decoded as the continuation of its question, "
+        "and the choice with the highest log probability per character "
+        "is the answer. The last Q tokens of the question are decoded "
+        "too, so with Q above 0 a changed routing also applies to them. "
+        "Only 'plain' and the --route arms on the full weights run",
     )
     ap.add_argument(
         "--mix",
@@ -737,7 +755,7 @@ def main():
             use_slots(tier)
         live.update(mode=mode, tier=tier, route=route)
         ms, hs, ds, dw, pf, un, sp = [], [], [], [], [], [], []
-        for t in range(T - 1):
+        for t in range(len(conts[0]) - 1):
             x = torch.tensor([[c[t]] for c in conts], device="cuda")
             live["t"], live["n"] = t, 0
             if tier is not None:
@@ -803,6 +821,115 @@ def main():
             route_of[name + " two"] = (rule, k0)
     twins = {route_of[a] for a in tiers if a in route_of}
     arms = ["plain", "resident"] + list(routes) + list(tiers)
+    if args.answers is not None:
+        Q = args.answers
+        # Batches of prompts of like length: a batch keeps as many
+        # prompt tokens as its shortest prompt has.
+        rank = {
+            d: sorted(
+                range(args.requests), key=lambda i: len(ids_of(items[d][i]["context"]))
+            )
+            for d in doms
+        }
+        if args.mix:
+            flat = [(d, rank[d][j]) for j in range(args.requests) for d in doms]
+        else:
+            flat = [(d, i) for d in doms for i in rank[d]]
+        scored, kept = [], []
+        for g0 in range(0, len(flat) - B + 1, B):
+            members = flat[g0 : g0 + B]
+            ctx = [ids_of(items[d][i]["context"]) for d, i in members]
+            head = [x[: len(x) - Q] for x in ctx]
+            tail = [x[len(x) - Q :] for x in ctx]
+            short = min(len(x) for x in head)
+            assert short > 0
+            kept.append(short * B / sum(len(x) for x in head))
+            prompts = [x[-short:] for x in head]
+            nch = len(items[members[0][0]][members[0][1]]["choices"])
+            lp = {a: [] for a in ["plain"] + list(routes)}
+            for j in range(nch):
+                ch = [ids_of(items[d][i]["choices"][j]) for d, i in members]
+                L = Q + max(len(c) for c in ch)
+                conts = []
+                for (d, i), tl, c in zip(members, tail, ch):
+                    # A short choice is followed by the next question,
+                    # as the text of a request that goes on.
+                    more = ids_of("\n\n" + items[d][i + 1]["context"])
+                    conts.append((tl + c + more)[:L])
+                    assert len(conts[-1]) == L
+                for a in lp:
+                    logits = decode(
+                        prompts,
+                        conts,
+                        None,
+                        None if a == "plain" else a,
+                        None,
+                        routes.get(a),
+                    )[0]
+                    v = nll(logits, conts)
+                    lp[a].append(
+                        [-float(v[Q : Q + len(c), b].sum()) for b, c in enumerate(ch)]
+                    )
+                    del logits, v
+            for b, (d, i) in enumerate(members):
+                it = items[d][i]
+                r = {"domain": d, "id": it["id"], "gold": it["gold"], "arms": {}}
+                r["batch"] = g0 // B
+                for a, v in lp.items():
+                    s = [x[b] for x in v]
+                    pc = [x / len(c) for x, c in zip(s, it["choices"])]
+                    r["arms"][a] = {
+                        "sum_logprob": s,
+                        "pred": max(range(nch), key=pc.__getitem__),
+                        "pred_raw": max(range(nch), key=s.__getitem__),
+                    }
+                scored.append(r)
+            print(f"batch {g0 // B + 1} of {len(flat) // B} done", flush=True)
+        summary = {}
+        for a in ["plain"] + list(routes):
+            ok = [r["arms"][a]["pred"] == r["gold"] for r in scored]
+            base = [r["arms"]["plain"]["pred"] == r["gold"] for r in scored]
+            d = [int(x) - int(y) for x, y in zip(ok, base)]
+            nb = len(scored) // B
+            db = [sum(d[i * B : (i + 1) * B]) / B for i in range(nb)]
+            v = summary[a] = {
+                "correct": sum(ok),
+                "items": len(ok),
+                "by_domain": {
+                    dom: sum(x for x, r in zip(ok, scored) if r["domain"] == dom)
+                    for dom in doms
+                },
+                "correct_raw": sum(
+                    r["arms"][a]["pred_raw"] == r["gold"] for r in scored
+                ),
+                "gained": sum(x > 0 for x in d),
+                "lost": sum(x < 0 for x in d),
+                "diff_mean": statistics.mean(d),
+                "ci_items": half_width(d),
+                "ci_batches": half_width(db, t=True),
+                "same_pred": sum(
+                    r["arms"][a]["pred"] == r["arms"]["plain"]["pred"] for r in scored
+                ),
+            }
+            print(
+                f"{a}: correct {v['correct']}/{v['items']} "
+                f"({100 * v['correct'] / v['items']:.2f}%); by domain "
+                + " ".join(f"{k_} {n}" for k_, n in v["by_domain"].items())
+                + f"; against plain {100 * v['diff_mean']:+.2f} points +- "
+                f"{100 * (v['ci_items'] or 0):.2f} (items) +- "
+                f"{100 * (v['ci_batches'] or 0):.2f} (batches), gained "
+                f"{v['gained']}, lost {v['lost']}, same answer "
+                f"{v['same_pred']}/{v['items']}; raw sum {v['correct_raw']}",
+                flush=True,
+            )
+        res.update(batch=B, mixed=args.mix, answers=Q, summary=summary, rows=scored)
+        res["prompt_tokens_kept"] = statistics.mean(kept)
+        print(f"kept {res['prompt_tokens_kept']:.3f} of the prompt tokens", flush=True)
+        store.close()
+        out = os.path.join(args.out_dir, "tier-answers.json")
+        write_json(out, res)
+        print(f"wrote {out}", flush=True)
+        return
     rows = []
     # A batch: a label, the domain of its profile, its requests.
     if args.mix:
