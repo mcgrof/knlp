@@ -21,7 +21,7 @@
 </nav></header>
 <main id="content">
 <div class="hero">
-<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 6 December 2026</span>
+<span class="eyebrow">io_uring + DMA-BUF · Experimental · Updated 7 December 2026</span>
 <h1>Loading model weights straight into GPU memory</h1>
 <p class="lead"><strong>fastsafetensors can read a model from NVMe
 straight into GPU memory, with no copy through host memory, and vLLM
@@ -36,7 +36,12 @@ faster than the released <code>nogds</code> reader, and 1.2 to 1.3 times
 faster than <code>nogds</code> with a reader fix we found on the way,
 with about a sixteenth of its host CPU time. After a further copier
 change, vLLM's current loading loop, one shard at a time, gets that
-gain with no new option
+gain with no new option. Inside a vLLM engine the copier loads the
+model from two drives in 1.21 s: 1.36 times faster than the fixed
+<code>nogds</code> and 4.4 times faster than vLLM's own reader, with
+the same weights and output. The smaller KV cache that vLLM 0.18 gave
+after the fastsafetensors readers comes from how that version counts
+memory, and current vLLM no longer counts it that way
 (<a href="#two-drives">results</a>). We most need results with more
 drives, NVIDIA hosts with several drives, and arm64 hosts.</p>
 <nav class="toc" aria-label="On this page"><a href="#what">What we built</a><a href="#upstream">Upstream status</a><a href="#tested">What we tested</a><a href="#results">Results</a><a href="#untested">Not tested yet</a><a href="#value">Why it matters at scale</a><a href="#test">Test it on your hardware</a><a href="#send">Send us your results</a></nav>
@@ -217,7 +222,12 @@ buffers in PyTorch's memory cache, so the KV cache holds 56% fewer
 tokens. The DMA-BUF copier returns its memory to the driver. Current
 vLLM fixes the <code>nogds</code> loss (pull request #57516 empties the cache
 after loading). With that fix applied, <code>nogds</code> leaves 132 MiB
-in use and the DMA-BUF copier leaves none.</p>
+in use and the DMA-BUF copier leaves none. These runs used vLLM 0.18.1's
+own fastsafetensors loop. Current vLLM loads through
+<code>ParallelLoader</code>, which clones each tensor. With that loop
+in vLLM 0.18.1, the freed clones also stay cached and cost the copier
+9% of its KV cache. Current vLLM's memory accounting removes both losses
+(<a href="#two-drives">on two drives</a>).</p>
 <h3>Current vLLM's loader call</h3>
 <p>There is no current vLLM build for the ROCm stack on this machine. We
 therefore called fastsafetensors' <code>ParallelLoader</code> exactly as
