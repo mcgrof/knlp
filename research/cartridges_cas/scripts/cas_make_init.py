@@ -49,6 +49,14 @@ from cartridges.initialization.tokenization_utils import (
 )
 from cartridges.models.qwen.modeling_qwen3 import FlexQwen3ForCausalLM
 
+try:  # readers other than Qwen3 (Seed-OSS) need their own Flex class
+    from cartridges.models.registry import flex_causal_lm_for
+except ImportError:  # an older library knows Qwen3 only
+
+    def flex_causal_lm_for(name):
+        return FlexQwen3ForCausalLM
+
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cas_cart_init import save_cart  # noqa: E402
 
@@ -133,8 +141,10 @@ def main():
     # the trainer counts document tokens with the bare tokenizer
     doc_ids = tok(text)["input_ids"]
     p = resolve_p(tok, doc_ids)
-    model = FlexQwen3ForCausalLM.from_pretrained(MODEL, torch_dtype=torch.bfloat16).to(
-        DEVICE
+    model = (
+        flex_causal_lm_for(MODEL)
+        .from_pretrained(MODEL, torch_dtype=torch.bfloat16)
+        .to(DEVICE)
     )
     model.eval()
     attn = AttnConfig(

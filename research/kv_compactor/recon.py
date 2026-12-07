@@ -158,7 +158,7 @@ def recon_queries(model, source: K.Prefix, ids):
         a = layer.self_attn
         h, (cos, sin) = seen[i]
         q = a.q_proj(h).view(1, len(ids), -1, a.head_dim)
-        q = a.q_norm(q).transpose(1, 2)
+        q = (a.q_norm(q) if hasattr(a, "q_norm") else q).transpose(1, 2)
         q = q * cos.unsqueeze(1) + rotate_half(q) * sin.unsqueeze(1)
         out.append((q[0], K._layer(cache, i)[0][0]))
     return out
@@ -207,7 +207,7 @@ def recon_scores_chunked(model, source: K.Prefix, ids, chunk: int) -> torch.Tens
                 a = layer.self_attn
                 h, (cos, sin) = seen[i]
                 q = a.q_proj(h).view(1, t, -1, a.head_dim)
-                q = a.q_norm(q).transpose(1, 2)
+                q = (a.q_norm(q) if hasattr(a, "q_norm") else q).transpose(1, 2)
                 q = q * cos.unsqueeze(1) + rotate_half(q) * sin.unsqueeze(1)
                 keys = K._layer(cache, i)[0][0]
                 now.append(attention_scores(q[0], keys, n, a.scaling))

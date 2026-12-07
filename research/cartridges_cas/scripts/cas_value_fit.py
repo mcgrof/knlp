@@ -198,17 +198,24 @@ def capture():
         flush=True,
     )
 
-    # the query of every head after q_norm, before rotary embedding
+    # the query of every head after q_norm, before rotary embedding; a
+    # reader without a query norm (Seed-OSS) gives it at the projection
     qbuf = {}
 
-    def hook(layer):
+    def hook(layer, head_dim=None):
         def f(_m, _inp, outp):
+            if head_dim is not None:  # [1, T, H * D] from q_proj
+                outp = outp.view(outp.shape[0], outp.shape[1], -1, head_dim)
             qbuf[layer] = outp.detach()  # [1, T, H, D]
 
         return f
 
     for li, layer in enumerate(model.model.layers):
-        layer.self_attn.q_norm.register_forward_hook(hook(li))
+        a = layer.self_attn
+        if hasattr(a, "q_norm"):
+            a.q_norm.register_forward_hook(hook(li))
+        else:
+            a.q_proj.register_forward_hook(hook(li, a.head_dim))
 
     # attention output before o_proj, to check the position convention
     obuf = {}

@@ -198,3 +198,24 @@ def test_cut_and_prefix_bf16():
         got = k[0][p.band[i]].reshape(-1, k.shape[-1])
         want = source.layers[i][0][0][keep[i]]
         assert torch.equal(got, want)
+
+
+class _Tok:
+    def __init__(self, name):
+        self.name_or_path = name
+
+
+@pytest.mark.parametrize(
+    "name,think,want",
+    [
+        ("Qwen/Qwen3-14B", True, {"enable_thinking": True}),
+        ("Qwen/Qwen3-14B", False, {"enable_thinking": False}),
+        # Seed-OSS: thinking off would insert a system turn ahead of the
+        # record, so the panel always asks for the unlimited budget
+        ("ByteDance-Seed/Seed-OSS-36B-Instruct", True, {"thinking_budget": -1}),
+        ("ByteDance-Seed/Seed-OSS-36B-Instruct", False, {"thinking_budget": -1}),
+        ("meta-llama/Llama-3.1-8B-Instruct", True, {}),
+    ],
+)
+def test_think_kwargs_follow_the_reader(name, think, want):
+    assert P.think_kwargs(_Tok(name), think) == want

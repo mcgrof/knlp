@@ -81,6 +81,23 @@ def patients(path, ids, max_q=20):
     return out
 
 
+def think_kwargs(tok, think):
+    """The chat-template arguments that set thinking for this reader.
+
+    Qwen3 takes ``enable_thinking``. Seed-OSS takes ``thinking_budget``,
+    and its thinking-off form (budget 0) inserts a second system turn
+    ahead of the user turn, which would move the record and break the
+    shared prefix that the cut and the panel rely on; so a Seed-OSS
+    reader always gets the unlimited budget (-1) and the assistant turn
+    opens bare, whatever ``think`` says. Other readers get no argument."""
+    name = (getattr(tok, "name_or_path", "") or "").lower()
+    if "seed-oss" in name:
+        return {"thinking_budget": -1}
+    if "qwen3" in name:
+        return {"enable_thinking": think}
+    return {}
+
+
 def render(tok, record, body, think):
     return tok.apply_chat_template(
         [
@@ -89,7 +106,7 @@ def render(tok, record, body, think):
         ],
         tokenize=False,
         add_generation_prompt=True,
-        enable_thinking=think,
+        **think_kwargs(tok, think),
     )
 
 
@@ -221,7 +238,7 @@ def chat_ids(tok, user, think):
         ],
         tokenize=True,
         add_generation_prompt=True,
-        enable_thinking=think,
+        **think_kwargs(tok, think),
     )
     if not isinstance(ids, list):
         ids = list(ids["input_ids"])
@@ -349,7 +366,8 @@ def plus_scores(model, source, ids, chunk):
                 a = layer.self_attn
                 h, (cos, sin) = seen[i]
                 q = a.q_proj(h).view(1, t, -1, a.head_dim)
-                q = a.q_norm(q).transpose(1, 2)
+                # Qwen3 norms the query per head; Seed-OSS has no norm
+                q = (a.q_norm(q) if hasattr(a, "q_norm") else q).transpose(1, 2)
                 q = q * cos.unsqueeze(1) + C.rotate_half(q) * sin.unsqueeze(1)
                 keys = K._layer(cache, i)[0][0]
                 hinv = 1 / h[0].float().norm(dim=-1)

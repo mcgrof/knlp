@@ -75,6 +75,13 @@ from cartridges.structs import Conversation, FlatTopLogprobs, write_conversation
 IN_JSON = os.environ.get("IN_JSON", "")
 VLLM_URL = os.environ.get("VLLM_URL", "http://localhost:8000/v1")
 MODEL = os.environ.get("MODEL", "Qwen/Qwen3-8B")
+# Qwen3 switches thinking with enable_thinking; Seed-OSS with
+# thinking_budget (-1 unlimited), and its default is already unlimited
+THINK_KWARGS = (
+    {"thinking_budget": -1}
+    if "seed-oss" in MODEL.lower()
+    else {"enable_thinking": True}
+)
 TOKENIZER = os.environ.get("TOKENIZER", MODEL)
 OUT_PARQUET = os.environ["OUT_PARQUET"]
 NUM_TOP_LOGPROBS = int(os.environ.get("NUM_TOP_LOGPROBS", "20"))
@@ -154,7 +161,7 @@ async def answer_one(client, rec):
         # ids, not strings: newer vLLM returns decoded text, not BPE pieces
         "return_tokens_as_token_ids": True,
         # the paper thinks; our old runs mostly did not
-        "chat_template_kwargs": {"enable_thinking": True},
+        "chat_template_kwargs": THINK_KWARGS,
     }
     resp = await client.post("/chat/completions", json=body)
     resp.raise_for_status()

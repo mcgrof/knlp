@@ -185,6 +185,15 @@ from cartridges.models.config import HFModelConfig
 from cartridges.datasets import TrainDataset, DataSource
 from cartridges.data.longhealth.evals import LongHealthMultipleChoiceGenerateDataset
 from cartridges.models.qwen.modeling_qwen3 import FlexQwen3ForCausalLM
+
+try:  # readers other than Qwen3 (Seed-OSS) need their own Flex class
+    from cartridges.models.registry import flex_causal_lm_for
+except ImportError:  # an older library knows Qwen3 only
+
+    def flex_causal_lm_for(name):
+        return FlexQwen3ForCausalLM
+
+
 from cartridges.utils.wandb import WandBConfig
 from cartridges.train import CosWithWarmup, LinearWithWarmup
 
@@ -651,7 +660,7 @@ _ct.logger.addFilter(_EvalLossToCsv())
 config = TrainConfig(
     model=HFModelConfig(
         pretrained_model_name_or_path=MODEL_NAME,
-        model_cls=FlexQwen3ForCausalLM,
+        model_cls=flex_causal_lm_for(MODEL_NAME),
         load_kwargs=_load_kwargs,
     ),
     kv_cache_initializer=_initializer,
