@@ -94,6 +94,7 @@ include Makefile.cs312
 # CONFIG_FDEC_ENABLE=y this overrides .DEFAULT_GOAL.
 include Makefile.fdec
 include Makefile.diskgraph
+include Makefile.rtj_continual
 
 # MUVERA presets use their own runners rather than the model training path.
 MUVERA_SELECTED := $(foreach v,GOOGLE_MUVERA_SMALL MUVERA_SMALL,\
@@ -843,6 +844,11 @@ help:
 	@echo ""
 	@echo "Reproduction profiles:"
 	@echo "  rpl2-help         - KV-offload read path on a mounted filesystem"
+	@echo "  rtj-continual-doctor - Check the RT-J reproduction environment"
+	@echo "  rtj-continual-prepare - Prepare the Amazon LTV graph"
+	@echo "  rtj-continual-smoke - Verify input, forward, and weight updates"
+	@echo "  rtj-continual-run - Reproduce one three-window RT-J run"
+	@echo "  rtj-continual-io - Capture matched cold and warm RT-J I/O"
 	@echo ""
 	@echo "Setup targets:"
 	@echo "  deps              - Install Python dependencies from requirements.txt"

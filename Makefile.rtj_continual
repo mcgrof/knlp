@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MIT
+
+RTJ_DIR ?= build/rtj-continual
+RTJ_PYTHON ?= $(PYTHON)
+RTJ_DEVICE ?= cuda
+RTJ_SEED ?= 42
+RTJ_PRESET ?= $(if $(filter y,$(CONFIG_KNLP_RTJ_CONTINUAL_SMOKE)),smoke,full)
+RTJ_REPRODUCE := tools/reproduce/rtj_continual/reproduce.py
+RTJ_ARGS = --work "$(RTJ_DIR)" --device "$(RTJ_DEVICE)" --seed "$(RTJ_SEED)" \
+	$(if $(RTJ_RAW),--raw "$(RTJ_RAW)") \
+	$(if $(RTJ_ENCODER),--encoder "$(RTJ_ENCODER)") \
+	$(if $(RTJ_EMBED_DEVICE),--embed-device "$(RTJ_EMBED_DEVICE)") \
+	$(if $(RTJ_CHECKPOINT),--checkpoint "$(RTJ_CHECKPOINT)") \
+	$(if $(RTJ_PREPROCESSED),--preprocessed "$(RTJ_PREPROCESSED)") \
+	$(if $(RTJ_WINDOWS),--windows "$(RTJ_WINDOWS)") \
+	$(if $(RTJ_INDUCED),--induced "$(RTJ_INDUCED)") \
+	$(if $(RTJ_PLAN),--plan "$(RTJ_PLAN)") \
+	$(if $(RTJ_OUT),--out "$(RTJ_OUT)")
+
+.PHONY: rtj-continual rtj-continual-doctor rtj-continual-prepare \
+	rtj-continual-smoke rtj-continual-run rtj-continual-io
+
+rtj-continual:
+	@"$(RTJ_PYTHON)" $(RTJ_REPRODUCE) run $(RTJ_ARGS) --preset "$(RTJ_PRESET)"
+
+rtj-continual-doctor:
+	@"$(RTJ_PYTHON)" $(RTJ_REPRODUCE) doctor
+
+rtj-continual-prepare:
+	@"$(RTJ_PYTHON)" $(RTJ_REPRODUCE) prepare $(RTJ_ARGS)
+
+rtj-continual-smoke:
+	@"$(RTJ_PYTHON)" $(RTJ_REPRODUCE) run $(RTJ_ARGS) --preset smoke
+
+rtj-continual-run:
+	@"$(RTJ_PYTHON)" $(RTJ_REPRODUCE) run $(RTJ_ARGS) --preset pilot
+
+rtj-continual-io:
+	@test -n "$(RTJ_CHECKPOINT)" && test -n "$(RTJ_MMAP_MONITOR)" && \
+		test -n "$(RTJ_NVME_MONITOR)" || { \
+		echo "Set RTJ_CHECKPOINT, RTJ_MMAP_MONITOR and RTJ_NVME_MONITOR" >&2; exit 2; }
+	@"$(RTJ_PYTHON)" tools/reproduce/rtj_continual/io_matrix.py --device "$(RTJ_DEVICE)" \
+		--preprocessed "$(or $(RTJ_PREPROCESSED),$(RTJ_DIR)/prepared/preprocessed)" \
+		--windows "$(or $(RTJ_WINDOWS),$(RTJ_DIR)/prepared/windows.json)" \
+		--checkpoint "$(RTJ_CHECKPOINT)" --out "$(or $(RTJ_OUT),$(RTJ_DIR)/io)" \
+		--mmap-monitor "$(RTJ_MMAP_MONITOR)" --nvme-monitor "$(RTJ_NVME_MONITOR)"
+
+ifeq ($(CONFIG_KNLP_RTJ_CONTINUAL),y)
+ifeq ($(CONFIG_KNLP_RTJ_CONTINUAL_IO),y)
+.DEFAULT_GOAL := rtj-continual-io
+else
+.DEFAULT_GOAL := rtj-continual
+endif
+endif

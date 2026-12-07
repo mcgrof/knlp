@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT
+
+config KNLP_RTJ_CONTINUAL
+	bool "RT-J continual updates on RelBench Amazon"
+	default n
+	help
+	  Run the temporal user lifetime value experiment with fixed and
+	  rolling context and sequential updates with or without replay.
+
+choice
+	prompt "RT-J continual reproduction"
+	depends on KNLP_RTJ_CONTINUAL
+	default KNLP_RTJ_CONTINUAL_FULL
+
+config KNLP_RTJ_CONTINUAL_FULL
+	bool "Two-seed pilot and CPU references"
+
+config KNLP_RTJ_CONTINUAL_SMOKE
+	bool "Two-step checkpoint and sampler smoke test"
+
+config KNLP_RTJ_CONTINUAL_IO
+	bool "Matched cold and warm storage capture"
+
+endchoice

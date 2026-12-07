@@ -1,0 +1,3 @@
+# Reproduce both RT-J update seeds and the CPU reference models.
+CONFIG_KNLP_RTJ_CONTINUAL=y
+CONFIG_KNLP_RTJ_CONTINUAL_FULL=y

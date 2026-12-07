@@ -1,0 +1,289 @@
+diff --git a/rustler/Cargo.toml b/rustler/Cargo.toml
+--- a/rustler/Cargo.toml
++++ b/rustler/Cargo.toml
+@@ -44,6 +44,7 @@
+ clap = { version = "4.5", features = ["derive"] }
+ pyo3 = { version = "0.24", features = ["abi3-py310"] }
+ memmap2 = "0.9"
++libc = "0.2"
+ rkyv = { version = "0.8", features = ["pointer_width_64"] }
+ # Must track pyo3's major: numpy 0.24 is the release built against pyo3 0.24,
+ # and a mismatch is a type error on every `PyArray` boundary.
+diff --git a/rustler/Cargo.lock b/rustler/Cargo.lock
+--- a/rustler/Cargo.lock
++++ b/rustler/Cargo.lock
+@@ -2163,6 +2163,7 @@
+  "half",
+  "indicatif",
+  "itertools",
++ "libc",
+  "memmap2",
+  "numpy",
+  "polars",
+diff --git a/rustler/src/fly.rs b/rustler/src/fly.rs
+--- a/rustler/src/fly.rs
++++ b/rustler/src/fly.rs
+@@ -315,6 +315,7 @@
+ unsafe impl Sync for VectorDbEntry {}
+
+ struct Dataset {
++    intent: Option<crate::io_intent::Files>,
+     mmap: Mmap,
+     text_mmap: Mmap,
+     p2f_adj_mmap: Mmap,
+@@ -787,6 +788,15 @@
+         let p2f_adj_path = format!("{}/p2f_adj.rkyv", pre_path);
+         let p2f_adj_file = fs::File::open(&p2f_adj_path).unwrap();
+         let p2f_adj_mmap = unsafe { mmap_opts.map(&p2f_adj_file).unwrap() };
++        let intent = crate::io_intent::register(
++            (&nodes_path, mmap.len()),
++            (&text_path, text_mmap.len()),
++            (&p2f_adj_path, p2f_adj_mmap.len()),
++            (&offsets_path, bytes.len()),
++        );
++        if let Some(files) = intent {
++            crate::io_intent::record(files.offsets, &[("offsets_load", 0, bytes.len())]);
++        }
+
+         let table_info_path = format!("{}/table_info.json", pre_path);
+         let table_info_file = fs::File::open(&table_info_path).unwrap();
+@@ -854,6 +864,7 @@
+         (
+             db_name.to_owned(),
+             Dataset {
++                intent,
+                 mmap,
+                 text_mmap,
+                 p2f_adj_mmap,
+@@ -1993,6 +2004,9 @@
+     let l = dataset.offsets[idx as usize] as usize;
+     let r = dataset.offsets[(idx + 1) as usize] as usize;
+     let bytes = &dataset.mmap[l..r];
++    if let Some(files) = dataset.intent {
++        crate::io_intent::record(files.nodes, &[("node_archive", l, r - l)]);
++    }
+
+     unsafe { rkyv::access_unchecked::<ArchivedNode>(bytes) }
+ }
+@@ -2000,13 +2014,50 @@
+ fn get_p2f_edges(dataset: &Dataset, idx: i32) -> &ArchivedVec<ArchivedEdge> {
+     let bytes = &dataset.p2f_adj_mmap[..];
+     let p2f_adj = unsafe { rkyv::access_unchecked::<ArchivedAdj>(bytes) };
+-    &p2f_adj.adj[idx as usize]
++    let row = &p2f_adj.adj[idx as usize];
++    if let Some(files) = dataset.intent {
++        let base = bytes.as_ptr() as usize;
++        let root_offset = std::ptr::from_ref(p2f_adj).addr() - base;
++        let row_offset = std::ptr::from_ref(row).addr() - base;
++        let candidates = row.as_slice();
++        let candidate_len = std::mem::size_of_val(candidates);
++        let candidate_offset = if candidate_len == 0 {
++            0
++        } else {
++            candidates.as_ptr().addr() - base
++        };
++        crate::io_intent::record(
++            files.adjacency,
++            &[
++                (
++                    "adjacency_root",
++                    root_offset,
++                    std::mem::size_of_val(p2f_adj),
++                ),
++                ("adjacency_row", row_offset, std::mem::size_of_val(row)),
++                ("adjacency_candidates", candidate_offset, candidate_len),
++            ],
++        );
++    }
++    row
+ }
+
+ fn get_text_emb(dataset: &Dataset, idx: i32, d_text: usize) -> &[bf16] {
+     let (pref, text_emb, suf) = unsafe { dataset.text_mmap.align_to::<bf16>() };
+     assert!(pref.is_empty() && suf.is_empty());
+-    &text_emb[(idx as usize) * d_text..(idx as usize + 1) * d_text]
++    let start = idx as usize * d_text;
++    let result = &text_emb[start..start + d_text];
++    if let Some(files) = dataset.intent {
++        crate::io_intent::record(
++            files.text,
++            &[(
++                "text_copy",
++                start * std::mem::size_of::<bf16>(),
++                std::mem::size_of_val(result),
++            )],
++        );
++    }
++    result
+ }
+
+ #[derive(Parser)]
+diff --git a/rustler/src/io_intent.rs b/rustler/src/io_intent.rs
+new file mode 100644
+--- /dev/null
++++ b/rustler/src/io_intent.rs
+@@ -0,0 +1,117 @@
++// SPDX-License-Identifier: Apache-2.0
++
++//! Opt-in logical archive and embedding read requests for mmap-backed RT.
++//!
++//! The native code points at archived objects without copying their full
++//! contents. Archive spans describe objects, not loads or faults. Each
++//! text embedding span is copied by its caller in full.
++
++use std::collections::HashMap;
++use std::fs::{File, OpenOptions};
++use std::io::{BufWriter, Write};
++#[cfg(unix)]
++use std::os::unix::fs::OpenOptionsExt;
++use std::sync::{Mutex, OnceLock};
++
++static CAPTURE: OnceLock<Option<Mutex<Option<Capture>>>> = OnceLock::new();
++
++struct Capture {
++    writer: BufWriter<File>,
++    files: HashMap<String, usize>,
++    rows: usize,
++}
++
++#[derive(Clone, Copy)]
++pub(crate) struct Files {
++    pub nodes: usize,
++    pub text: usize,
++    pub adjacency: usize,
++    pub offsets: usize,
++}
++
++fn capture() -> Option<&'static Mutex<Option<Capture>>> {
++    CAPTURE
++        .get_or_init(|| {
++            let path = std::env::var_os("RTJ_IO_INTENT")?;
++            let mut options = OpenOptions::new();
++            options.create_new(true).write(true);
++            #[cfg(unix)]
++            options.mode(0o600);
++            let file = options.open(path).expect("create RT I/O intent trace");
++            let mut writer = BufWriter::with_capacity(1 << 20, file);
++            writeln!(writer, "RTJIO\t1\tCLOCK_MONOTONIC\t{}", std::process::id())
++                .expect("write RT I/O intent header");
++            Some(Mutex::new(Some(Capture {
++                writer,
++                files: HashMap::new(),
++                rows: 0,
++            })))
++        })
++        .as_ref()
++}
++
++pub(crate) fn register(
++    nodes: (&str, usize),
++    text: (&str, usize),
++    adjacency: (&str, usize),
++    offsets: (&str, usize),
++) -> Option<Files> {
++    let mut locked = capture()?.lock().expect("lock RT I/O intent trace");
++    let cap = locked.as_mut().expect("RT I/O intent was already finished");
++    let mut add = |(name, size): (&str, usize)| {
++        assert!(!name.contains(['\n', '\r', '\t']), "invalid RT file name");
++        let next = cap.files.len();
++        *cap.files.entry(name.to_owned()).or_insert_with(|| {
++            writeln!(cap.writer, "F\t{next}\t{size}\t{name}").expect("write RT file");
++            next
++        })
++    };
++    Some(Files {
++        nodes: add(nodes),
++        text: add(text),
++        adjacency: add(adjacency),
++        offsets: add(offsets),
++    })
++}
++
++#[cfg(unix)]
++fn monotonic_ns() -> u64 {
++    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
++    assert_eq!(
++        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) },
++        0
++    );
++    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
++}
++
++#[cfg(not(unix))]
++fn monotonic_ns() -> u64 {
++    panic!("RT I/O intent recording requires CLOCK_MONOTONIC")
++}
++
++pub(crate) fn record(file: usize, spans: &[(&str, usize, usize)]) {
++    if let Some(lock) = capture() {
++        let mut locked = lock.lock().expect("lock RT I/O intent trace");
++        let cap = locked.as_mut().expect("RT I/O intent was already finished");
++        let ts = monotonic_ns();
++        for &(kind, start, len) in spans {
++            if len == 0 {
++                continue;
++            }
++            writeln!(cap.writer, "R\t{ts}\t{kind}\t{file}\t{start}\t{len}")
++                .expect("write RT I/O intent span");
++            cap.rows += 1;
++        }
++    }
++}
++
++pub(crate) fn finish() {
++    if let Some(lock) = capture() {
++        let mut locked = lock.lock().expect("lock RT I/O intent trace");
++        if let Some(mut cap) = locked.take() {
++            writeln!(cap.writer, "E\t{}\t{}", cap.rows, cap.files.len())
++                .expect("write RT I/O intent trailer");
++            cap.writer.flush().expect("flush RT I/O intent trace");
++        }
++    }
++}
+diff --git a/rustler/src/lib.rs b/rustler/src/lib.rs
+--- a/rustler/src/lib.rs
++++ b/rustler/src/lib.rs
+@@ -2,6 +2,7 @@
+
+ mod common;
+ pub mod fly;
++mod io_intent;
+ mod pre;
+
+ #[pyfunction]
+@@ -26,10 +27,16 @@
+     Ok(())
+ }
+
++#[pyfunction]
++fn finish_io_intent() {
++    io_intent::finish();
++}
++
+ #[pymodule]
+ fn rustler(m: &Bound<'_, PyModule>) -> PyResult<()> {
+     m.add_class::<fly::Sampler>()?;
+     m.add_function(wrap_pyfunction!(preprocess, m)?)?;
++    m.add_function(wrap_pyfunction!(finish_io_intent, m)?)?;
+
+     Ok(())
+ }
+diff --git a/rustler/src/main.rs b/rustler/src/main.rs
+--- a/rustler/src/main.rs
++++ b/rustler/src/main.rs
+@@ -2,6 +2,7 @@
+
+ mod common;
+ pub mod fly;
++mod io_intent;
+ mod pre;
+
+ #[derive(Parser)]
+@@ -24,6 +25,7 @@
+         }
+         Command::Fly(cli) => {
+             fly::main(cli);
++            io_intent::finish();
+         }
+     }
+ }
