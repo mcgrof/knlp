@@ -824,7 +824,9 @@ def cmd_cut(args):
                 apart = max(apart, float((one - batch[0][j]).abs().max()))
             got["batch_same_top"] = alone
             got["batch_largest"] = round(apart, 3)
-            assert min(same) >= 0.9 and all(alone) and apart <= args.batch_tol, got
+            assert (
+                min(same) >= args.read_tol and all(alone) and apart <= args.batch_tol
+            ), got
             print(
                 "CUT",
                 p.patient_id,
@@ -1143,6 +1145,13 @@ def main():
             "--layer-cuts", required=True, help="36, 20,36; empty: none"
         )
         sub.choices[name].add_argument("--chunk", type=int, default=128)
+    sub.choices["cut"].add_argument(
+        "--read-tol",
+        type=float,
+        default=0.9,
+        help="least top-1 agreement of the packed store with the masked source on "
+        "the check continuations (0.9; gpt-oss with 8-bit cells reads 0.86 to 0.97)",
+    )
     sub.choices["cut"].add_argument(
         "--carts", default="", metavar="PID=PATH ...", help="16-bit cartridges"
     )
