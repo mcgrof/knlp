@@ -940,7 +940,10 @@ def sample(
 
 def cmd_answer(args):
     tok, model, _ = load_reader(args.model, args.revision, args.device)
-    eos = set(model.generation_config.eos_token_id)
+    shipped = (
+        model.generation_config.eos_token_id
+    )  # a list (Qwen3, gpt-oss) or one id (Seed-OSS)
+    eos = set(shipped) if isinstance(shipped, (list, tuple)) else {shipped}
     pts = patients(args.data, args.patients.split(), args.max_q)
     index = (
         json.loads(Path(args.stores, "index.json").read_text()) if args.stores else None
