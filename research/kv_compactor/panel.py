@@ -611,7 +611,9 @@ def cmd_cut(args):
         wrows = window_rows(model, len(block))
         for i, keep_i in enumerate(wrows):
             if keep_i is not None:
-                scores[i] = float("-inf")
+                # the lowest finite score: ranked last by the grid, and
+                # the score validator takes finite values only
+                scores[i] = torch.finfo(scores.dtype).min
         prot = torch.zeros(len(block), dtype=torch.bool)
         prot[torch.tensor(sorted(protected))] = True
         if carts:
