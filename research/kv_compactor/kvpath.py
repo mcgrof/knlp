@@ -51,12 +51,33 @@ class Prefix:
     # A list with one [rows] or [heads, rows] bool tensor for each
     # layer: the layers hold different numbers of rows.
     band: torch.Tensor | list[torch.Tensor] | None = None
+    # One [rows] long tensor per layer with the logical position of
+    # every physical row of that layer, or None for a layer whose rows
+    # need no position (a full-attention layer, or rows at positions
+    # 0..rows-1). A reader with sliding-window layers reads a row only
+    # while the query is within the window of the row's position, so
+    # a packed store must carry the positions of the rows it keeps in
+    # those layers.
+    row_pos: list[torch.Tensor | None] | None = None
 
     @property
     def rows(self) -> int:
         """The rows of the first layer. The reader counts its cached
         rows there, also when the layers hold different numbers."""
         return int(self.layers[0][0].shape[2])
+
+
+def layer_windows(model) -> list[int | None]:
+    """The sliding window of every layer, None for full attention.
+    Readers without ``layer_types`` (Qwen3, Seed-OSS, Llama) have no
+    window anywhere; gpt-oss alternates a 128-row window and full
+    attention."""
+    c = model.config
+    types = getattr(c, "layer_types", None)
+    w = getattr(c, "sliding_window", None)
+    if not types or not w:
+        return [None] * c.num_hidden_layers
+    return [w if t == "sliding_attention" else None for t in types]
 
 
 def rope_theta(config) -> float:
@@ -137,7 +158,8 @@ def select_heads(prefix: Prefix, index: torch.Tensor) -> Prefix:
 
 
 class LayerMask:
-    """Hides prefix rows from the attention of chosen layers.
+    """Hides prefix rows from the attention of chosen layers, and keeps
+    the sliding window of a reader whose layers have one.
 
     ``keep`` is a [layers, prefix rows] boolean tensor, or None for
     no change. Every decoder layer gets its own copy of the attention
@@ -148,44 +170,104 @@ class LayerMask:
     for each layer, when the layers hold different numbers of prefix
     rows; every layer then gets a causal mask of its own width, because
     the mask of the reader has the width of the first layer. ``extra``
-    is the number of cached rows that follow the prefix."""
+    is the number of cached rows that follow the prefix.
+
+    The mask is always built here, never taken from the reader: the
+    reader's own mask assumes that physical and logical positions
+    agree, which a packed prefix breaks. A layer with a sliding window
+    of w rows (``windows[i]``) lets a query at logical position q read
+    a row at logical position k only when q - k < w. Prefix rows take
+    their positions from ``pos[i]`` ([rows] or [heads, rows]), else
+    from ``positions`` (one [rows] tensor for all layers), else from
+    their physical index. Appended rows take the ``position_ids`` of
+    the call that wrote them, remembered across the calls of one
+    continuation (``appended``), else ``start`` plus their index."""
 
     def __init__(self, model):
         self.keep, self.extra = None, 0
+        self.windows = layer_windows(model)
+        self.pos, self.positions, self.start = None, None, 0
+        self.appended = None
         self.heads = model.config.num_attention_heads
+        self.last = len(model.model.layers) - 1
         self.handles = [
             layer.register_forward_pre_hook(self._hook(i), with_kwargs=True)
             for i, layer in enumerate(model.model.layers)
         ]
+
+    def reset(self, keep, extra, pos=None, positions=None, start=0):
+        self.keep, self.extra = keep, extra
+        self.pos, self.positions, self.start = pos, positions, start
+        if extra == 0:
+            self.appended = None
+
+    def _row_pos(self, i, p, device):
+        if self.pos is not None and self.pos[i] is not None:
+            return self.pos[i].to(device)
+        if self.positions is not None:
+            return self.positions.to(device)
+        return torch.arange(p, device=device)
 
     def _hook(self, i):
         def fn(module, args, kwargs):
             if self.keep is None:
                 return None
             hidden = args[0] if args else kwargs["hidden_states"]
-            col = self.keep[i]
-            t, p = hidden.shape[1], col.shape[-1]
+            dev = hidden.device
+            col = self.keep[i].to(dev)
+            b, t, p = hidden.shape[0], hidden.shape[1], col.shape[-1]
             old = p + self.extra
-            mask = kwargs.get("attention_mask")
-            if mask is None or not torch.is_tensor(self.keep):
-                low = torch.finfo(hidden.dtype).min
-                mask = torch.zeros(1, 1, t, old + t, dtype=hidden.dtype)
-                later = torch.ones(t, t, dtype=torch.bool).triu(1)
-                mask[..., old:].masked_fill_(later, low)
-                mask = mask.to(hidden.device)
-            assert mask.shape[-2:] == (t, old + t), (tuple(mask.shape), t, old)
-            col = col.to(mask.device)
-            if col.dim() == 2:
-                group = self.heads // col.shape[0]
-                col = col.repeat_interleave(group, 0)[None, :, None, :]
-                mask = mask.expand(-1, self.heads, -1, -1)
-            mask = mask.clone()
-            if mask.dtype == torch.bool:
-                mask[..., :p] &= col
+            qpos = kwargs.get("position_ids")
+            if qpos is None:
+                qpos = torch.arange(
+                    self.start + self.extra, self.start + self.extra + t, device=dev
+                )[None]
+            qpos = qpos.to(dev)
+            if qpos.shape[0] == 1 and b > 1:
+                qpos = qpos.expand(b, -1)
+            # rows after the prefix: the ones of earlier calls, then these
+            seen = self.appended
+            if seen is None or seen.shape[-1] != self.extra:
+                seen = torch.arange(self.start, self.start + self.extra, device=dev)[
+                    None
+                ].expand(qpos.shape[0], -1)
+            kpos_new = torch.cat([seen.to(dev), qpos], dim=1)  # [b, extra + t]
+            later = torch.ones(t, self.extra + t, dtype=torch.bool, device=dev).tril(
+                self.extra
+            )
+            ok_new = later[None].expand(qpos.shape[0], -1, -1).clone()
+            ok_old = col
+            if col.dim() == 1:
+                ok_old = col[None, None, None, :].expand(qpos.shape[0], 1, t, -1)
             else:
-                low = torch.finfo(mask.dtype).min
-                mask[..., :p] = mask[..., :p].masked_fill(~col, low)
-            kwargs["attention_mask"] = mask
+                group = self.heads // col.shape[0]
+                ok_old = col.repeat_interleave(group, 0)[None, :, None, :].expand(
+                    qpos.shape[0], -1, t, -1
+                )
+            w = self.windows[i]
+            if w is not None:
+                rp = self._row_pos(i, p, dev)
+                if rp.dim() == 1:
+                    rp = rp[None, None, None, :]
+                else:
+                    group = self.heads // rp.shape[0]
+                    rp = rp.repeat_interleave(group, 0)[None, :, None, :]
+                ok_old = ok_old & ((qpos[:, None, :, None] - rp) < w)
+                ok_new = ok_new & ((qpos[:, :, None] - kpos_new[:, None, :]) < w)
+            heads = max(ok_old.shape[1], 1)
+            ok = torch.cat(
+                [
+                    ok_old.expand(-1, heads, -1, -1),
+                    ok_new[:, None].expand(-1, heads, -1, -1),
+                ],
+                dim=-1,
+            )
+            assert ok.shape[-1] == old + t, (ok.shape, old, t)
+            low = torch.finfo(hidden.dtype).min
+            mask = torch.zeros(ok.shape, dtype=hidden.dtype, device=dev)
+            kwargs["attention_mask"] = mask.masked_fill_(~ok, low)
+            if i == self.last:
+                self.appended = kpos_new
             return args, kwargs
 
         return fn
@@ -197,12 +279,21 @@ class LayerMask:
 
 @contextmanager
 def banded(model, prefix: Prefix | None, extra: int = 0):
-    """Runs the reader with the band of ``prefix`` in force. ``extra``
-    is the number of cached rows that follow the prefix."""
+    """Runs the reader with the band of ``prefix`` in force, and with
+    its sliding windows when the reader has any. ``extra`` is the
+    number of cached rows that follow the prefix. A prefix without a
+    band on a reader without windows runs the reader's own mask."""
     band = None if prefix is None else prefix.band
-    if band is None:
+    windows = any(w is not None for w in layer_windows(model))
+    if band is None and not (windows and prefix is not None):
         yield
         return
+    if band is None:
+        # every row open in every layer; the window still applies
+        band = [
+            torch.ones(k.shape[1], k.shape[2], dtype=torch.bool)
+            for k, _ in prefix.layers
+        ]
     assert len(band) == len(prefix.layers), len(band)
     if torch.is_tensor(band):
         assert band.shape[-1] == prefix.rows and band.dim() in (2, 3), band.shape
@@ -212,11 +303,11 @@ def banded(model, prefix: Prefix | None, extra: int = 0):
     mask = getattr(model, "_row_band", None)
     if mask is None:
         mask = model._row_band = LayerMask(model)
-    mask.keep, mask.extra = band, extra
+    mask.reset(band, extra, prefix.row_pos, prefix.positions, prefix.start)
     try:
         yield
     finally:
-        mask.keep, mask.extra = None, 0
+        mask.reset(None, 0)
 
 
 def to_cache(prefix: Prefix):

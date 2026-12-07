@@ -294,12 +294,22 @@ def decode(stored, scale, counts: torch.Tensor, bits: int, dtype, rows=False, gr
 
 
 def cut(
-    source: K.Prefix, keep: torch.Tensor, protected, coder: str, theta=None
+    source: K.Prefix,
+    keep: torch.Tensor,
+    protected,
+    coder: str,
+    theta=None,
+    windows=None,
 ) -> dict:
     """The tensors of a store: the cells of ``source`` that ``keep``
     ([layers, heads, rows] or [layers, rows] bool) holds. The template
     rows must be kept in every head. Row r of ``source`` is at
-    position r; ``theta`` is the rotation base (``p`` coders only)."""
+    position r; ``theta`` is the rotation base (``p`` coders only).
+    ``windows`` (``kvpath.layer_windows``) names the layers with a
+    sliding window: such a layer keeps the same rows in every head and
+    the store records their positions (``cell.pos.i``) and those of
+    the template rows (``fixed.pos``), which the reader's window
+    needs."""
     kbits, vbits = CODERS[coder]
     turn = coder in ROT_KEYS
     assert not turn or theta is not None, "a p coder needs the rotation base"
@@ -321,10 +331,16 @@ def cut(
         assert source.rows < 2**15, source.rows
         t["rope_theta"] = torch.tensor([theta], dtype=torch.float64)
     where = torch.arange(source.rows).expand(heads, -1)
+    if windows is not None and any(w is not None for w in windows):
+        t["fixed.pos"] = fixed.to(torch.int32)
     for i, (k, v) in enumerate(source.layers):
         k, v = k[0].cpu(), v[0].cpu()
         t[f"fixed.key.{i}"] = k[:, fixed].contiguous()
         t[f"fixed.value.{i}"] = v[:, fixed].contiguous()
+        if windows is not None and windows[i] is not None:
+            same = bool((cells[i] == cells[i][:1]).all())
+            assert same, f"layer {i}: a windowed layer keeps one row set"
+            t[f"cell.pos.{i}"] = cells[i][0].nonzero()[:, 0].to(torch.int32)
         for name, x, bits in (("key", k, kbits), ("value", v, vbits)):
             rows = name == "value" and coder in ROW_VALUES
             x = x[cells[i]]
@@ -346,17 +362,30 @@ def to_prefix(
     """The store as rows of equal count: template rows, then the cells
     of the head, then zero rows that the band closes. The count is
     that of the longest head of the store or, with ``layer_rows``, of
-    the longest head of each layer."""
+    the longest head of each layer. A layer whose cells carry
+    positions (``cell.pos.i``, a sliding layer) gets them as the
+    prefix's ``row_pos`` for that layer."""
     kbits, vbits = CODERS[coder]
     counts = t["counts"].long().cpu()
     layers, heads = counts.shape
     fixed = t["fixed.key.0"].shape[1]
     ones = torch.ones(heads, fixed, dtype=torch.bool)
-    pairs, band = [], []
+    pairs, band, row_pos = [], [], []
     for i in range(layers):
         most = int(counts[i].max() if layer_rows else counts.max())
         slot = torch.arange(most)[None] < counts[i][:, None]
         band.append(torch.cat([ones, slot], dim=1))
+        if f"cell.pos.{i}" in t:
+            cell = t[f"cell.pos.{i}"].long().cpu()
+            assert len(cell) == int(counts[i][0]) and bool(
+                (counts[i] == counts[i][0]).all()
+            )
+            pad = torch.full((most - len(cell),), -(10**9), dtype=torch.long)
+            row_pos.append(
+                torch.cat([t["fixed.pos"].long().cpu(), cell, pad]).to(device)
+            )
+        else:
+            row_pos.append(None)
         pair = []
         for name, bits in (("key", kbits), ("value", vbits)):
             head = t[f"fixed.{name}.{i}"].to(device=device, dtype=dtype)
@@ -379,7 +408,9 @@ def to_prefix(
         pairs.append(tuple(pair))
     if not layer_rows:
         band = torch.stack(band)
-    return K.Prefix(pairs, None, int(t["start"][0]), band=band)
+    if all(r is None for r in row_pos):
+        row_pos = None
+    return K.Prefix(pairs, None, int(t["start"][0]), band=band, row_pos=row_pos)
 
 
 def save(path: Path, t: dict, meta: dict) -> str:

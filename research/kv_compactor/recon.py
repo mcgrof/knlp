@@ -106,24 +106,67 @@ def rotate_half(x):
     return torch.cat((-b, a), dim=-1)
 
 
-def attention_scores(q, keys, n: int, scaling: float):
+def rotary_tables(cos, sin, head_dim):
+    """The rotary tables at the width of a head. Most readers hand
+    [b, t, d] tables with the frequencies repeated over both halves;
+    gpt-oss hands [b, t, d/2] tables and rotates the halves itself,
+    which is the same rotation once the tables are repeated."""
+    if cos.shape[-1] * 2 == head_dim:
+        cos, sin = torch.cat([cos, cos], -1), torch.cat([sin, sin], -1)
+    return cos, sin
+
+
+def rotate_queries(q, cos, sin):
+    """Rotary embedding of [b, heads, t, d] queries with [b, t, *] tables."""
+    cos, sin = rotary_tables(cos, sin, q.shape[-1])
+    return q * cos.unsqueeze(1) + rotate_half(q) * sin.unsqueeze(1)
+
+
+def visible_rows(total: int, t: int, window, device):
+    """[t, total] bool: which cached row each of the last t appended
+    tokens reads. Row r of the cache is at position r (the source rows
+    0..n-1, then the appended rows), so token i at row total - t + i
+    sees rows 0..total - t + i, and within ``window`` rows when the
+    layer has a sliding window."""
+    col = torch.arange(total, device=device)
+    row = torch.arange(total - t, total, device=device)
+    visible = col[None, :] <= row[:, None]
+    if window is not None:
+        visible &= (row[:, None] - col[None, :]) < window
+    return visible
+
+
+def softmax_rows(logits, sinks=None):
+    """Softmax over the last axis of [kv heads, groups, t, rows]
+    logits. With ``sinks`` ([query heads] learned logits, gpt-oss) a
+    sink column joins the normalization and is dropped after, as the
+    reader does."""
+    if sinks is None:
+        return torch.softmax(logits, dim=-1)
+    heads, groups, t = logits.shape[:3]
+    s = sinks.float().reshape(heads, groups, 1, 1).expand(-1, -1, t, 1)
+    joined = torch.cat([logits, s], dim=-1)
+    return torch.softmax(joined, dim=-1)[..., :-1]
+
+
+def attention_scores(q, keys, n: int, scaling: float, sinks=None, window=None):
     """Largest attention every source row receives.
 
     q: [query heads, t, d], the queries of the last t appended tokens;
     keys: [kv heads, n + m, d], the n source rows then the m >= t
     appended rows. Query heads 2k and 2k+1 read key-value head k (and
     so on for other group sizes). Appended token i sees the source and
-    appended rows 0..i. Returns [kv heads, n]."""
+    appended rows 0..i, within ``window`` rows on a sliding layer.
+    ``sinks`` are the reader's per-head sink logits, when it has them.
+    Returns [kv heads, n]."""
     heads, total, d = keys.shape
     t = q.shape[1]
     assert total >= n + t and q.shape[0] % heads == 0
     q = q.reshape(heads, -1, t, d).float()
     logits = torch.einsum("hgtd,hkd->hgtk", q, keys.float()) * scaling
-    col = torch.arange(total, device=q.device)
-    row = torch.arange(total - t, total, device=q.device)
-    visible = col[None, :] <= row[:, None]
+    visible = visible_rows(total, t, window, q.device)
     logits = logits.masked_fill(~visible, float("-inf"))
-    return torch.softmax(logits, dim=-1)[..., :n].amax(dim=(1, 2))
+    return softmax_rows(logits, sinks)[..., :n].amax(dim=(1, 2))
 
 
 @torch.no_grad()
@@ -159,9 +202,19 @@ def recon_queries(model, source: K.Prefix, ids):
         h, (cos, sin) = seen[i]
         q = a.q_proj(h).view(1, len(ids), -1, a.head_dim)
         q = (a.q_norm(q) if hasattr(a, "q_norm") else q).transpose(1, 2)
-        q = q * cos.unsqueeze(1) + rotate_half(q) * sin.unsqueeze(1)
+        q = rotate_queries(q, cos, sin)
         out.append((q[0], K._layer(cache, i)[0][0]))
     return out
+
+
+def attention_extras(model):
+    """Per layer, the sink logits and the sliding window that the
+    recomputed attention must honor; (None, None) on a plain reader."""
+    windows = K.layer_windows(model)
+    return [
+        (getattr(layer.self_attn, "sinks", None), windows[i])
+        for i, layer in enumerate(model.model.layers)
+    ]
 
 
 @torch.no_grad()
@@ -173,6 +226,7 @@ def recon_scores_chunked(model, source: K.Prefix, ids, chunk: int) -> torch.Tens
     the memory no longer grows with the square of the document."""
     n, dev = source.rows, model.device
     cache, seen, best = K.to_cache(source), {}, None
+    extras = attention_extras(model)
 
     def capture(i):
         def hook(module, args, kwargs):
@@ -208,9 +262,10 @@ def recon_scores_chunked(model, source: K.Prefix, ids, chunk: int) -> torch.Tens
                 h, (cos, sin) = seen[i]
                 q = a.q_proj(h).view(1, t, -1, a.head_dim)
                 q = (a.q_norm(q) if hasattr(a, "q_norm") else q).transpose(1, 2)
-                q = q * cos.unsqueeze(1) + rotate_half(q) * sin.unsqueeze(1)
+                q = rotate_queries(q, cos, sin)
                 keys = K._layer(cache, i)[0][0]
-                now.append(attention_scores(q[0], keys, n, a.scaling))
+                sinks, window = extras[i]
+                now.append(attention_scores(q[0], keys, n, a.scaling, sinks, window))
             now = torch.stack(now)
             best = now if best is None else torch.maximum(best, now)
     finally:
@@ -228,9 +283,11 @@ def recon_scores(model, source: K.Prefix, ids, chunk: int = 0) -> torch.Tensor:
         return recon_scores_chunked(model, source, ids, chunk)
     n = source.rows
     out = []
+    extras = attention_extras(model)
     for i, (q, keys) in enumerate(recon_queries(model, source, ids)):
         scaling = model.model.layers[i].self_attn.scaling
-        out.append(attention_scores(q, keys, n, scaling))
+        sinks, window = extras[i]
+        out.append(attention_scores(q, keys, n, scaling, sinks, window))
     return torch.stack(out).cpu()
 
 

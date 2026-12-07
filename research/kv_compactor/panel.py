@@ -44,6 +44,7 @@ import gc
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from contextlib import contextmanager
@@ -89,13 +90,30 @@ def think_kwargs(tok, think):
     ahead of the user turn, which would move the record and break the
     shared prefix that the cut and the panel rely on; so a Seed-OSS
     reader always gets the unlimited budget (-1) and the assistant turn
-    opens bare, whatever ``think`` says. Other readers get no argument."""
+    opens bare, whatever ``think`` says. gpt-oss has no thinking switch:
+    it takes ``reasoning_effort`` (medium here) and its harmony template
+    writes the current date into the system turn through
+    ``strftime_now``, which would change the template rows from one day
+    to the next; the date is pinned to 2026-12-07 by rendering a copy of
+    the template with the call replaced by that literal, so the cut and
+    every panel read share one prefix. Other readers get no argument."""
     name = (getattr(tok, "name_or_path", "") or "").lower()
     if "seed-oss" in name:
         return {"thinking_budget": -1}
     if "qwen3" in name:
         return {"enable_thinking": think}
+    if "gpt-oss" in name:
+        out = {"reasoning_effort": "medium"}
+        template = getattr(tok, "chat_template", None)
+        if template and "strftime_now(" in template:
+            out["chat_template"] = re.sub(
+                r'strftime_now\("[^"]*"\)', f'"{PINNED_DATE}"', template
+            )
+        return out
     return {}
+
+
+PINNED_DATE = "2026-12-07"
 
 
 def render(tok, record, body, think):
@@ -201,15 +219,38 @@ def to_device(prefix, device):
 
 
 def kv_bytes(model, rows):
-    """Bytes of ``rows`` rows of the reader's cache at 16 bits."""
+    """Bytes of ``rows`` rows of the reader's cache at 16 bits. A layer
+    with a sliding window of w rows holds at most w - 1 of them for the
+    tokens that follow: a longer prefix is not readable there, so it is
+    not counted."""
     c = model.config
     dim = getattr(c, "head_dim", c.hidden_size // c.num_attention_heads)
-    return rows * c.num_hidden_layers * c.num_key_value_heads * dim * 2 * 2
+    per_row = c.num_key_value_heads * dim * 2 * 2
+    held = sum(min(rows, w - 1) if w else rows for w in K.layer_windows(model))
+    return held * per_row
 
 
-def cond(layers, cells, heads):
-    """The grid rule that keeps ``cells`` cells in layers 0 to ``layers``."""
-    rows = cells // (heads * layers)
+def window_rows(model, n):
+    """Per layer, the [n] bool of the last w - 1 source rows that a
+    sliding layer of window w can still read after the source, or None
+    for a full-attention layer. These rows are the whole store of such
+    a layer: every other row is unreadable there, whatever its score."""
+    out = []
+    for w in K.layer_windows(model):
+        if w is None:
+            out.append(None)
+        else:
+            keep = torch.zeros(n, dtype=torch.bool)
+            keep[max(0, n - (w - 1)) :] = True
+            out.append(keep)
+    return out
+
+
+def cond(layers, cells, heads, full=None):
+    """The grid rule that keeps ``cells`` cells in layers 0 to ``layers``;
+    ``full`` is the number of those layers without a sliding window,
+    which alone take the grid's cells."""
+    rows = cells // (heads * (full or layers))
     return f"0-{layers}:{rows}@grid{heads}"
 
 
@@ -296,19 +337,19 @@ def hidden_scoring(model, fn):
             h.remove()
 
 
-def plus_attention(q, keys, n, scaling, hinv, wov):
+def plus_attention(q, keys, n, scaling, hinv, wov, sinks=None, window=None):
     """``recon.attention_scores`` with each weight multiplied by the
     norm of the source row's value output and divided by the norm of
-    the query's input, the KVzip+ factor |W_O v_i| / |h_j|."""
+    the query's input, the KVzip+ factor |W_O v_i| / |h_j|. ``sinks``
+    and ``window`` as there."""
     heads, total, d = keys.shape
     t = q.shape[1]
     assert total >= n + t and q.shape[0] % heads == 0
     q = q.reshape(heads, -1, t, d).float()
     logits = torch.einsum("hgtd,hkd->hgtk", q, keys.float()) * scaling
-    col = torch.arange(total, device=q.device)
-    row = torch.arange(total - t, total, device=q.device)
-    logits = logits.masked_fill(~(col[None, :] <= row[:, None]), float("-inf"))
-    p = torch.softmax(logits, dim=-1)[..., :n]
+    visible = C.visible_rows(total, t, window, q.device)
+    logits = logits.masked_fill(~visible, float("-inf"))
+    p = C.softmax_rows(logits, sinks)[..., :n]
     p = p * hinv[None, None, :, None]
     p = p * wov[:, :, None, :]
     return p.amax(dim=(1, 2))
@@ -331,6 +372,7 @@ def plus_scores(model, source, ids, chunk):
         w = torch.stack([(v[j // groups] @ wo[j]).norm(dim=-1) for j in range(nh)])
         wov.append(w.view(v.shape[0], groups, n))
     cache, seen, best = K.to_cache(source), {}, None
+    extras = C.attention_extras(model)
 
     def capture(i):
         def hook(module, args, kwargs):
@@ -368,10 +410,15 @@ def plus_scores(model, source, ids, chunk):
                 q = a.q_proj(h).view(1, t, -1, a.head_dim)
                 # Qwen3 norms the query per head; Seed-OSS has no norm
                 q = (a.q_norm(q) if hasattr(a, "q_norm") else q).transpose(1, 2)
-                q = q * cos.unsqueeze(1) + C.rotate_half(q) * sin.unsqueeze(1)
+                q = C.rotate_queries(q, cos, sin)
                 keys = K._layer(cache, i)[0][0]
                 hinv = 1 / h[0].float().norm(dim=-1)
-                now.append(plus_attention(q[0], keys, n, a.scaling, hinv, wov[i]))
+                sinks, window = extras[i]
+                now.append(
+                    plus_attention(
+                        q[0], keys, n, a.scaling, hinv, wov[i], sinks, window
+                    )
+                )
             now = torch.stack(now)
             best = now if best is None else torch.maximum(best, now)
     finally:
@@ -546,6 +593,7 @@ def cmd_cut(args):
         else ""
     )
     cuts = [int(x) for x in args.layer_cuts.split(",") if x]
+    windows = K.layer_windows(model)
     for p in patients(args.data, args.patients.split(), args.max_q):
         bodies = [ev.user_prompt(q) for q in p.questions]
         block, protected, conts, source, scores, secs = source_and_scores(
@@ -558,6 +606,14 @@ def cmd_cut(args):
             weights=weights,
             window=args.window,
         )
+        # a sliding layer stores exactly the rows its window still reads
+        # after the source; its cells take no part in the scored grid
+        wrows = window_rows(model, len(block))
+        for i, keep_i in enumerate(wrows):
+            if keep_i is not None:
+                scores[i] = float("-inf")
+        prot = torch.zeros(len(block), dtype=torch.bool)
+        prot[torch.tensor(sorted(protected))] = True
         if carts:
             n = cart_tokens(carts[p.patient_id])
         else:
@@ -641,10 +697,14 @@ def cmd_cut(args):
             # set the cell count from the bytes of a first cut, then
             # correct it from the bytes of the last one
             cells, size = 100_000, None
+            full = sum(1 for w in windows[:layers] if w is None)
             for _ in range(4):
-                c = cond(layers, cells, heads)
+                c = cond(layers, cells, heads, full)
                 keep = C.cond_mask(c, scores, protected)
-                t = H.cut(source, keep, protected, coder)
+                for i, keep_i in enumerate(wrows[:layers]):
+                    if keep_i is not None:
+                        keep[i] = (keep_i | prot)[None].expand(heads, -1)
+                t = H.cut(source, keep, protected, coder, windows=windows)
                 size = sum(v.numel() * v.element_size() for v in t.values())
                 if 0.98 * target <= size <= 0.995 * target:
                     break
@@ -668,6 +728,9 @@ def cmd_cut(args):
             # and the batch sampler reads the store as one prompt alone does
             masked = K.Prefix(source.layers, None, source.start, band=keep)
             prefix = H.to_prefix(t, coder, model.device, layer_rows=True)
+            assert prefix.row_pos is None or len(prefix.row_pos) == len(
+                prefix.layers
+            ), "row positions per layer"
             got = entry["files"][f"L{layers}"]
             same, worst = [], 0.0
             for ids in conts[:2]:
@@ -713,14 +776,19 @@ def cmd_cut(args):
 
 
 @contextmanager
-def batch_mask(model, bands, state):
+def batch_mask(model, bands, state, row_pos=None):
     """Attention masks for a batch that reads one prefix. ``bands`` holds
     a [key-value heads, rows] bool tensor for each layer (the prefix
     rows that the layer reads in each head). ``state["keep"]`` is the
     [batch, columns] bool of the rows after the prefix that are real
-    tokens, through the tokens of this step."""
+    tokens, through the tokens of this step; ``state["pos"]`` their
+    logical positions. On a reader with sliding layers, ``row_pos``
+    gives the logical position of every prefix row of such a layer
+    ([rows], or None for positions 0..rows-1), and a row or a column is
+    read only within the window of the query's position."""
     heads = model.config.num_attention_heads
     cols = [b.repeat_interleave(heads // b.shape[0], 0) for b in bands]
+    windows = K.layer_windows(model)
 
     def hook(i):
         def fn(module, args, kwargs):
@@ -731,6 +799,19 @@ def batch_mask(model, bands, state):
             later = torch.ones(t, s, dtype=torch.bool, device=h.device).tril(s - t)
             after = (keep[:, None, None, :] & later[None, None]).expand(b, heads, t, s)
             before = cols[i][None, :, None, :].expand(b, heads, t, -1)
+            w = windows[i]
+            if w is not None:
+                pos = state["pos"].to(h.device)
+                qpos = pos[:, -t:]
+                rp = None if row_pos is None else row_pos[i]
+                if rp is None:
+                    rp = torch.arange(before.shape[-1], device=h.device)
+                near_old = (
+                    qpos[:, None, :, None] - rp.to(h.device)[None, None, None, :]
+                ) < w
+                near_new = (qpos[:, None, :, None] - pos[:, None, None, :]) < w
+                before = before & near_old
+                after = after & near_new
             ok = torch.cat([before, after], dim=-1)
             mask = torch.zeros(ok.shape, dtype=h.dtype, device=h.device)
             kwargs["attention_mask"] = mask.masked_fill_(~ok, torch.finfo(h.dtype).min)
@@ -750,10 +831,12 @@ def batch_mask(model, bands, state):
 
 
 def prefix_bands(model, prefix):
+    """The per-layer bands, the continuation start and the per-layer
+    row positions (None when the prefix carries none) of a prefix."""
     if prefix is None:
         kv = model.config.num_key_value_heads
         empty = torch.ones(kv, 0, dtype=torch.bool, device=model.device)
-        return [empty] * model.config.num_hidden_layers, 0
+        return [empty] * model.config.num_hidden_layers, 0, None
     out = []
     for i, (k, _) in enumerate(prefix.layers):
         band = prefix.band[i] if isinstance(prefix.band, list) else None
@@ -761,7 +844,7 @@ def prefix_bands(model, prefix):
             band = torch.ones(k.shape[1], k.shape[2], dtype=torch.bool)
         assert band.shape == (k.shape[1], k.shape[2]), (i, band.shape, k.shape)
         out.append(band.to(model.device))
-    return out, prefix.start
+    return out, prefix.start, prefix.row_pos
 
 
 def draw(probs, gen, top_k, top_p):
@@ -796,7 +879,7 @@ def sample(
     from transformers import DynamicCache
 
     dev = model.device
-    bands, start = prefix_bands(model, prefix)
+    bands, start, row_pos = prefix_bands(model, prefix)
     b, width = len(prompts), max(len(p) for p in prompts)
     cache = DynamicCache()
     if prefix is not None:
@@ -817,9 +900,9 @@ def sample(
         keep[j, pad:] = True
     nxt = torch.tensor([start + len(p) for p in prompts], device=dev)
     gens = [torch.Generator().manual_seed(int(s)) for s in seeds]
-    state = {"keep": keep}
+    state = {"keep": keep, "pos": pos.clone()}
     done, got = [False] * b, [[] for _ in prompts]
-    with batch_mask(model, bands, state):
+    with batch_mask(model, bands, state, row_pos):
         for _ in range(cap):
             n = x.shape[1]
             logits = model(
@@ -851,6 +934,7 @@ def sample(
             nxt = nxt + 1
             alive = torch.tensor([not d for d in done], device=dev)[:, None]
             state["keep"] = torch.cat([state["keep"], alive], dim=1)
+            state["pos"] = torch.cat([state["pos"], pos], dim=1)
     return got
 
 
