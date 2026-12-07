@@ -41,6 +41,8 @@ import re
 import time
 from pathlib import Path
 
+import os
+
 import torch
 import torch.nn.functional as F
 
@@ -51,12 +53,28 @@ from .qualify import chat, system_block
 MAX_NEW = 32
 
 
+def attn_implementation(name, revision):
+    """The attention kernel the reader runs under. ``KV_ATTN_IMPL`` sets
+    it; otherwise gpt-oss gets eager attention, the one kernel of its
+    release that takes the per-layer float masks the store builds and
+    carries the sink logits, and other readers keep their default."""
+    from transformers import AutoConfig
+
+    forced = os.environ.get("KV_ATTN_IMPL")
+    if forced:
+        return forced
+    kind = AutoConfig.from_pretrained(name, revision=revision).model_type
+    return "eager" if kind == "gpt_oss" else None
+
+
 def load_reader(name, revision, device):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(name, revision=revision)
+    impl = attn_implementation(name, revision)
+    kwargs = {"attn_implementation": impl} if impl else {}
     model = AutoModelForCausalLM.from_pretrained(
-        name, revision=revision, dtype=torch.bfloat16
+        name, revision=revision, dtype=torch.bfloat16, **kwargs
     ).to(device)
     model.eval()
     model.requires_grad_(False)
