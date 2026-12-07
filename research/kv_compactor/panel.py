@@ -230,6 +230,20 @@ def kv_bytes(model, rows):
     return held * per_row
 
 
+def fixed_bytes(t, windowed):
+    """Bytes of a store's tensors that no budget can move on a reader
+    with sliding windows: the template rows of every layer and every
+    tensor of the windowed layers (their window rows, scales and
+    positions)."""
+    tails = tuple(f".{i}" for i in windowed)
+    return sum(
+        v.numel() * v.element_size()
+        for k, v in t.items()
+        if k.startswith("fixed.")
+        or (tails and k.endswith(tails) and k.split(".")[0] in ("key", "value", "cell"))
+    )
+
+
 def window_rows(model, n):
     """Per layer, the [n] bool of the last w - 1 source rows that a
     sliding layer of window w can still read after the source, or None
@@ -701,7 +715,16 @@ def cmd_cut(args):
             # correct it from the bytes of the last one
             cells, size = 100_000, None
             full = sum(1 for w in windows[:layers] if w is None)
-            for _ in range(4):
+            # On a reader with sliding windows the template rows (kept at
+            # 16 bits in every layer) and the window rows of the sliding
+            # layers are a fixed cost that the small rows of such a
+            # reader cannot absorb inside a cartridge-sized budget (on
+            # gpt-oss-20b 116 template rows over 24 layers are 5.7 MB
+            # against a 14.6 MB reference). The budget then buys the
+            # scored cells, and the fixed part is reported beside it.
+            # Readers without windows keep everything inside the budget.
+            windowed = [i for i in range(layers) if windows[i] is not None]
+            for _ in range(5):
                 c = cond(layers, cells, heads, full)
                 keep = C.cond_mask(c, scores, protected)
                 for i, keep_i in enumerate(wrows[:layers]):
@@ -709,20 +732,35 @@ def cmd_cut(args):
                         keep[i] = (keep_i | prot)[None].expand(heads, -1)
                 t = H.cut(source, keep, protected, coder, windows=windows)
                 size = sum(v.numel() * v.element_size() for v in t.values())
-                if 0.98 * target <= size <= 0.995 * target:
+                over = fixed_bytes(t, windowed) if windowed else 0
+                scored_b = size - over
+                if 0.98 * target <= scored_b <= 0.995 * target:
                     break
                 per = H.cell_bytes(t) / int(t["counts"].sum())
-                cells += int((0.99 * target - size) / per)
+                cells += int((0.99 * target - scored_b) / per)
+                assert cells > heads * max(full, 1), (
+                    f"{p.patient_id}: the budget {target} leaves no room for scored "
+                    f"cells beside {over} fixed bytes"
+                )
             path = root / p.patient_id / f"L{layers}.{coder}.safetensors"
             path.parent.mkdir(exist_ok=True)
             digest = H.save(path, t, {"condition": c, "coder": coder})
             size = path.stat().st_size
-            assert 0.97 * target <= size <= target, (p.patient_id, layers, size, target)
+            scored_b = size - over
+            assert 0.97 * target <= scored_b <= target, (
+                p.patient_id,
+                layers,
+                scored_b,
+                over,
+                target,
+            )
             entry["files"][f"L{layers}"] = {
                 "file": str(path.relative_to(root)),
                 "condition": c,
                 "sha256": digest,
                 "file_bytes": size,
+                "fixed_bytes": over,
+                "scored_bytes": scored_b,
                 "head_cells": int(t["counts"].sum()),
                 "largest_head": int(t["counts"].max()),
                 "layer_cells": t["counts"].sum(1).tolist(),
@@ -759,6 +797,10 @@ def cmd_cut(args):
                 c,
                 "bytes",
                 size,
+                "scored",
+                scored_b,
+                "fixed",
+                over,
                 "of",
                 target,
                 "cells",
