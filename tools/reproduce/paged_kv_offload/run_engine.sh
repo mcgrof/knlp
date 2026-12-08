@@ -64,6 +64,18 @@
 #   PKV_EXTRA="tail half"  more passes after the resume: a different
 #                     closing question, and a prompt that shares only
 #                     the first half of the stored prefix
+#   PKV_WORKLOAD=SCRIPT  run SCRIPT OUTDIR in place of the two passes,
+#                     against the running server. The script finds the
+#                     server in PKV_BASE, the model in PKV_MODEL_NAME,
+#                     the cache directory in PKV_CACHE_DIR, whether a
+#                     drain of the page cache is due in PKV_DRAIN, the
+#                     process IDs in PKV_SERVER_PID and PKV_FRONT_PID
+#                     and the metrics pages in PKV_METRICS_URLS.
+#                     run_overlap.sh uses this.
+#   PKV_TRACERS=all|device|none  the tracers that run (default all)
+#   PKV_FRONT_ARGS, PKV_SGLANG_ARGS  extra flags for the vLLM process
+#                     of an lmcache-* configuration, and for any
+#                     sglang-* configuration
 # Needs passwordless sudo for the two tracers only.
 #
 # Required environment:
@@ -93,7 +105,8 @@ need() {  # need VAR WHAT: stop when a required variable is not set
   [ -n "${!1:-}" ] || { echo "$(basename "$0"): set $1 ($2)" >&2; exit 2; }
 }
 need PKV_ROOT "the work directory on the drive under test"
-need PKV_TRACER_DIR "a built checkout of the ebpf-syscall tracers"
+TRACERS=${PKV_TRACERS:-all}
+[ "$TRACERS" = none ] || need PKV_TRACER_DIR "a built checkout of the ebpf-syscall tracers"
 need PKV_CLIENT_PY "a Python that has the requests package"
 case $CONFIG in
   max-*)        need PKV_ENV_MAX "the Python environment of Modular MAX" ;;
@@ -105,10 +118,10 @@ case $CONFIG in
   *) echo "unknown configuration $CONFIG" >&2; exit 2 ;;
 esac
 ROOT=$PKV_ROOT
-TR=$PKV_TRACER_DIR
+TR=${PKV_TRACER_DIR:-}
 CLIENT_PY=$PKV_CLIENT_PY
 [ -d "$ROOT" ] || { echo "$(basename "$0"): PKV_ROOT is not a directory" >&2; exit 2; }
-[ -x "$TR/nvme_tp_monitor" ] && [ -x "$TR/syscall_monitor" ] || {
+[ "$TRACERS" = none ] || { [ -x "$TR/nvme_tp_monitor" ] && [ -x "$TR/syscall_monitor" ]; } || {
   echo "$(basename "$0"): PKV_TRACER_DIR has no built nvme_tp_monitor and syscall_monitor" >&2; exit 2; }
 "$CLIENT_PY" -c 'import requests' 2> /dev/null || {
   echo "$(basename "$0"): PKV_CLIENT_PY cannot import requests" >&2; exit 2; }
@@ -190,6 +203,7 @@ case $CONFIG in
     FRONT=("$VENV/bin/vllm" serve "$MODEL" --port "$PORT" --max-model-len $MAXLEN
            --kv-cache-memory-bytes $((GPU_KV_GIB * 1024 * 1024 * 1024))
            --kv-transfer-config "{\"kv_connector\":\"LMCacheMPConnector\",\"kv_role\":\"kv_both\",\"kv_connector_extra_config\":{\"lmcache.mp.port\":$LPORT}}")
+    [ -n "${PKV_FRONT_ARGS:-}" ] && FRONT+=($PKV_FRONT_ARGS)
     VERSION=$("$VENV/bin/python" -c 'import vllm,importlib.metadata as m;print("vllm",vllm.__version__,"lmcache",m.version("lmcache"))' 2>&1 | tail -1)
     ;;
   sglang-*|sglangmain-*)
@@ -240,6 +254,7 @@ case $CONFIG in
         ;;
       *) echo "unknown configuration $CONFIG"; exit 2 ;;
     esac
+    [ -n "${PKV_SGLANG_ARGS:-}" ] && CMD+=($PKV_SGLANG_ARGS)
     VERSION=$("$VENV/bin/python" -c 'import sglang;print("sglang",sglang.__version__)' 2>&1 | tail -1)
     ;;
   *) echo "unknown configuration $CONFIG"; exit 2 ;;
@@ -251,7 +266,7 @@ esac
   printf 'command='; printf '%q ' "${CMD[@]}"; echo
   [ ${#FRONT[@]} -gt 0 ] && { printf 'front_command='; printf '%q ' "${FRONT[@]}"; echo; }
   date -u +%FT%TZ; uname -r
-  echo "tracer_commit=$(git -C "$TR" rev-parse HEAD 2>/dev/null || echo "not a git checkout")"
+  echo "tracers=$TRACERS tracer_commit=$(git -C "$TR" rev-parse HEAD 2>/dev/null || echo "not a git checkout")"
   findmnt -no SOURCE,FSTYPE,OPTIONS -T "$ROOT"
   for f in max_hw_sectors_kb max_sectors_kb max_segments logical_block_size physical_block_size write_cache nr_requests scheduler; do
     echo "queue/$f=$(cat /sys/block/$DISK/queue/$f)"
@@ -260,8 +275,11 @@ esac
   free -g | sed -n 2p
 } > "$OUT/meta.txt" 2>&1
 
-sudo -n "$TR/nvme_tp_monitor" --disk "$DISK" --jsonl "$OUT/nvme.jsonl" 2> "$OUT/nvme_tp.err" &
-NV=$!
+NV=; SC=
+if [ "$TRACERS" != none ]; then
+  sudo -n "$TR/nvme_tp_monitor" --disk "$DISK" --jsonl "$OUT/nvme.jsonl" 2> "$OUT/nvme_tp.err" &
+  NV=$!
+fi
 # The server starts stopped, the syscall tracer attaches to its process
 # ID, and only then does the server run. A tracer attached later would
 # miss worker processes the server had already forked.
@@ -272,8 +290,10 @@ SHM_BEFORE=$(ls /dev/shm/vllm_offload_*.mmap 2>/dev/null | sort)
 bash -c 'kill -STOP $$; exec "$@"' _ "${CMD[@]}" > "$OUT/server.log" 2>&1 &
 SRV=$!
 sleep 1
-sudo -n "$TR/syscall_monitor" --pid "$SRV" --jsonl-out "$OUT/syscalls.jsonl" --quiet 2> "$OUT/syscall.err" &
-SC=$!
+if [ "$TRACERS" = all ]; then
+  sudo -n "$TR/syscall_monitor" --pid "$SRV" --jsonl-out "$OUT/syscalls.jsonl" --quiet 2> "$OUT/syscall.err" &
+  SC=$!
+fi
 sleep 4
 kill -CONT "$SRV"
 FR=
@@ -302,6 +322,18 @@ client() {
 }
 
 RC=1
+if [ $ok = 1 ] && [ -n "${PKV_WORKLOAD:-}" ]; then
+  # Another workload against this server, in place of the two passes.
+  export PKV_BASE="http://127.0.0.1:$PORT" PKV_MODEL_NAME="$MODEL" PKV_CACHE_DIR="$CACHE"
+  export PKV_DRAIN=$DRAIN PKV_SERVER_PID=$SRV PKV_FRONT_PID=$FR
+  export PKV_METRICS_URLS="engine=http://127.0.0.1:$PORT/metrics${LHTTP:+ lmcache=http://127.0.0.1:$LHTTP/metrics}"
+  phase workload_start
+  "$PKV_WORKLOAD" "$OUT" >> "$OUT/workload.log" 2>&1; RC=$?
+  phase workload_end
+  curl -s "http://127.0.0.1:$PORT/metrics" > "$OUT/metrics.txt" 2>/dev/null
+  [ -n "${LHTTP:-}" ] && curl -s "http://127.0.0.1:$LHTTP/metrics" > "$OUT/lmcache_metrics.txt" 2>/dev/null
+  ok=0
+fi
 if [ $ok = 1 ] && [ -n "${PKV_GROW_TURNS:-}" ]; then
   # Growing multi-turn sessions; the client marks one phase per turn.
   "$CLIENT_PY" "$H/session_client.py" \
@@ -374,8 +406,8 @@ kill -INT "$SRV" 2>/dev/null
 for i in $(seq 1 45); do kill -0 "$SRV" 2>/dev/null || break; sleep 1; done
 pkill -KILL -P "$SRV" 2>/dev/null; kill -KILL "$SRV" 2>/dev/null
 sleep 8
-sudo -n kill -INT "$SC" "$NV" 2>/dev/null
-wait "$SC" "$NV" 2>/dev/null
+[ -n "$SC$NV" ] && sudo -n kill -INT $SC $NV 2>/dev/null
+[ -n "$SC$NV" ] && wait $SC $NV 2>/dev/null
 sudo -n chown "$(id -un):$(id -gn)" "$OUT"/*.jsonl 2>/dev/null
 python3 "$H/analyze_run.py" "$OUT" > "$OUT/summary.json" 2> "$OUT/analyze.err"
 for f in $(comm -13 <(echo "$SHM_BEFORE") <(ls /dev/shm/vllm_offload_*.mmap 2>/dev/null | sort)); do
