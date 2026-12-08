@@ -1863,6 +1863,57 @@
             not establish a break-even read count.
           </p>
         </div>
+        <details id="ssd-serving">
+          <summary>Serving the whole record from SSD instead (MFlashKV), modeled</summary>
+          <p>
+            MFlashKV (MiniMax, December 2026, MIT code) keeps a session&rsquo;s
+            whole KV history on an NVMe SSD pool and serves MiniMax-M4&rsquo;s
+            block-sparse attention from it. An indexer trained into the model
+            picks 128 blocks of 16 tokens per query two layers ahead, a
+            compressed index and a recently-used pool stay in GPU memory, and
+            GPU warps fetch the missing 4 KiB blocks over RoCE with no CPU on
+            the path. It is not a compression method, and only its transport
+            is released. On a dense reader such as Qwen3-14B it is therefore
+            not a quality point: given the whole record the reader scores the
+            whole record&rsquo;s 87.3% wherever the bytes rest. It is a
+            serving-cost point.
+          </p>
+          <div aria-label="Modeled restore cost per turn on Qwen3-14B" class="table-scroll" role="region" tabindex="0">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Qwen3-14B, patient 01</th>
+                  <th scope="col">Accuracy</th>
+                  <th scope="col">In GPU memory while decoding</th>
+                  <th scope="col">Restore per turn, 8 remote SSDs / 1 SSD</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><th scope="row">Whole record, prefilled</th><td>87.3%</td><td>2.01 GB</td><td>prefill, 0.5 to 0.9 s on one H100</td></tr>
+                <tr><th scope="row">Whole record on SSD, MFlashKV transport</th><td>87.3%</td><td>2.01 GB</td><td>17 ms / 138 ms</td></tr>
+                <tr><th scope="row">KVzip+ store · K8/V4 · 77% budget, on SSD</th><td>87.1%</td><td>77.5 MB</td><td>0.7 ms / 5.3 ms</td></tr>
+                <tr><th scope="row">Cartridge · K16/V16, on SSD</th><td>75.2%</td><td>100.8 MB</td><td>0.9 ms / 6.9 ms</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>
+            The rates are the paper&rsquo;s measured transport rates, about 115
+            GB/s over eight remote SSDs and 14.6 GB/s over one. Per turn, SSD
+            beats prefill for every row. Between decode steps the record cannot
+            stay on SSD on a dense reader: it reads 50 MB per layer per step,
+            3.4 ms over one SSD, against a window of about 0.33 ms per layer at
+            the H100&rsquo;s bandwidth floor for a 14B step at batch 8. The
+            store reads 1.8 MB per layer and fits. MFlashKV&rsquo;s own
+            per-query read is 0.5 MB per layer, 96 times less than the dense
+            need, which is what its trained sparse selection buys on its own
+            model. These numbers are modeled from the paper and this
+            page&rsquo;s measurements, added December 7, 2026, and not measured
+            here; a measurement needs a Hopper GPU with a DOCA RoCE NIC and a
+            second host with a dedicated SSD under the MFlashKV kernel module.
+            Code and paper: the
+            <a href="https://github.com/MiniMax-AI/MFlashKV">MFlashKV repository</a>.
+          </p>
+        </details>
       </section>
       <section id="method">
         <h2>The experiment behind the numbers.</h2>
@@ -2077,7 +2128,8 @@
           ><a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale</a
           ><a href="https://arxiv.org/abs/2505.23416">KVzip</a
           ><a href="https://arxiv.org/abs/2601.17668">Fast KVzip</a
-          ><a href="https://arxiv.org/abs/2601.07891">KVzap</a>
+          ><a href="https://arxiv.org/abs/2601.07891">KVzap</a
+          ><a href="https://github.com/MiniMax-AI/MFlashKV">MFlashKV</a>
         </div>
       </section>
       <footer>
