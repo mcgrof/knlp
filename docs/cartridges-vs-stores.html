@@ -1,2154 +1,1152 @@
 <!doctype html>
-
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta content="width=device-width, initial-scale=1" name="viewport" />
-    <title>Cartridges vs. stores: what the measurements show | knlp</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#10151e" />
+    <title>Cartridges vs. Stores: Does Training Pay Off? | knlp</title>
     <meta
-      content="Compare trained document memory with selected cache cells encoded using 8-bit keys and 4-bit values. Plain-language explanations of KVzip, KVzip+, the coder and the measured results."
       name="description"
+      content="A plain-language comparison of trained memory and selected, compressed KV memory. See accuracy at each memory budget, the build work, and what the experiments actually establish."
     />
-    <link href="https://knlp.io/cartridges-vs-stores.html" rel="canonical" />
-    <link href="https://fonts.googleapis.com" rel="preconnect" />
-    <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
-    <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap"
-      rel="stylesheet"
-    />
-    <style>
-      :root {
-        color-scheme: dark;
-        --bg: #0b1118;
-        --panel: #121d28;
-        --line: #2c3c4c;
-        --ink: #eef3f8;
-        --muted: #adbdcc;
-        --green: #65e0b0;
-        --amber: #f3ba78;
-        --violet: #bba5ff;
-        --blue: #9ccaff;
-      }
-      * {
-        box-sizing: border-box;
-      }
-      html {
-        scroll-behavior: smooth;
-        scroll-padding-top: 90px;
-      }
-      body {
-        margin: 0;
-        background: var(--bg);
-        color: var(--ink);
-        font:
-          17px/1.65 "IBM Plex Sans",
-          system-ui,
-          sans-serif;
-      }
-      a {
-        color: var(--blue);
-        text-underline-offset: 4px;
-      }
-      a:hover {
-        color: white;
-      }
-      a:focus-visible,
-      summary:focus-visible,
-      [tabindex]:focus-visible {
-        outline: 3px solid var(--green);
-        outline-offset: 5px;
-      }
-      p {
-        margin: 0 0 1.1rem;
-      }
-      h1,
-      h2,
-      h3 {
-        line-height: 1.15;
-        letter-spacing: -0.035em;
-        margin: 0 0 1rem;
-      }
-      h1 {
-        font-size: clamp(2.5rem, 5vw, 4.6rem);
-        max-width: 950px;
-        font-weight: 600;
-      }
-      h2 {
-        font-size: clamp(1.8rem, 3vw, 2.7rem);
-        font-weight: 500;
-      }
-      h3 {
-        font-size: 1.4rem;
-        font-weight: 500;
-      }
-      strong {
-        font-weight: 600;
-      }
-      .wrap {
-        max-width: 1160px;
-        margin: auto;
-        padding: 0 30px;
-      }
-      .topbar {
-        border-bottom: 1px solid var(--line);
-      }
-      .topbar .wrap {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 20px;
-        min-height: 72px;
-      }
-      .brand {
-        font-weight: 600;
-        color: var(--ink);
-        font-size: 1.35rem;
-        text-decoration: none;
-      }
-      .toplinks {
-        display: flex;
-        gap: 24px;
-        font-size: 0.9rem;
-      }
-      .eyebrow {
-        font-size: 0.85rem;
-        letter-spacing: 0.13em;
-        text-transform: uppercase;
-        color: var(--green);
-        margin-bottom: 22px;
-      }
-      .hero {
-        padding: 66px 0 36px;
-      }
-      .lead {
-        font-size: 1.25rem;
-        max-width: 830px;
-        color: var(--muted);
-        line-height: 1.6;
-      }
-      .scope {
-        color: var(--muted);
-        font-size: 0.9rem;
-      }
-      .summary {
-        display: grid;
-        grid-template-columns: 1.15fr 1fr;
-        gap: 40px;
-        border: 1px solid var(--line);
-        border-top: 3px solid var(--green);
-        background: var(--panel);
-        padding: 32px;
-        margin-top: 35px;
-        border-radius: 4px;
-      }
-      .summary h2 {
-        font-size: 1.7rem;
-      }
-      .summary .metric {
-        font-size: 3.5rem;
-        letter-spacing: -0.05em;
-        line-height: 1.1;
-        color: var(--green);
-      }
-      .small {
-        font-size: 0.9rem;
-        color: var(--muted);
-      }
-      .barrow {
-        margin: 15px 0;
-      }
-      .barlabel {
-        display: flex;
-        justify-content: space-between;
-        gap: 15px;
-        margin-bottom: 7px;
-        font-size: 0.95rem;
-      }
-      .track {
-        height: 12px;
-        background: #263542;
-        border-radius: 2px;
-      }
-      .bar {
-        height: 100%;
-        background: var(--green);
-        border-radius: 2px;
-      }
-      .bar.cart {
-        background: var(--amber);
-      }
-      .bar.full {
-        background: #b6c6d7;
-      }
-      .legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 9px 22px;
-        font-size: 0.85rem;
-        color: var(--muted);
-        margin: 20px 0;
-      }
-      .key {
-        display: inline-block;
-        width: 10px;
-        height: 10px;
-        margin-right: 7px;
-        background: var(--green);
-        border-radius: 50%;
-      }
-      .key.cart {
-        background: var(--amber);
-        border-radius: 0;
-      }
-      .key.coded {
-        background: var(--violet);
-        border-radius: 0;
-      }
-      .subnav {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px 24px;
-        padding: 20px 0;
-        border-bottom: 1px solid var(--line);
-        margin-bottom: 58px;
-      }
-      .subnav a {
-        font-size: 0.95rem;
-        text-decoration: none;
-        color: var(--muted);
-      }
-      section {
-        margin-bottom: 66px;
-      }
-      .intro {
-        max-width: 800px;
-        color: var(--muted);
-      }
-      .duo {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 24px;
-      }
-      .definition {
-        border-left: 2px solid var(--line);
-        padding: 3px 24px;
-      }
-      .definition p {
-        color: var(--muted);
-        margin: 0;
-      }
-      .plot {
-        background: var(--panel);
-        border: 1px solid var(--line);
-        padding: 25px;
-        border-radius: 4px;
-      }
-      .plot h3 {
-        margin-bottom: 7px;
-      }
-      .plot svg {
-        width: 100%;
-        height: auto;
-        display: block;
-        margin: 18px 0;
-      }
-      svg text {
-        font:
-          16px system-ui,
-          sans-serif;
-        fill: var(--muted);
-      }
-      .gridline {
-        stroke: #2c3c4c;
-        stroke-width: 1;
-      }
-      .reference {
-        stroke: #718598;
-        stroke-width: 1;
-        stroke-dasharray: 5 5;
-      }
-      .store-line {
-        fill: none;
-        stroke: var(--green);
-        stroke-width: 3;
-      }
-      .store-dot {
-        fill: var(--green);
-        stroke: var(--panel);
-        stroke-width: 2;
-      }
-      .cart-dot {
-        fill: var(--amber);
-      }
-      .coded-dot {
-        fill: var(--violet);
-      }
-      .plot .finding {
-        font-size: 1rem;
-        line-height: 1.6;
-        min-height: 100px;
-      }
-      .tag {
-        font-size: 0.85rem;
-        display: inline-block;
-        color: var(--green);
-        margin-bottom: 12px;
-      }
-      .tag.caution {
-        color: var(--amber);
-      }
-      .note {
-        border-left: 3px solid var(--amber);
-        padding: 6px 22px;
-        margin: 26px 0;
-        color: var(--muted);
-      }
-      .note p:last-child {
-        margin: 0;
-      }
-      details {
-        border-top: 1px solid var(--line);
-        margin-top: 24px;
-        padding-top: 18px;
-      }
-      summary {
-        cursor: pointer;
-        font-size: 1rem;
-        font-weight: 500;
-        padding: 4px 0 13px;
-      }
-      details p {
-        color: var(--muted);
-      }
-      .table-scroll {
-        overflow-x: auto;
-        margin: 10px 0 22px;
-        max-width: 100%;
-      }
-      table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 0.9rem;
-        font-variant-numeric: tabular-nums;
-      }
-      th,
-      td {
-        padding: 13px 14px;
-        border-bottom: 1px solid var(--line);
-        text-align: left;
-        vertical-align: top;
-      }
-      thead th {
-        font-weight: 500;
-        color: var(--muted);
-        font-size: 0.85rem;
-      }
-      tbody th {
-        font-weight: 400;
-        min-width: 190px;
-      }
-      td {
-        white-space: nowrap;
-      }
-      tbody tr:hover {
-        background: #172430;
-      }
-      .muted {
-        color: var(--muted);
-      }
-      .costs {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 24px;
-        margin: 25px 0;
-      }
-      .cost {
-        padding: 27px 30px;
-        background: var(--panel);
-        border: 1px solid var(--line);
-        border-radius: 4px;
-      }
-      .cost .big {
-        font-size: 2.9rem;
-        line-height: 1.2;
-        letter-spacing: -0.04em;
-        color: var(--green);
-        margin: 10px 0;
-      }
-      .cost.cart .big {
-        color: var(--amber);
-      }
-      .method-grid {
-        display: grid;
-        grid-template-columns: 180px 1fr;
-        gap: 0;
-        margin: 25px 0;
-      }
-      .method-grid dt,
-      .method-grid dd {
-        border-bottom: 1px solid var(--line);
-        padding: 15px 0;
-        margin: 0;
-      }
-      .method-grid dt {
-        color: var(--muted);
-      }
-      .method-grid dd {
-        padding-left: 22px;
-      }
-      ul {
-        padding-left: 24px;
-        color: var(--muted);
-      }
-      li {
-        margin-bottom: 12px;
-      }
-      .links {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 12px 26px;
-      }
-      .download {
-        display: inline-block;
-        padding: 10px 16px;
-        border: 1px solid var(--line);
-        border-radius: 4px;
-        text-decoration: none;
-        margin: 8px 0;
-      }
-      footer {
-        padding: 30px 0 45px;
-        border-top: 1px solid var(--line);
-        font-size: 0.9rem;
-        color: var(--muted);
-      }
-      .skip {
-        position: absolute;
-        left: -9999px;
-      }
-      .skip:focus {
-        left: 20px;
-        top: 10px;
-        background: var(--bg);
-        padding: 12px;
-        z-index: 10;
-      }
-      .anchor {
-        scroll-margin-top: 40px;
-      }
-      .audit-table td {
-        white-space: normal;
-      }
-      code {
-        font-size: 0.85em;
-        overflow-wrap: anywhere;
-      }
-      @media (max-width: 760px) {
-        svg text {
-          font-size: 24px;
-        }
-        .wrap {
-          padding: 0 20px;
-        }
-        .hero {
-          padding-top: 38px;
-        }
-        .toplinks {
-          gap: 15px;
-          font-size: 0.85rem;
-        }
-        .toplinks a:last-child {
-          display: none;
-        }
-        .summary,
-        .duo,
-        .costs {
-          grid-template-columns: 1fr;
-        }
-        .summary {
-          padding: 24px;
-          gap: 20px;
-        }
-        .summary .metric {
-          font-size: 3rem;
-        }
-        .plot {
-          padding: 20px 14px;
-        }
-        .plot svg {
-          min-width: 0;
-        }
-        .plot .finding {
-          min-height: 0;
-        }
-        .subnav {
-          gap: 10px 20px;
-          margin-bottom: 40px;
-        }
-        section {
-          margin-bottom: 48px;
-        }
-        .definition {
-          padding-left: 18px;
-        }
-        .method-grid {
-          grid-template-columns: 1fr;
-        }
-        .method-grid dt {
-          border: 0;
-          padding-bottom: 0;
-          font-size: 0.9rem;
-        }
-        .method-grid dd {
-          padding-left: 0;
-        }
-        .cost .big {
-          font-size: 2.5rem;
-        }
-        h1 {
-          font-size: 2.7rem;
-        }
-        .lead {
-          font-size: 1.1rem;
-        }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        html {
-          scroll-behavior: auto;
-        }
-      }
-      @media print {
-        body {
-          background: white;
-          color: black;
-        }
-        .topbar,
-        .subnav {
-          display: none;
-        }
-        .wrap {
-          max-width: none;
-        }
-        .summary,
-        .plot,
-        .cost {
-          background: white;
-          border-color: #aaa;
-        }
-        p,
-        .muted,
-        .small,
-        .lead,
-        li {
-          color: #333;
-        }
-        details {
-          display: block;
-        }
-        details > * {
-          display: block;
-        }
-        a {
-          color: #16496e;
-        }
-        section {
-          break-inside: avoid;
-        }
-      }
-
-      .explain-table td {
-        white-space: normal;
-        min-width: 220px;
-      }
-      .bit-comparison {
-        margin-top: 24px;
-      }
-      .bit-track {
-        display: flex;
-        height: 36px;
-        background: #263542;
-        margin-top: 18px;
-        font-size: 14px;
-        font-weight: 600;
-        color: #08121a;
-        line-height: 36px;
-      }
-      .bit-track span {
-        text-align: center;
-        white-space: nowrap;
-      }
-      .key-bits {
-        background: var(--green);
-      }
-      .value-bits {
-        background: var(--violet);
-      }
-      .summary .barlabel {
-        flex-wrap: wrap;
-      }
-      .summary .barlabel strong {
-        margin-left: auto;
-      }
-      .key.repeat {
-        background: var(--blue);
-      }
-      .key.k16 {
-        background: var(--violet);
-        border-radius: 0;
-      }
-      .repeat-line {
-        fill: none;
-        stroke: var(--blue);
-        stroke-width: 3;
-        stroke-dasharray: 7 5;
-      }
-      .repeat-dot {
-        fill: var(--blue);
-        stroke: var(--panel);
-        stroke-width: 2;
-      }
-      .k16-dot {
-        fill: var(--violet);
-        stroke: var(--panel);
-        stroke-width: 2;
-      }
-    </style>
+    <link rel="canonical" href="https://knlp.io/cartridges-vs-stores.html" />
+    <link rel="stylesheet" href="kv-frontier.css" />
+    <link rel="stylesheet" href="cartridges-vs-stores.css" />
+    <script src="cartridges-vs-stores.js" defer></script>
   </head>
   <body>
-    <a class="skip" href="#main">Skip to results</a>
-    <div class="topbar">
-      <div class="wrap">
-        <a class="brand" href="index.html"
-          >knlp<span style="color: var(--green)">.</span></a
-        >
-        <div class="toplinks">
-          <a href="cartridges.html">Cartridges</a
-          ><a href="https://kvcache.io/cartridge-economics.html">Economics</a
-          ><a href="https://github.com/mcgrof/knlp">Code</a>
-        </div>
-      </div>
-    </div>
-    <main class="wrap" id="main">
-      <header class="hero" id="conclusion">
-        <div class="eyebrow">
-          KV memory · LongHealth · Reviewed December 6, 2026
-        </div>
-        <h1>Cartridges vs. stores.<br />Does training pay off?</h1>
-        <p class="lead">
-          <strong
-            >For these medical-record questions, keeping selected pieces of the
-            model’s document memory beats training a replacement memory on
-            Qwen3-14B.</strong
-          >
-          The saved selection is called a <strong>store</strong>. The trained
-          replacement is called a <strong>cartridge</strong>. The 8B evidence is
+    <a class="skip-link" href="#main">Skip to results</a>
+    <header class="site-header page-width">
+      <a class="brand" href="index.html"
+        ><span aria-hidden="true">kn</span>knlp</a
+      >
+      <nav aria-label="On this page">
+        <a href="#comparison">Methods</a><a href="#chart">Results</a
+        ><a href="#compute">Build cost</a><a href="#evidence">Sources</a>
+      </nav>
+    </header>
+    <main id="main" class="page-width">
+      <section class="hero" id="conclusion" aria-labelledby="headline">
+        <p class="eyebrow">Cartridges vs. stores</p>
+        <h1 id="headline">
+          On 14B, selected memory<br /><em>beats trained memory.</em>
+        </h1>
+        <p class="hero-copy">
+          For these patient-record questions, saving useful parts of the model’s
+          existing memory gave more accurate answers than training a
+          replacement. At the same original memory budget, Qwen3-14B scored
+          <strong>87.7% versus 75.2%</strong>. The Qwen3-8B comparisons were
           less decisive.
         </p>
-        <p class="intro">
-          We also compress the numbers inside that memory. The headline store
-          uses <strong>8-bit keys and 4-bit values</strong>; the cartridge
-          baseline uses <strong>16 bits for both</strong>. A cartridge
-          compressed with the same 8-bit-key/4-bit-value coder is tested
-          separately below.
+        <p class="hero-definition">
+          A <strong>store</strong> saves selected memory. A
+          <strong>cartridge</strong> trains new memory. The result depends on
+          the model, the space allowed, and how the memory is encoded.
         </p>
         <p class="scope">
-          Two readers: Qwen3-8B and Qwen3-14B · Four patient records · 80
-          questions · Six samples per question · Store alone on a third reader, gpt-oss-20b
+          LongHealth · Four patient records · 80 questions · Six sampled answers
+          per question
         </p>
-        <div class="summary">
-          <div>
-            <span class="tag">Strongest result · Qwen3-14B</span>
-            <h2>About 101 MB each.<br />12.5 points more accurate.</h2>
-            <p class="metric">
-              87.7%
-              <span style="font-size: 1.3rem; color: var(--muted)"
-                >vs. 75.2%</span
-              >
-            </p>
-            <p class="small">
-              Selected document memory, encoded with 8-bit keys and 4-bit
-              values, vs. a trained cartridge with 16-bit keys and values (seed
-              42). Sign-test p = 0.0008; 95% interval for the gain: +6.0 to
-              +19.2 percentage points.
-            </p>
-          </div>
-          <div>
-            <p class="small">
-              Store budget: 100.6 MB; cartridge: 100.8 MB.<br />Sizes are for
-              patient 01; scores cover all four records.
-            </p>
-            <div class="barrow">
-              <div class="barlabel">
-                <span>Selected memory · 8-bit keys / 4-bit values</span
-                ><strong>87.7%</strong>
-              </div>
-              <div class="track">
-                <div class="bar" style="width: 87.71%"></div>
-              </div>
-            </div>
-            <div class="barrow">
-              <div class="barlabel">
-                <span>Trained memory · 16-bit keys / 16-bit values</span
-                ><strong>75.2%</strong>
-              </div>
-              <div class="track">
-                <div class="bar cart" style="width: 75.21%"></div>
-              </div>
-            </div>
-            <div class="barrow">
-              <div class="barlabel">
-                <span>Full document memory · 2.01 GB</span
-                ><strong>87.3%</strong>
-              </div>
-              <div class="track">
-                <div class="bar full" style="width: 87.29%"></div>
-              </div>
-            </div>
-            <p class="small">
-              Bars run from 0 to 100% accuracy. The whole-record result is a
-              reference; it uses about 20× this budget.
-            </p>
-          </div>
-        </div>
-      </header>
-      <nav aria-label="On this page" class="subnav">
-        <a href="#comparison">What was tested</a
-        ><a href="#chart">Quality &amp; memory</a
-        ><a href="#gpt-oss-20b">Third reader</a
-        ><a href="#compute">Build cost</a
-        ><a href="#method">Method &amp; limits</a
-        ><a href="#evidence">Data &amp; corrections</a>
-      </nav>
-      <section id="comparison">
-        <h2>What exactly are we storing?</h2>
-        <p class="intro">
-          When a language model reads a document, it builds a
-          <strong>key-value (KV) cache</strong>: arrays of numbers it can reuse
-          when answering questions. <strong>Keys</strong> help a new query
-          decide which earlier information to attend to.
-          <strong>Values</strong> carry the information combined into the answer
-          computation. Both are learned numerical representations, not literal
-          keywords or text passages.
-        </p>
-        <div class="duo">
-          <div class="definition">
-            <h3>Cartridge: train replacement memory</h3>
-            <p>
-              Start with a short block of keys and values, then adjust those
-              numbers so the model can answer using that block instead of the
-              full document. The experiment uses self-study conversations and
-              1,440 training updates per cartridge. The model’s own weights stay
-              fixed.
-            </p>
-          </div>
-          <div class="definition">
-            <h3>Store: save selected existing memory</h3>
-            <p>
-              Run the model over the document once, a step called
-              <strong>prefill</strong>. Score the resulting memory cells, keep
-              selected cells, and save their keys and values in a file. Load
-              that file as context when answering later questions. This route
-              does not train a new memory for the document.
-            </p>
-          </div>
-        </div>
-        <p class="small" style="margin-top: 22px">
-          A cell here is one key vector and its matching value vector at one
-          token position, in one attention head of one model layer. Different
-          heads and layers can keep different positions. “Store” is our name for
-          the saved selection; it is not the name of a separate algorithm.
-        </p>
-        <h3 style="margin-top: 32px">
-          KVzip and KVzip+ decide which cells to keep.
-        </h3>
-        <p class="intro">
-          A <strong>scorer</strong> assigns each cell an importance score. The
-          experiment then keeps high-scoring cells within a memory budget. These
-          names describe the scoring methods used in our pipeline:
-        </p>
-        <div
-          aria-label="Memory selection methods explained"
-          class="table-scroll"
-          role="region"
-          tabindex="0"
-        >
-          <table class="explain-table">
-            <thead>
-              <tr>
-                <th scope="col">Scorer</th>
-                <th scope="col">How it scores memory</th>
-                <th scope="col">Role in this experiment</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th scope="row">
-                  <a href="https://arxiv.org/abs/2505.23416">KVzip</a>
-                </th>
-                <td>
-                  Ask the model to reconstruct the document using its cache.
-                  Cells that receive more attention during that reconstruction
-                  get higher scores.
-                </td>
-                <td>
-                  The repeat-pass baseline. It measures which cached cells the
-                  model looks at.
-                </td>
-              </tr>
-              <tr>
-                <th scope="row">KVzip+</th>
-                <td>
-                  Adjust the attention score using the size of each value’s
-                  contribution after the attention output projection, normalized
-                  by the query input’s size.
-                </td>
-                <td>
-                  The main selector. It accounts for the contribution carried by
-                  a value, as well as the attention it receives.
-                </td>
-              </tr>
-              <tr>
-                <th scope="row">
-                  <a href="https://arxiv.org/abs/2601.17668">Fast KVzip</a>
-                </th>
-                <td>
-                  A small pretrained scoring model predicts cell importance from
-                  the model’s internal activations during prefill.
-                </td>
-                <td>
-                  A cheaper scoring alternative; tested with a protected
-                  recent-token window and, on 8B, without it.
-                </td>
-              </tr>
-              <tr>
-                <th scope="row">
-                  <a href="https://arxiv.org/abs/2601.07891">KVzap</a>
-                </th>
-                <td>
-                  Another pretrained scoring model predicts which cells to
-                  retain from internal activations.
-                </td>
-                <td>
-                  An additional 8B control, tested with a protected recent-token
-                  window.
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <p class="intro">
-          <strong
-            >KVzip+ selection is only one part of the reported result.</strong
-          >
-          After choosing cells, we compress their numbers with a separate coder.
-          The green curve below measures the combination:
-          <strong>KVzip+ selection plus 8-bit-key/4-bit-value coding</strong>.
-        </p>
-        <div class="anchor" id="codec">
-          <h3>Then the coder reduces the bits in each kept cell.</h3>
-          <p class="intro">
-            The <strong>coder</strong> (or codec) is the software that packs and
-            restores the numbers. It uses <strong>quantization</strong>:
-            rounding numbers to a smaller set of representable values. Selection
-            saves space by keeping fewer cells; coding saves space by using
-            fewer bits for each number in the cells that remain.
-          </p>
-          <div class="duo bit-comparison">
-            <div class="definition">
-              <h3>K16/V16: 16-bit keys, 16-bit values</h3>
-              <p>
-                The original bfloat16 representation used by the full document
-                cache and the uncompressed cartridge.
-              </p>
-              <div
-                aria-label="16 bits for a key number and 16 bits for a value number"
-                class="bit-track"
-              >
-                <span class="key-bits" style="width: 50%">K: 16</span
-                ><span class="value-bits" style="width: 50%">V: 16</span>
-              </div>
-            </div>
-            <div class="definition">
-              <h3>K8/V4: 8-bit keys, 4-bit values</h3>
-              <p>
-                The asymmetric integer coder used for the main stores and the
-                compressed-cartridge controls.
-              </p>
-              <div
-                aria-label="8 bits for a key number and 4 bits for a value number, on the same 32-bit scale"
-                class="bit-track"
-              >
-                <span class="key-bits" style="width: 25%">K: 8</span
-                ><span class="value-bits" style="width: 12.5%">V: 4</span>
-              </div>
-            </div>
-          </div>
-          <p class="small" style="margin-top: 20px">
-            For the same number of cells, the raw key/value payload falls from
-            32 to 12 bits per paired key/value component:
-            <strong>62.5% fewer payload bits</strong>, before scales, metadata
-            and rows kept at 16 bits. This is a bit-count calculation, not the
-            measured file compression ratio or a speedup.
-          </p>
-          <div class="note">
-            <p>
-              <strong>The coder changes what fits.</strong> On Qwen3-8B at the
-              77% budget, the KVzip repeat-pass store scores
-              <strong>81.7% with K8/V4 coding</strong>, versus
-              <strong>53.3% with 16-bit keys and values</strong>. The coded
-              version fits more cells into the same byte budget. This comparison
-              changes both precision and the number of retained cells.
-            </p>
-          </div>
-          <details>
-            <summary>Exact coder used: k8v4r</summary>
-            <p>
-              Keys use signed 8-bit integers with a separate scale for each
-              channel within each layer and attention head. Values use packed
-              4-bit integers with a separate minimum and step size for each
-              value row; those two parameters are stored as 16-bit floats. The
-              <code>r</code> in <code>k8v4r</code> names this per-row value
-              range. The 8-bit keys are integer-quantized, not FP8.
-            </p>
-            <p>
-              The store’s 54 chat-template rows remain at 16 bits. The
-              compressed cartridge’s initial attention-sink row also remains at
-              16 bits. Those rows and the coding overhead count toward the saved
-              size. The compressed cartridge is coded after training; it uses
-              the same coder as the main store. See the
-              <a
-                href="https://github.com/mcgrof/knlp/blob/main/research/kv_compactor/headstore.py"
-                >coder implementation</a
-              >
-              and
-              <a
-                href="https://github.com/mcgrof/knlp/blob/main/research/kv_compactor/panel.py"
-                >evaluation pipeline</a
-              >.
-            </p>
-          </details>
-        </div>
       </section>
-      <section id="chart">
-        <h2>More room helps the store.</h2>
-        <p class="intro">
-          Memory budgets use each record’s K16/V16 cartridge size as the
-          reference.
-          <strong
-            >100% is the nominal cartridge budget, not the whole
-            document.</strong
-          >
-          At about 38.5%, the store is compared with the coded K8/V4 cartridge;
-          at 50% and above, with the K16/V16 cartridge.
-        </p>
-        <div class="legend">
-          <span
-            ><i class="key"></i>Selected store · KVzip+ scorer + K8/V4
-            coder</span
-          ><span
-            ><i class="key cart"></i>Trained cartridge · K16/V16 · two
-            seeds</span
-          ><span
-            ><i class="key coded"></i>Trained cartridge · same K8/V4 coder · two
-            seeds</span
-          >
-        </div>
-        <div class="duo">
-          <article class="plot" id="qwen3-14b">
-            <span class="tag">Clear advantage at 50–100%</span>
-            <h3>Qwen3-14B</h3>
-            <p class="small">100% budget: 100.6 MB for patient 01</p>
-            <p class="small">
-              Green line: selected cells scored by KVzip+, then coded with 8-bit
-              keys and 4-bit values (K8/V4).
-            </p>
-            <svg
-              aria-labelledby="14B-title 14B-desc"
-              role="img"
-              viewbox="0 0 550 360"
-            >
-              <title id="14B-title">Accuracy by memory budget, Qwen3-14B</title>
-              <desc id="14B-desc">
-                Store accuracy increases with budget. Points are measured means,
-                not confidence intervals. Full-record and no-record accuracies
-                are horizontal references; their memory sizes are not on this
-                axis. All exact scores are in the table below.
-              </desc>
-              <path class="gridline" d="M58 310H520"></path>
-              <text text-anchor="end" x="47" y="315">0</text>
-              <path class="gridline" d="M58 242.5H520"></path>
-              <text text-anchor="end" x="47" y="247.5">25</text>
-              <path class="gridline" d="M58 175.0H520"></path>
-              <text text-anchor="end" x="47" y="180.0">50</text>
-              <path class="gridline" d="M58 107.5H520"></path>
-              <text text-anchor="end" x="47" y="112.5">75</text>
-              <path class="gridline" d="M58 40H520"></path>
-              <text text-anchor="end" x="47" y="45">100</text>
-              <text text-anchor="middle" x="58" y="334">0</text>
-              <text text-anchor="middle" x="148.0" y="334">20</text>
-              <text text-anchor="middle" x="231.25" y="334">38.5</text>
-              <text text-anchor="middle" x="283.0" y="334">50</text>
-              <text text-anchor="middle" x="404.5" y="334">77</text>
-              <text text-anchor="middle" x="508" y="334">100</text>
-              <text x="58" y="21">Accuracy (%)</text>
-              <text text-anchor="middle" x="290" y="355">
-                Budget (% of K16/V16 cartridge)
-              </text>
-              <path class="reference" d="M58 74.31700000000001H520"></path>
-              <text text-anchor="end" x="515" y="67.31700000000001">
-                Whole record 87.3%
-              </text>
-              <path class="reference" d="M58 183.424H520"></path>
-              <text text-anchor="end" x="515" y="176.424">No record 46.9%</text>
-              <polyline
-                class="store-line"
-                points="148.0,175.0 231.25,94.0 283.0,79.93300000000002 404.5,74.88399999999999 508,73.18299999999999"
-              ></polyline>
-              <circle class="store-dot" cx="148.0" cy="175.0" r="5">
-                <title>KVzip+ store · K8/V4 · 20% budget: 50.0%</title>
-              </circle>
-              <circle class="store-dot" cx="231.25" cy="94.0" r="5">
-                <title>KVzip+ store · K8/V4 · 38.5% budget: 80.0%</title>
-              </circle>
-              <circle class="store-dot" cx="283.0" cy="79.93300000000002" r="5">
-                <title>KVzip+ store · K8/V4 · 50% budget: 85.2%</title>
-              </circle>
-              <circle class="store-dot" cx="404.5" cy="74.88399999999999" r="5">
-                <title>KVzip+ store · K8/V4 · 77% budget: 87.1%</title>
-              </circle>
-              <circle class="store-dot" cx="508" cy="73.18299999999999" r="5">
-                <title>KVzip+ store · K8/V4 · 100% budget: 87.7%</title>
-              </circle>
-              <rect
-                class="cart-dot"
-                height="8"
-                width="8"
-                x="504"
-                y="102.93299999999999"
-              >
-                <title>Cartridge · K16/V16 · seed 42: 75.2%</title>
-              </rect>
-              <rect
-                class="cart-dot"
-                height="8"
-                width="8"
-                x="504"
-                y="104.06700000000001"
-              >
-                <title>Cartridge · K16/V16 · seed 43: 74.8%</title>
-              </rect>
-              <rect
-                class="coded-dot"
-                height="8"
-                width="8"
-                x="227.25"
-                y="106.30799999999999"
-              >
-                <title>Cartridge · K8/V4 · seed 42: 74.0%</title>
-              </rect>
-              <rect
-                class="coded-dot"
-                height="8"
-                width="8"
-                x="227.25"
-                y="106.875"
-              >
-                <title>Cartridge · K8/V4 · seed 43: 73.8%</title>
-              </rect>
-            </svg>
-            <p class="finding">
-              At 77% of the budget, the store scores
-              <strong>87.1%</strong> versus <strong>87.3%</strong> with the
-              whole record. That difference is inconclusive; it is not a proof
-              of equivalence.
-            </p>
-            <details>
-              <summary>All 14B scores</summary>
-              <div
-                aria-label="All measured scores"
-                class="table-scroll"
-                role="region"
-                tabindex="0"
-              >
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Method</th>
-                      <th scope="col">Budget / size, MB</th>
-                      <th scope="col">Accuracy</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <th scope="row">No record</th>
-                      <td>0.0</td>
-                      <td>46.9%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Whole record</th>
-                      <td>2,010 (full cache)</td>
-                      <td>87.3%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Cartridge · K16/V16 · seed 42</th>
-                      <td>100.8</td>
-                      <td>75.2%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Cartridge · K16/V16 · seed 43</th>
-                      <td>100.8</td>
-                      <td>74.8%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Native-start cartridge · seed 42</th>
-                      <td>100.8</td>
-                      <td>69.0%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Cartridge · K8/V4 · seed 42</th>
-                      <td>38.8</td>
-                      <td>74.0%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Cartridge · K8/V4 · seed 43</th>
-                      <td>38.8</td>
-                      <td>73.8%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip+ store · K8/V4 · 20% budget</th>
-                      <td>20.1</td>
-                      <td>50.0%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip+ store · K8/V4 · 38.5% budget</th>
-                      <td>38.7</td>
-                      <td>80.0%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip+ store · K8/V4 · 50% budget</th>
-                      <td>50.3</td>
-                      <td>85.2%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip+ store · K8/V4 · 77% budget</th>
-                      <td>77.5</td>
-                      <td>87.1%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip+ store · K8/V4 · 100% budget</th>
-                      <td>100.6</td>
-                      <td>87.7%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip store · K8/V4 · 38.5% budget</th>
-                      <td>38.7</td>
-                      <td>69.6%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip store · K8/V4 · 77% budget</th>
-                      <td>77.5</td>
-                      <td>84.2%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">
-                        Fast KVzip store · K8/V4 · 2% window · 38.5% budget
-                      </th>
-                      <td>38.7</td>
-                      <td>44.0%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">
-                        Fast KVzip store · K8/V4 · 2% window · 77% budget
-                      </th>
-                      <td>77.5</td>
-                      <td>82.7%</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          </article>
-          <article class="plot" id="numbers">
-            <span class="tag caution"
-              >Higher mean; seed-sensitive evidence</span
-            >
-            <h3>Qwen3-8B</h3>
-            <p class="small">100% budget: 90.7 MB for patient 01</p>
-            <p class="small">
-              Green line: selected cells scored by KVzip+, then coded with 8-bit
-              keys and 4-bit values (K8/V4).
-            </p>
-            <svg
-              aria-labelledby="8B-title 8B-desc"
-              role="img"
-              viewbox="0 0 550 360"
-            >
-              <title id="8B-title">Accuracy by memory budget, Qwen3-8B</title>
-              <desc id="8B-desc">
-                Store accuracy increases with budget. Points are measured means,
-                not confidence intervals. Full-record and no-record accuracies
-                are horizontal references; their memory sizes are not on this
-                axis. All exact scores are in the table below.
-              </desc>
-              <path class="gridline" d="M58 310H520"></path>
-              <text text-anchor="end" x="47" y="315">0</text>
-              <path class="gridline" d="M58 242.5H520"></path>
-              <text text-anchor="end" x="47" y="247.5">25</text>
-              <path class="gridline" d="M58 175.0H520"></path>
-              <text text-anchor="end" x="47" y="180.0">50</text>
-              <path class="gridline" d="M58 107.5H520"></path>
-              <text text-anchor="end" x="47" y="112.5">75</text>
-              <path class="gridline" d="M58 40H520"></path>
-              <text text-anchor="end" x="47" y="45">100</text>
-              <text text-anchor="middle" x="58" y="334">0</text>
-              <text text-anchor="middle" x="148.0" y="334">20</text>
-              <text text-anchor="middle" x="231.25" y="334">38.5</text>
-              <text text-anchor="middle" x="283.0" y="334">50</text>
-              <text text-anchor="middle" x="404.5" y="334">77</text>
-              <text text-anchor="middle" x="508" y="334">100</text>
-              <text x="58" y="21">Accuracy (%)</text>
-              <text text-anchor="middle" x="290" y="355">
-                Budget (% of K16/V16 cartridge)
-              </text>
-              <path class="reference" d="M58 73.75H520"></path>
-              <text text-anchor="end" x="515" y="66.75">
-                Whole record 87.5%
-              </text>
-              <path class="reference" d="M58 197.49099999999999H520"></path>
-              <text text-anchor="end" x="515" y="190.49099999999999">
-                No record 41.7%
-              </text>
-              <polyline
-                class="store-line"
-                points="231.25,123.80799999999999 283.0,106.93299999999999 404.5,88.951"
-              ></polyline>
-              <circle
-                class="store-dot"
-                cx="231.25"
-                cy="123.80799999999999"
-                r="5"
-              >
-                <title>KVzip+ store · K8/V4 · 38.5% budget: 69.0%</title>
-              </circle>
-              <circle
-                class="store-dot"
-                cx="283.0"
-                cy="106.93299999999999"
-                r="5"
-              >
-                <title>KVzip+ store · K8/V4 · 50% budget: 75.2%</title>
-              </circle>
-              <circle class="store-dot" cx="404.5" cy="88.951" r="5">
-                <title>KVzip+ store · K8/V4 · 77% budget: 81.9%</title>
-              </circle>
-              <rect class="cart-dot" height="8" width="8" x="504" y="111.924">
-                <title>Cartridge · K16/V16 · seed 42: 71.9%</title>
-              </rect>
-              <rect
-                class="cart-dot"
-                height="8"
-                width="8"
-                x="504"
-                y="119.80799999999999"
-              >
-                <title>Cartridge · K16/V16 · seed 43: 69.0%</title>
-              </rect>
-              <rect
-                class="coded-dot"
-                height="8"
-                width="8"
-                x="227.25"
-                y="114.19199999999998"
-              >
-                <title>Cartridge · K8/V4 · seed 42: 71.0%</title>
-              </rect>
-              <rect
-                class="coded-dot"
-                height="8"
-                width="8"
-                x="227.25"
-                y="116.43300000000002"
-              >
-                <title>Cartridge · K8/V4 · seed 43: 70.2%</title>
-              </rect>
-            </svg>
-            <p class="finding">
-              At 77%, the store scores <strong>81.9%</strong> versus
-              <strong>71.9%</strong> for seed 42. The +10-point gain does
-              <strong>not</strong> pass the fixed rule (p = 0.099). It does pass
-              against seed 43.
-            </p>
-            <details>
-              <summary>All 8B scores, including scorer controls</summary>
-              <div
-                aria-label="All measured scores"
-                class="table-scroll"
-                role="region"
-                tabindex="0"
-              >
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Method</th>
-                      <th scope="col">Budget / size, MB</th>
-                      <th scope="col">Accuracy</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <th scope="row">No record</th>
-                      <td>0.0</td>
-                      <td>41.7%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Whole record</th>
-                      <td>1,810 (full cache)</td>
-                      <td>87.5%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Cartridge · K16/V16 · seed 42</th>
-                      <td>90.7</td>
-                      <td>71.9%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Cartridge · K16/V16 · seed 43</th>
-                      <td>90.7</td>
-                      <td>69.0%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Native-start cartridge · seed 42</th>
-                      <td>90.7</td>
-                      <td>68.5%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Native-start cartridge · seed 43</th>
-                      <td>90.7</td>
-                      <td>67.9%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Cartridge · K8/V4 · seed 42</th>
-                      <td>35.0</td>
-                      <td>71.0%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Cartridge · K8/V4 · seed 43</th>
-                      <td>35.0</td>
-                      <td>70.2%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip store · K8/V4 · 38.5% budget</th>
-                      <td>34.9</td>
-                      <td>60.6%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip+ store · K8/V4 · 38.5% budget</th>
-                      <td>34.9</td>
-                      <td>69.0%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">
-                        Fast KVzip store · K8/V4 · 2% window · 38.5% budget
-                      </th>
-                      <td>34.9</td>
-                      <td>36.9%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">
-                        KVzap store · K8/V4 · 2% window · 38.5% budget
-                      </th>
-                      <td>34.9</td>
-                      <td>45.2%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip store · K8/V4 · 77% budget</th>
-                      <td>69.8</td>
-                      <td>81.7%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip+ store · K8/V4 · 77% budget</th>
-                      <td>69.8</td>
-                      <td>81.9%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">
-                        Fast KVzip store · K8/V4 · 2% window · 77% budget
-                      </th>
-                      <td>69.8</td>
-                      <td>71.5%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">
-                        KVzap store · K8/V4 · 2% window · 77% budget
-                      </th>
-                      <td>69.8</td>
-                      <td>76.2%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip store · K16/V16 · 77% budget</th>
-                      <td>69.8</td>
-                      <td>53.3%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip+ store · K8/V4 · 50% budget</th>
-                      <td>45.3</td>
-                      <td>75.2%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">KVzip store · K8/V4 · 50% budget</th>
-                      <td>45.3</td>
-                      <td>72.3%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">
-                        Fast KVzip store · K8/V4 · no window · 38.5% budget
-                      </th>
-                      <td>34.9</td>
-                      <td>57.3%</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">
-                        Fast KVzip store · K8/V4 · no window · 77% budget
-                      </th>
-                      <td>69.8</td>
-                      <td>76.2%</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          </article>
-        </div>
-        <p class="small" style="margin-top: 16px">
-          Points show measured means. Lines connect tested store budgets; they
-          do not establish results between them. Whole-record and no-record
-          lines show accuracy references only. Exact scores and target budgets
-          are in the tables; serialized stores can be slightly smaller than
-          their targets.
-        </p>
-        <div class="note">
+      <section id="comparison" class="section" aria-labelledby="methods-title">
+        <div class="section-heading">
+          <p class="eyebrow">What was tested</p>
+          <h2 id="methods-title">Two ways to carry a document forward.</h2>
           <p>
-            <strong>The tightest comparison remains open.</strong> At the coded
-            cartridge’s budget, neither reader shows a decisive store–cartridge
-            difference. On 14B the store falls to 50.0% accuracy at a 20%
-            budget, but no cartridge was trained at that size. A small-cartridge
-            advantage has not been tested.
+            Reading a document creates a <strong>key-value cache</strong>: the
+            model’s reusable numerical memory of that document. Keys guide
+            attention; values supply the information it reads.
           </p>
+        </div>
+        <div class="method-pair">
+          <article class="method-card store">
+            <span class="method-tag">Store</span>
+            <h3>Keep existing memory.</h3>
+            <p>
+              Score the document’s cache, keep useful cells, and compress their
+              numbers. Save the result to load for later questions.
+            </p>
+            <p class="method-end">No per-document memory training.</p>
+          </article>
+          <article class="method-card cartridge">
+            <span class="method-tag">Cartridge</span>
+            <h3>Train replacement memory.</h3>
+            <p>
+              Use practice conversations to adjust a much smaller block of keys
+              and values. The model’s own weights stay fixed.
+            </p>
+            <p class="method-end">1,440 training updates per cartridge.</p>
+          </article>
+        </div>
+        <div class="recipe-strip">
+          <span><b>1.</b> Choose cells <strong>KVzip+ scorer</strong></span
+          ><span><b>2.</b> Compress numbers <strong>K8/V4 coder</strong></span
+          ><span
+            ><b>3.</b> Save the memory
+            <strong>The store tested here</strong></span
+          >
+        </div>
+        <p class="caption">
+          <strong
+            >K8/V4 means 8-bit integer keys and 4-bit integer values.</strong
+          >
+          K16/V16 uses 16 bits for both. The store result combines selection and
+          coding. It is not a result for the selector alone.
+        </p>
+        <details>
+          <summary>What do KVzip, KVzip+ and “cell” mean?</summary>
+          <div class="details-body">
+            <p>
+              A <strong>cell</strong> is one key vector and its matching value
+              vector at one token position, in one attention head of one layer.
+              Different heads and layers can keep different positions.
+            </p>
+            <p>
+              <strong>KVzip</strong> asks the model to reconstruct the document
+              and scores cells by the attention they receive.
+              <strong>KVzip+</strong> also weights the size of each value’s
+              contribution after the attention output projection, normalized by
+              the query input’s size. It is the main selector in this
+              comparison.
+            </p>
+            <p>
+              <strong>Fast KVzip</strong> and <strong>KVzap</strong> use
+              pretrained models to predict importance from internal activations.
+              Their control results are in the complete score tables below.
+              “Store” names the saved selection, not a separate algorithm.
+            </p>
+          </div>
+        </details>
+        <details id="codec">
+          <summary>What exactly does K8/V4 compress?</summary>
+          <div class="details-body">
+            <p>
+              <strong>K8/V4 means 8-bit keys and 4-bit values.</strong> The
+              original K16/V16 cartridge uses 16-bit bfloat16 for both. The
+              coder packs fewer bits per number, allowing more cells to fit into
+              a given byte budget.
+            </p>
+            <div class="bits">
+              <div>
+                <strong>K16/V16</strong>
+                <div>
+                  <span class="keys" style="width: 50%">K: 16</span
+                  ><span class="values" style="width: 50%">V: 16</span>
+                </div>
+              </div>
+              <div>
+                <strong>K8/V4</strong>
+                <div>
+                  <span class="keys" style="width: 25%">K: 8</span
+                  ><span class="values" style="width: 12.5%">V: 4</span>
+                </div>
+              </div>
+            </div>
+            <p>
+              That is 32 versus 12 raw bits per paired key/value component,
+              before scales and metadata. It is a bit-count comparison, not a
+              measured file-size ratio.
+            </p>
+            <p>
+              The <code>k8v4r</code> coder uses signed 8-bit integer keys with
+              per-channel scales and packed 4-bit values with a per-row minimum
+              and step. These keys are
+              <strong>integer-quantized, not FP8</strong>. The store’s 54
+              template rows and the cartridge’s initial attention-sink row
+              remain at 16 bits; their bytes count toward the saved size. The
+              compressed cartridge uses the same coder after training.
+            </p>
+            <p>
+              On 8B at the 77% budget, the KVzip store scored 81.7% with K8/V4
+              and 53.3% with K16/V16. Coding fit more cells into that budget, so
+              the comparison changes both precision and cell count.
+            </p>
+          </div>
+        </details>
+      </section>
+      <section class="section" id="chart" aria-labelledby="results-title">
+        <div class="section-heading">
+          <p class="eyebrow">Answer quality</p>
+          <h2 id="results-title">Pick a model. Pick the store’s budget.</h2>
+          <p>
+            The bars show answer accuracy on the same 80 questions.
+            <strong>100% budget means the original cartridge’s size</strong>,
+            not the full document’s size. At 38.5%, both methods use K8/V4; at
+            larger store budgets, the comparison uses the original K16/V16
+            cartridge.
+          </p>
+        </div>
+        <div class="answer-chart">
+          <div class="chart-controls">
+            <label for="reader"
+              >Model<select id="reader" disabled>
+                <option value="14B" selected>Qwen3-14B</option>
+                <option value="8B">Qwen3-8B</option>
+              </select></label
+            ><label for="store-budget"
+              >Store budget<select id="store-budget" disabled>
+                <option value="38.5">38.5% · small, coded budget</option>
+                <option value="50">50% · half the original</option>
+                <option value="77">77% · below the original</option>
+                <option value="100" selected>
+                  100% · same original budget
+                </option>
+              </select></label
+            >
+          </div>
+          <div
+            class="comparison-caption"
+            id="comparison-caption"
+            aria-live="polite"
+          >
+            Qwen3-14B · 100% store budget · cartridge training seed 42
+          </div>
+          <div class="answer-rows">
+            <div class="answer-row store" id="store-result">
+              <div class="answer-label">
+                <strong>Selected store</strong
+                ><span class="answer-detail"
+                  >KVzip+ · K8/V4 · 100.6 MB target</span
+                >
+              </div>
+              <div class="answer-track" aria-hidden="true">
+                <span style="width: 87.71%"></span>
+              </div>
+              <strong class="answer-value">87.7%</strong>
+            </div>
+            <div class="answer-row cartridge" id="cartridge-result">
+              <div class="answer-label">
+                <strong>Trained cartridge</strong
+                ><span class="answer-detail">K16/V16 · 100.8 MB</span>
+              </div>
+              <div class="answer-track" aria-hidden="true">
+                <span style="width: 75.21%"></span>
+              </div>
+              <strong class="answer-value">75.2%</strong>
+            </div>
+            <div class="answer-row whole" id="whole-result">
+              <div class="answer-label">
+                <strong>Whole record</strong
+                ><span class="answer-detail"
+                  >K16/V16 · 2,010 MB · reference</span
+                >
+              </div>
+              <div class="answer-track" aria-hidden="true">
+                <span style="width: 87.29%"></span>
+              </div>
+              <strong class="answer-value">87.3%</strong>
+            </div>
+          </div>
+          <div class="answer-axis" aria-hidden="true">
+            <span>0%</span><span>25%</span><span>50%</span><span>75%</span
+            ><span>100%</span>
+          </div>
+          <p class="axis-label">Answer accuracy · higher is better</p>
+          <div class="result-reading" id="result-reading" aria-live="polite">
+            <span id="result-status" class="result-status"
+              >Store ahead in this test</span
+            >
+            <h3 id="result-heading">
+              +12.5 percentage points at about the same size.
+            </h3>
+            <p id="result-explanation">
+              The store uses a 100.6 MB target; the cartridge is 100.8 MB. The
+              95% interval for the accuracy gain is +6.0 to +19.2 points.
+            </p>
+            <p class="stat-line" id="result-stat">
+              Sign-test p = 0.0008 · no multiple-comparison correction
+            </p>
+          </div>
+        </div>
+        <p class="caption">
+          Decimal MB for patient 01; accuracy covers all four records. Store
+          numbers are target budgets, cartridge numbers are measured sizes.
+          These are saved-memory bytes, not total GPU memory. Whole-record
+          accuracy is a reference, not an equivalence claim.
+        </p>
+        <div class="takeaway-pair">
+          <article>
+            <h3>14B: the store has the stronger result.</h3>
+            <p>
+              At half the original budget, it scores 85.2% versus 75.2%. The
+              same-budget result is stronger statistically. At the small coded
+              budget, the comparison is inconclusive.
+            </p>
+          </article>
+          <article>
+            <h3>8B: the answer depends on the seed.</h3>
+            <p>
+              At 77%, the store’s 81.9% beats seed 42’s 71.9% numerically, but
+              fails the fixed decision rule. The comparison passes against seed
+              43. That is not a stable overall winner.
+            </p>
+          </article>
         </div>
         <details id="statistics">
-          <summary>Paired comparisons and uncertainty</summary>
-          <p>
-            Every row uses the fitted seed-42 cartridge as the comparator.
-            “Store wins” requires both a two-sided exact sign-test p &lt; 0.05
-            and a 95% bootstrap interval excluding zero. “Inconclusive” means
-            neither superiority nor equivalence is established. pp = percentage
-            points.
-          </p>
-          <div
-            aria-label="Paired statistical comparisons"
-            class="table-scroll"
-            role="region"
-            tabindex="0"
-          >
-            <table>
-              <thead>
-                <tr>
-                  <th>Reader / comparison</th>
-                  <th>Difference</th>
-                  <th>95% interval</th>
-                  <th>Sign-test p</th>
-                  <th>Result</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">
-                    Qwen3-8B<br /><span class="muted"
-                      >38.5% store vs K8/V4 cartridge</span
-                    >
-                  </th>
-                  <td>-2.1 pp</td>
-                  <td>-10.0 to +6.0 pp</td>
-                  <td>0.1352</td>
-                  <td>Inconclusive</td>
-                </tr>
-                <tr>
-                  <th scope="row">
-                    Qwen3-8B<br /><span class="muted"
-                      >50% store vs K16/V16 cartridge</span
-                    >
-                  </th>
-                  <td>+3.3 pp</td>
-                  <td>-4.8 to +11.5 pp</td>
-                  <td>0.7283</td>
-                  <td>Inconclusive</td>
-                </tr>
-                <tr>
-                  <th scope="row">
-                    Qwen3-8B<br /><span class="muted"
-                      >77% store vs K16/V16 cartridge</span
-                    >
-                  </th>
-                  <td>+10.0 pp</td>
-                  <td>+1.2 to +18.8 pp</td>
-                  <td>0.0989</td>
-                  <td>Inconclusive</td>
-                </tr>
-                <tr>
-                  <th scope="row">
-                    Qwen3-14B<br /><span class="muted"
-                      >38.5% store vs K8/V4 cartridge</span
-                    >
-                  </th>
-                  <td>+6.0 pp</td>
-                  <td>-1.7 to +14.0 pp</td>
-                  <td>0.2800</td>
-                  <td>Inconclusive</td>
-                </tr>
-                <tr>
-                  <th scope="row">
-                    Qwen3-14B<br /><span class="muted"
-                      >50% store vs K16/V16 cartridge</span
-                    >
-                  </th>
-                  <td>+10.0 pp</td>
-                  <td>+3.3 to +16.9 pp</td>
-                  <td>0.0410</td>
-                  <td>Store wins</td>
-                </tr>
-                <tr>
-                  <th scope="row">
-                    Qwen3-14B<br /><span class="muted"
-                      >77% store vs K16/V16 cartridge</span
-                    >
-                  </th>
-                  <td>+11.9 pp</td>
-                  <td>+5.0 to +19.0 pp</td>
-                  <td>0.0070</td>
-                  <td>Store wins</td>
-                </tr>
-                <tr>
-                  <th scope="row">
-                    Qwen3-14B<br /><span class="muted"
-                      >100% store vs K16/V16 cartridge</span
-                    >
-                  </th>
-                  <td>+12.5 pp</td>
-                  <td>+6.0 to +19.2 pp</td>
-                  <td>0.0008</td>
-                  <td>Store wins</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p>
-            For 8B at 77%, the seed-43 comparison gives +12.9 points, p = 0.0237
-            and a 95% interval of +4.4 to +21.5 points. For 14B at 77%, store
-            minus whole record is −0.2 points, with a 95% interval of −4.2 to
-            +3.5 and p = 1.
-          </p>
-        </details>
-        <details>
-          <summary>What the scorer controls show</summary>
-          <p>
-            On 8B, KVzip+ improves on the KVzip repeat-pass store at the coded
-            budget: 69.0% versus 60.6% (p = 0.0096). At 77%, they are close:
-            81.9% versus 81.7%, with no decisive difference. Storing the
-            repeat-pass selection at 16 bits instead of fitting more coded cells
-            into the budget lowers its score to 53.3%.
-          </p>
-          <p>
-            Removing Fast KVzip’s 2% recent-row window improves its 8B score at
-            the coded budget from 36.9% to 57.3%, but it still trails KVzip+. On
-            14B the released gate with that window scores 44.0% at the coded
-            budget. These are results for this pipeline, codec and budget; they
-            do not establish how the original methods perform in their own
-            evaluation settings.
-          </p>
-        </details>
-      </section>
-      <section id="gpt-oss-20b">
-        <h2>A third reader, store alone.<br />The step moves to four times the budget.</h2>
-        <p class="intro">
-          gpt-oss-20b is OpenAI&rsquo;s open-weight mixture-of-experts reader
-          (21B parameters, 3.6B active, reasoning at medium effort). It sits
-          outside the Qwen family and has attention sinks, sliding windows and
-          MXFP4 experts, which the cartridge trainer does not support.
-          <strong>No cartridge was trained on it; only the store was run.</strong>
-          Budgets are shares of a <em>cartridge-sized reference</em>: the bytes
-          a recipe-sized K16/V16 cartridge would take on this reader, one row in
-          20 of the record in the layers that hold it, plus the window rows.
-          For patient 01 that is 17.5 MB.
-        </p>
-        <p class="intro">
-          Only 12 of the 24 layers hold the record; the other 12 attend over a
-          128-row window. The whole record is 290 MB in those layers. Cells are
-          coded with 8-bit keys and 8-bit values (K8/V8): the K8/V4 coder of the
-          Qwen runs did not pass the store&rsquo;s read check on this reader.
-          Every store also carries a fixed 7.3 MB of template and window rows,
-          included in the sizes below. These runs were added December 7, 2026
-          and are not part of the December 6 review.
-        </p>
-        <div class="legend">
-          <span><i class="key"></i>Selected store · KVzip+ scorer + K8/V8 coder</span
-          ><span><i class="key repeat"></i>Selected store · KVzip repeat-pass scorer + K8/V8</span
-          ><span><i class="key k16"></i>Selected store · KVzip+ scorer · K16/V16 (half the cells)</span>
-        </div>
-        <article class="plot">
-          <span class="tag caution">Level with the whole record from 400%</span>
-          <h3>gpt-oss-20b</h3>
-          <p class="small">100% budget: 24.6 MB for patient 01 (17.5 MB reference plus the fixed part)</p>
-          <p class="small">
-            Green line: selected cells scored by KVzip+, then coded with 8-bit
-            keys and 8-bit values. The whole record is 290 MB, about 1,660% of
-            the reference, off this axis.
-          </p>
-          <svg aria-labelledby="goss-title goss-desc" role="img" viewbox="0 0 550 360">
-            <title id="goss-title">Accuracy by memory budget, gpt-oss-20b</title>
-            <desc id="goss-desc">
-              Store accuracy stays near the no-record line up to 100% of the
-              reference, rises steeply between 100% and 200%, and is level with
-              the whole record from 400%. Points are measured means. Whole-record
-              and no-record accuracies are horizontal references. All exact
-              scores are in the table below.
-            </desc>
-              <path class="gridline" d="M58 310.0H520"></path>
-              <text text-anchor="end" x="47" y="315.0">0</text>
-              <path class="gridline" d="M58 242.5H520"></path>
-              <text text-anchor="end" x="47" y="247.5">25</text>
-              <path class="gridline" d="M58 175.0H520"></path>
-              <text text-anchor="end" x="47" y="180.0">50</text>
-              <path class="gridline" d="M58 107.5H520"></path>
-              <text text-anchor="end" x="47" y="112.5">75</text>
-              <path class="gridline" d="M58 40.0H520"></path>
-              <text text-anchor="end" x="47" y="45.0">100</text>
-              <text text-anchor="middle" x="58.0" y="334">0</text>
-              <text text-anchor="middle" x="135.0" y="334">100</text>
-              <text text-anchor="middle" x="212.0" y="334">200</text>
-              <text text-anchor="middle" x="366.0" y="334">400</text>
-              <text text-anchor="middle" x="520.0" y="334">600</text>
-            <text x="58" y="21">Accuracy (%)</text>
-            <text text-anchor="middle" x="290" y="355">
-              Budget (% of cartridge-sized reference)
-            </text>
-            <path class="reference" d="M58 86.17H520"></path>
-            <text text-anchor="end" x="515" y="79.17">Whole record 82.9%</text>
-            <path class="reference" d="M58 214.96H520"></path>
-            <text text-anchor="end" x="515" y="234.96">No record 35.2%</text>
-            <path class="reference" d="M135.0 40V310"></path>
-            <text x="141.0" y="58">Cartridge-sized</text>
-            <text x="141.0" y="78">reference, 100%</text>
-            <polyline class="repeat-line" points="117.29,163.66 366.0,98.59"></polyline>
-            <polyline class="store-line" points="87.64,208.21 117.29,216.58 135.0,201.46 212.0,116.41 366.0,93.46 520.0,98.59"></polyline>
-              <circle class="store-dot" cx="87.64" cy="208.21" r="5">
-                <title>KVzip+ store · K8/V8 · 38.5% budget, 14 MB: 37.7%</title>
-              </circle>
-              <circle class="store-dot" cx="117.29" cy="216.58" r="5">
-                <title>KVzip+ store · K8/V8 · 77% budget, 20.6 MB: 34.6%</title>
-              </circle>
-              <circle class="store-dot" cx="135.0" cy="201.46" r="5">
-                <title>KVzip+ store · K8/V8 · 100% budget, 24.6 MB: 40.2%</title>
-              </circle>
-              <circle class="store-dot" cx="212.0" cy="116.41" r="5">
-                <title>KVzip+ store · K8/V8 · 200% budget, 41.7 MB: 71.7%</title>
-              </circle>
-              <circle class="store-dot" cx="366.0" cy="93.46" r="5">
-                <title>KVzip+ store · K8/V8 · 400% budget, 76 MB: 80.2%</title>
-              </circle>
-              <circle class="store-dot" cx="520.0" cy="98.59" r="5">
-                <title>KVzip+ store · K8/V8 · 600% budget, 110.3 MB: 78.3%</title>
-              </circle>
-              <circle class="repeat-dot" cx="117.29" cy="163.66" r="5">
-                <title>KVzip repeat-pass store · K8/V8 · 77% budget, 20.6 MB: 54.2%</title>
-              </circle>
-              <circle class="repeat-dot" cx="366.0" cy="98.59" r="5">
-                <title>KVzip repeat-pass store · K8/V8 · 400% budget, 76 MB: 78.3%</title>
-              </circle>
-              <rect class="k16-dot" height="8" width="8" x="208.0" y="201.24">
-                <title>KVzip+ store · K16/V16 · 200% budget, 43.4 MB: 38.8%</title>
-              </rect>
-              <rect class="k16-dot" height="8" width="8" x="516.0" y="92.7">
-                <title>KVzip+ store · K16/V16 · 600% budget, 112 MB: 79%</title>
-              </rect>
-          </svg>
-          <p class="finding">
-            At 100% of the reference the KVzip+ store scores <strong>40.2%</strong>,
-            against 35.2% with no record. At 200% it scores 71.7%, at 400%
-            (76 MB) <strong>80.2%</strong> against <strong>82.9%</strong> with the
-            whole record (290 MB). That last difference is inconclusive; it is
-            not a proof of equivalence. On the Qwen readers the same step sat
-            between 20% and 38.5% of a reference four to five times larger in
-            rows.
-          </p>
-          <details>
-            <summary>All gpt-oss-20b scores</summary>
-            <div aria-label="All measured scores on gpt-oss-20b" class="table-scroll" role="region" tabindex="0">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col">Method</th>
-                    <th scope="col">Budget / size, MB</th>
-                    <th scope="col">Full-layer cells kept</th>
-                    <th scope="col">Accuracy</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr><th scope="row">No record</th><td>0.0</td><td>0%</td><td>35.2%</td></tr>
-                  <tr><th scope="row">Whole record</th><td>290 (full cache)</td><td>100%</td><td>82.9%</td></tr>
-                  <tr><th scope="row">KVzip+ store · K8/V8 · 38.5% budget</th><td>14.0</td><td>5.7%</td><td>37.7%</td></tr>
-                  <tr><th scope="row">KVzip+ store · K8/V8 · 77% budget</th><td>20.6</td><td>10%</td><td>34.6%</td></tr>
-                  <tr><th scope="row">KVzip+ store · K8/V8 · 100% budget</th><td>24.6</td><td>13%</td><td>40.2%</td></tr>
-                  <tr><th scope="row">KVzip+ store · K8/V8 · 200% budget</th><td>41.7</td><td>25%</td><td>71.7%</td></tr>
-                  <tr><th scope="row">KVzip+ store · K8/V8 · 400% budget</th><td>76.0</td><td>49%</td><td>80.2%</td></tr>
-                  <tr><th scope="row">KVzip+ store · K8/V8 · 600% budget</th><td>110.3</td><td>73%</td><td>78.3%</td></tr>
-                  <tr><th scope="row">KVzip store · K8/V8 · 77% budget</th><td>20.6</td><td>10%</td><td>54.2%</td></tr>
-                  <tr><th scope="row">KVzip store · K8/V8 · 400% budget</th><td>76.0</td><td>49%</td><td>78.3%</td></tr>
-                  <tr><th scope="row">KVzip+ store · K16/V16 · 200% budget</th><td>43.4</td><td>13%</td><td>38.8%</td></tr>
-                  <tr><th scope="row">KVzip+ store · K16/V16 · 600% budget</th><td>112.0</td><td>39%</td><td>79.0%</td></tr>
-                </tbody>
-              </table>
-            </div>
+          <summary>How strong are the comparisons?</summary>
+          <div class="details-body">
             <p>
-              Sizes are for patient 01; scores cover all four records, 80
-              questions, six samples each, the sampler of the Qwen runs. Answers
-              reason inside the 4,096-token cap; the KVzip+ store at 77% hit the
-              cap 43 times in 480 answers and the repeat-pass store at 77% 166
-              times.
+              “Store ahead” requires both a positive 95% interval for the gain
+              and a sign-test p-value below 0.05. Tests aggregate six samples
+              per question; the bootstrap resamples the 80 questions 10,000
+              times. Reported p-values are unadjusted for multiple comparisons.
             </p>
-          </details>
-          <details>
-            <summary>Statistical comparisons on gpt-oss-20b</summary>
-            <div aria-label="Statistical comparisons on gpt-oss-20b" class="table-scroll" role="region" tabindex="0">
+            <div
+              class="table-scroll"
+              role="region"
+              tabindex="0"
+              aria-label="Statistical comparisons"
+            >
               <table>
                 <thead>
                   <tr>
+                    <th scope="col">Model</th>
                     <th scope="col">Comparison</th>
-                    <th scope="col">Gain</th>
+                    <th scope="col">Gain (points)</th>
                     <th scope="col">95% interval</th>
                     <th scope="col">Sign-test p</th>
                     <th scope="col">Reading</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><th scope="row">Whole record vs no record</th><td>+47.7 pp</td><td>+39.0 to +56.0</td><td>2e-13</td><td>Reader check</td></tr>
-                  <tr><th scope="row">KVzip+ 100% vs whole record</th><td>&minus;42.7 pp</td><td>&minus;50.4 to &minus;35.0</td><td>7e-14</td><td>Store loses</td></tr>
-                  <tr><th scope="row">KVzip+ 200% vs 100%</th><td>+31.5 pp</td><td>+22.7 to +40.0</td><td>6e-8</td><td>The step</td></tr>
-                  <tr><th scope="row">KVzip+ 400% vs 200%</th><td>+8.5 pp</td><td>+4.0 to +13.3</td><td>0.002</td><td>Store gains</td></tr>
-                  <tr><th scope="row">KVzip+ 400% vs whole record</th><td>&minus;2.7 pp</td><td>&minus;7.1 to +1.5</td><td>0.49</td><td>Inconclusive</td></tr>
-                  <tr><th scope="row">KVzip+ 600% vs 400%</th><td>&minus;1.9 pp</td><td>&minus;5.6 to +1.9</td><td>0.44</td><td>Flat</td></tr>
-                  <tr><th scope="row">KVzip+ 600% vs whole record</th><td>&minus;4.6 pp</td><td>&minus;8.5 to &minus;0.8</td><td>0.30</td><td>Inconclusive</td></tr>
-                  <tr><th scope="row">KVzip repeat 77% vs KVzip+ 77%</th><td>+19.6 pp</td><td>+11.3 to +27.9</td><td>7e-7</td><td>Repeat wins at a small budget</td></tr>
-                  <tr><th scope="row">KVzip+ 400% vs KVzip repeat 400%</th><td>+1.9 pp</td><td>&minus;2.7 to +6.7</td><td>1</td><td>Inconclusive</td></tr>
-                  <tr><th scope="row">K8/V8 200% vs K16/V16 200%</th><td>+32.9 pp</td><td>+24.2 to +41.7</td><td>1e-7</td><td>More cells beat more bits</td></tr>
-                  <tr><th scope="row">K8/V8 600% vs K16/V16 600%</th><td>&minus;0.6 pp</td><td>&minus;4.8 to +3.1</td><td>0.41</td><td>Inconclusive</td></tr>
+                  <tr>
+                    <th scope="row">8B</th>
+                    <td>38.5% store vs K8/V4 cartridge</td>
+                    <td>-2.08</td>
+                    <td>-10.00 to +6.04</td>
+                    <td>0.1352</td>
+                    <td>Inconclusive</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">8B</th>
+                    <td>50% store vs K16/V16 cartridge</td>
+                    <td>+3.33</td>
+                    <td>-4.79 to +11.46</td>
+                    <td>0.7283</td>
+                    <td>Inconclusive</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">8B</th>
+                    <td>77% store vs K16/V16 cartridge</td>
+                    <td>+10.00</td>
+                    <td>+1.25 to +18.75</td>
+                    <td>0.0989</td>
+                    <td>Inconclusive</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">14B</th>
+                    <td>38.5% store vs K8/V4 cartridge</td>
+                    <td>+6.04</td>
+                    <td>-1.67 to +13.96</td>
+                    <td>0.2800</td>
+                    <td>Inconclusive</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">14B</th>
+                    <td>50% store vs K16/V16 cartridge</td>
+                    <td>+10.00</td>
+                    <td>+3.33 to +16.88</td>
+                    <td>0.0410</td>
+                    <td>Store ahead</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">14B</th>
+                    <td>77% store vs K16/V16 cartridge</td>
+                    <td>+11.88</td>
+                    <td>+5.00 to +18.96</td>
+                    <td>0.0070</td>
+                    <td>Store ahead</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">14B</th>
+                    <td>100% store vs K16/V16 cartridge</td>
+                    <td>+12.50</td>
+                    <td>+6.04 to +19.17</td>
+                    <td>0.0008</td>
+                    <td>Store ahead</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
             <p>
-              Same method as the Qwen comparisons: six samples aggregated per
-              question, a sign test and a 10,000-draw bootstrap across 80
-              questions, no multiple-comparison correction.
+              These comparisons use cartridge seed 42. A result that is
+              inconclusive does not prove a tie. Four shared patient records
+              also limit how far the result generalizes.
             </p>
-          </details>
-          <details>
-            <summary>Build and evaluation time on gpt-oss-20b</summary>
+          </div>
+        </details>
+        <details id="qwen3-14b">
+          <summary>All Qwen3-14B scores, including both training seeds</summary>
+          <div class="details-body">
+            <div
+              class="table-scroll"
+              role="region"
+              tabindex="0"
+              aria-label="Qwen3-14B complete scores"
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Method</th>
+                    <th scope="col">Budget / size (MB)</th>
+                    <th scope="col">Accuracy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">No record</th>
+                    <td>0.00</td>
+                    <td>46.9%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Whole record</th>
+                    <td>2,010</td>
+                    <td>87.3%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K16/V16 · seed 42</th>
+                    <td>100.76</td>
+                    <td>75.2%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K16/V16 · seed 43</th>
+                    <td>100.76</td>
+                    <td>74.8%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native-start cartridge · seed 42</th>
+                    <td>100.76</td>
+                    <td>69.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K8/V4 · seed 42</th>
+                    <td>38.84</td>
+                    <td>74.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K8/V4 · seed 43</th>
+                    <td>38.84</td>
+                    <td>73.8%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 20% budget</th>
+                    <td>20.12</td>
+                    <td>50.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 38.5% budget</th>
+                    <td>38.73</td>
+                    <td>80.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 50% budget</th>
+                    <td>50.30</td>
+                    <td>85.2%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 77% budget</th>
+                    <td>77.46</td>
+                    <td>87.1%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 100% budget</th>
+                    <td>100.60</td>
+                    <td>87.7%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip store · K8/V4 · 38.5% budget</th>
+                    <td>38.73</td>
+                    <td>69.6%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip store · K8/V4 · 77% budget</th>
+                    <td>77.46</td>
+                    <td>84.2%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      Fast KVzip store · K8/V4 · 2% window · 38.5% budget
+                    </th>
+                    <td>38.73</td>
+                    <td>44.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      Fast KVzip store · K8/V4 · 2% window · 77% budget
+                    </th>
+                    <td>77.46</td>
+                    <td>82.7%</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        <details id="numbers">
+          <summary>All Qwen3-8B scores, including both training seeds</summary>
+          <div class="details-body">
+            <div
+              class="table-scroll"
+              role="region"
+              tabindex="0"
+              aria-label="Qwen3-8B complete scores"
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Method</th>
+                    <th scope="col">Budget / size (MB)</th>
+                    <th scope="col">Accuracy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">No record</th>
+                    <td>0.00</td>
+                    <td>41.7%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Whole record</th>
+                    <td>1,810</td>
+                    <td>87.5%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K16/V16 · seed 42</th>
+                    <td>90.69</td>
+                    <td>71.9%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K16/V16 · seed 43</th>
+                    <td>90.69</td>
+                    <td>69.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native-start cartridge · seed 42</th>
+                    <td>90.69</td>
+                    <td>68.5%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native-start cartridge · seed 43</th>
+                    <td>90.69</td>
+                    <td>67.9%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K8/V4 · seed 42</th>
+                    <td>34.96</td>
+                    <td>71.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K8/V4 · seed 43</th>
+                    <td>34.96</td>
+                    <td>70.2%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip store · K8/V4 · 38.5% budget</th>
+                    <td>34.91</td>
+                    <td>60.6%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 38.5% budget</th>
+                    <td>34.91</td>
+                    <td>69.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      Fast KVzip store · K8/V4 · 2% window · 38.5% budget
+                    </th>
+                    <td>34.91</td>
+                    <td>36.9%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      KVzap store · K8/V4 · 2% window · 38.5% budget
+                    </th>
+                    <td>34.91</td>
+                    <td>45.2%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip store · K8/V4 · 77% budget</th>
+                    <td>69.83</td>
+                    <td>81.7%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 77% budget</th>
+                    <td>69.83</td>
+                    <td>81.9%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      Fast KVzip store · K8/V4 · 2% window · 77% budget
+                    </th>
+                    <td>69.83</td>
+                    <td>71.5%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      KVzap store · K8/V4 · 2% window · 77% budget
+                    </th>
+                    <td>69.83</td>
+                    <td>76.2%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip store · K16/V16 · 77% budget</th>
+                    <td>69.83</td>
+                    <td>53.3%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 50% budget</th>
+                    <td>45.34</td>
+                    <td>75.2%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip store · K8/V4 · 50% budget</th>
+                    <td>45.34</td>
+                    <td>72.3%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      Fast KVzip store · K8/V4 · no window · 38.5% budget
+                    </th>
+                    <td>34.91</td>
+                    <td>57.3%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">
+                      Fast KVzip store · K8/V4 · no window · 77% budget
+                    </th>
+                    <td>69.83</td>
+                    <td>76.2%</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+      </section>
+      <section class="section" id="compute" aria-labelledby="compute-title">
+        <div class="section-heading">
+          <p class="eyebrow">Build work · Qwen3-14B</p>
+          <h2 id="compute-title">Seconds to build. Hours to train.</h2>
+          <p>
+            Both routes prepare memory for later questions. These measurements
+            cover H100 build work per patient record.
+          </p>
+        </div>
+        <div class="build-pair">
+          <article class="store">
+            <span class="method-tag">Selected store · KVzip+ and K8/V4</span
+            ><strong class="build-number">22–35 <small>seconds</small></strong>
             <p>
-              A four-record store build (model load with 42 GB of weights
-              dequantized from MXFP4, one prefill per record in 512-row chunks
-              under eager attention, scoring, selection, coding and the read
-              check) took 123 to 136 seconds on an H100, 31 to 34 seconds per
-              record. The 480-answer panels took 0.35 hours with no record, 1.4
-              to 2.7 hours per store and 2.4 hours with the whole record: eager
-              attention and 300 to 1,500-token reasoning answers make them longer
-              than on the Qwen readers.
+              One quarter of the four-record build on one H100, including model
+              load, prefill, scoring, selection and coding.
             </p>
-          </details>
-        </article>
-        <div class="note">
-          <p>
-            <strong>What this reader changes.</strong> The store&rsquo;s accuracy
-            against bytes is a step between 13% and 25% of the full-layer cells,
-            flat from half the cells up. The repeat-pass scorer beats KVzip+ by
-            19.6 points at the small budget and ties it at the large one, where
-            on both Qwen readers KVzip+ led at every budget. With K8/V8 the read
-            check passes at 0.87 to 0.98 across records; K8/V4 fails it. A
-            reading, not a demonstrated mechanism: this reader keeps the record
-            in 96 cells per row (8 heads of width 64 in 12 layers) against 320
-            on Qwen3-14B, so each kept cell carries less, and narrower keys
-            tolerate less rounding. Whether a trained 17.5 MB cartridge would
-            read the record here is the open question this page cannot answer;
-            the store at that size does not.
-          </p>
-        </div>
-      </section>
-      <section id="compute">
-        <h2>Seconds to build. Hours to train.</h2>
-        <p class="intro">
-          The 14B run timed the cartridge’s answer synthesis, initialization,
-          fit and training on H100 GPUs. Store construction includes model
-          loading, prefill, selection and coding, divided across four records.
-        </p>
-        <div class="costs">
-          <div class="cost">
-            <span class="tag"
-              >Selected store · KVzip+ selection / K8/V4 coding</span
+          </article>
+          <article class="cartridge">
+            <span class="method-tag">Fitted cartridge</span
+            ><strong class="build-number"
+              >4.8–5.1 <small>GPU-hours</small></strong
             >
-            <div class="big">22–35 seconds</div>
-            <p class="small">
-              One quarter of the four-record build.<br />Model load included.
+            <p>
+              Answer synthesis, initialization, fitting and training. Earlier
+              question generation is excluded.
             </p>
-          </div>
-          <div class="cost cart">
-            <span class="tag caution">Fitted cartridge · per record</span>
-            <div class="big">4.8–5.1 GPU-hours</div>
-            <p class="small">
-              About 17,300–18,200 GPU-seconds.<br />Initial question generation
-              excluded.
-            </p>
-          </div>
+          </article>
         </div>
-        <p class="intro">
-          That is roughly <strong>500–830× more build compute</strong> for the
-          cartridge, using the endpoints of the reported ranges. “About 700×” is
-          a rough summary, not a fixed ratio or an end-to-end serving speedup.
+        <p class="callout">
+          Roughly <strong>500–830× more build compute</strong> for the
+          cartridge, using the reported range endpoints. This does not measure
+          serving speed or lifetime cost.
         </p>
         <details>
-          <summary>Where the cartridge time goes</summary>
-          <div
-            aria-label="Cartridge build stages"
-            class="table-scroll"
-            role="region"
-            tabindex="0"
-          >
-            <table>
-              <thead>
-                <tr>
-                  <th>14B stage</th>
-                  <th>Measured work</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th>Answer synthesis</th>
-                  <td>15,500 answers; 2.5 GPU-hours across four GPUs</td>
-                </tr>
-                <tr>
-                  <th>Native start</th>
-                  <td>16 seconds per record</td>
-                </tr>
-                <tr>
-                  <th>Capture and fit</th>
-                  <td>449–538 seconds per record</td>
-                </tr>
-                <tr>
-                  <th>Training</th>
-                  <td>14,781–15,221 seconds per cartridge</td>
-                </tr>
-              </tbody>
-            </table>
+          <summary>
+            Build stages and why this is not a serving-speed result
+          </summary>
+          <div class="details-body">
+            <div
+              class="table-scroll"
+              role="region"
+              tabindex="0"
+              aria-label="Cartridge build work"
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Cartridge stage</th>
+                    <th scope="col">Measured H100 work</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Answer synthesis</th>
+                    <td>15,500 answers; 2.5 GPU-hours across four GPUs</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native initialization</th>
+                    <td>16 seconds per record</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Capture and fit</th>
+                    <td>449–538 seconds per record</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Training</th>
+                    <td>14,781–15,221 seconds per cartridge</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              The 15,500 practice questions were generated earlier and reused;
+              their generation cost is excluded. The 8B training used A100-40GB,
+              so it is not used for this H100 comparison.
+            </p>
+            <p>
+              The 14B cartridge evaluations took 1.6–1.8 hours per 480 answers;
+              store evaluations took 2.9–3.6 hours. Answer lengths differ. These
+              runs do not establish a controlled throughput comparison or a
+              break-even number of reads.
+            </p>
           </div>
-          <p>
-            The 15,500 self-study questions were generated earlier and reused.
-            Their generation cost is excluded, which favors the cartridge. The
-            8B training was measured on A100-40GB; its H100 build estimate is
-            not a like-for-like timing, so it is not used for the headline
-            ratio.
-          </p>
         </details>
-        <div class="note">
+      </section>
+      <section class="section" id="gpt-oss-20b" aria-labelledby="goss-title">
+        <div class="section-heading">
+          <p class="eyebrow">A separate check · gpt-oss-20b</p>
+          <h2 id="goss-title">The small store wasn’t enough.</h2>
           <p>
-            <strong>Build cost does not settle lifetime cost.</strong> The 14B
-            cartridge evaluations took 1.6–1.8 hours per 480 answers; the KVzip+
-            stores at 38.5–100% took 2.9–3.6 hours. Answer lengths differ. These
-            runs are not a controlled serving-throughput comparison, and they do
-            not establish a break-even read count.
+            This model was tested with stores only.
+            <strong>No cartridge was trained</strong>, so there is no
+            cartridge-versus-store winner here. It needed K8/V8 coding (8-bit
+            integer keys and values); the Qwen K8/V4 recipe failed the read
+            check.
           </p>
         </div>
+        <div class="answer-chart goss-chart">
+          <p class="chart-title">Accuracy at actual saved-memory sizes</p>
+          <div class="answer-row store">
+            <div class="answer-label">
+              <strong>24.6 MB store</strong
+              ><span class="answer-detail">KVzip+ · K8/V8</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 40.21%"></span>
+            </div>
+            <strong class="answer-value">40.2%</strong>
+          </div>
+          <div class="answer-row store">
+            <div class="answer-label">
+              <strong>76.0 MB store</strong
+              ><span class="answer-detail">KVzip+ · K8/V8</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 80.21%"></span>
+            </div>
+            <strong class="answer-value">80.2%</strong>
+          </div>
+          <div class="answer-row whole">
+            <div class="answer-label">
+              <strong>290 MB whole record</strong
+              ><span class="answer-detail">Full-record reference</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 82.92%"></span>
+            </div>
+            <strong class="answer-value">82.9%</strong>
+          </div>
+          <div class="answer-axis" aria-hidden="true">
+            <span>0%</span><span>25%</span><span>50%</span><span>75%</span
+            ><span>100%</span>
+          </div>
+          <p class="axis-label">Answer accuracy · higher is better</p>
+        </div>
+        <p class="caption">
+          Patient 01 sizes; all four records contribute to accuracy. At 76 MB,
+          the store trails the whole-record mean by 2.7 points, with a 95%
+          interval from −7.1 to +1.5. The difference is inconclusive, not proof
+          of equivalence. No-record accuracy is 35.2%.
+        </p>
+        <details>
+          <summary>
+            All third-model scores and the different memory layout
+          </summary>
+          <div class="details-body">
+            <div
+              class="table-scroll"
+              role="region"
+              tabindex="0"
+              aria-label="All gpt-oss-20b scores"
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Memory method</th>
+                    <th scope="col">Size (MB)</th>
+                    <th scope="col">Accuracy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">No record</th>
+                    <td>0.0</td>
+                    <td>35.21%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Whole record</th>
+                    <td>290.0</td>
+                    <td>82.92%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ · K8/V8</th>
+                    <td>14.0</td>
+                    <td>37.71%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ · K8/V8</th>
+                    <td>20.6</td>
+                    <td>34.58%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ · K8/V8</th>
+                    <td>24.6</td>
+                    <td>40.21%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ · K8/V8</th>
+                    <td>41.7</td>
+                    <td>71.67%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ · K8/V8</th>
+                    <td>76.0</td>
+                    <td>80.21%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ · K8/V8</th>
+                    <td>110.3</td>
+                    <td>78.33%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip · K8/V8</th>
+                    <td>20.6</td>
+                    <td>54.17%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip · K8/V8</th>
+                    <td>76.0</td>
+                    <td>78.33%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ · K16/V16</th>
+                    <td>43.4</td>
+                    <td>38.75%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ · K16/V16</th>
+                    <td>112.0</td>
+                    <td>78.96%</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Added December 7, 2026. Only 12 layers hold the full record; 12
+              use a 128-row sliding window. K8/V8 stores include about 7.3 MB of
+              template and window rows; K16/V16 stores include about 8.8 MB. The
+              290 MB reference is the useful full-record cache including the
+              window rows, not total GPU memory.
+            </p>
+            <p>
+              The original page used percentages of a hypothetical
+              cartridge-sized reference. Actual MB are shown here because no
+              such cartridge was trained. The standard KVzip scorer scored 54.2%
+              versus KVzip+’s 34.6% at 20.6 MB: selector rankings do not carry
+              over from the Qwen models.
+            </p>
+            <p>
+              K8/V4 failed the top-token agreement check and was not evaluated
+              for answer quality. K8/V8 passed the amended read check.
+              Four-record builds took 123–136 seconds on an H100, including
+              model load, or roughly 31–34 seconds per record.
+            </p>
+          </div>
+        </details>
+      </section>
+      <section class="section" id="method" aria-labelledby="method-title">
+        <div class="section-heading">
+          <p class="eyebrow">Scope and method</p>
+          <h2 id="method-title">
+            A document-memory test, not a universal ranking.
+          </h2>
+          <p>
+            Four records from one medical benchmark do not establish a winner
+            for every document, model or workload. This study did not compare
+            vector databases or retrieval-augmented generation.
+          </p>
+        </div>
+        <div class="takeaway-pair" id="limits">
+          <article>
+            <h3>80 questions, not 480 independent tasks.</h3>
+            <p>
+              Six sampled answers per question improve the estimate for that
+              question. Questions still share four records. The tests do not
+              establish performance across a broad patient population.
+            </p>
+          </article>
+          <article>
+            <h3>Stored bytes are not GPU memory.</h3>
+            <p>
+              Budgets describe the saved context. The reader’s weights, working
+              memory and decoding allocations are separate. A smaller file alone
+              does not establish faster serving.
+            </p>
+          </article>
+        </div>
+        <details>
+          <summary>Evaluation and training settings</summary>
+          <div class="details-body">
+            <p>
+              <strong>Data:</strong> LongHealth patients 01, 03, 05 and 06; 20
+              questions each. Qwen3-8B and Qwen3-14B in bfloat16 with thinking
+              enabled; gpt-oss-20b with MXFP4 experts dequantized to bfloat16
+              and medium reasoning effort.
+            </p>
+            <p>
+              <strong>Sampling:</strong> six answers per question; temperature
+              0.6, top-k 20, top-p 0.95, generation seed 0, shared 4,096-token
+              answer cap. Methods hit that cap at different rates.
+            </p>
+            <p>
+              <strong>Training:</strong> fitted initialization, 1,440 updates,
+              32 packed 2,048-token sequences per update; learning rate 0.035,
+              Adam beta2 0.999, float32 master weights and FlexAttention. Fitted
+              seeds 42 and 43; native-initialization controls are in the full
+              tables.
+            </p>
+            <p>
+              <strong>Budget:</strong> every patient has its own target. The 14B
+              reference has 614 rows; the trained cartridge adds a sink row,
+              giving 100.6 versus 100.8 MB for patient 01. Coded cartridge size
+              is approximately 38.5% of its original size.
+            </p>
+          </div>
+        </details>
         <details id="ssd-serving">
-          <summary>Serving the whole record from SSD instead (MFlashKV), modeled</summary>
-          <p>
-            MFlashKV (MiniMax, December 2026, MIT code) keeps a session&rsquo;s
-            whole KV history on an NVMe SSD pool and serves MiniMax-M4&rsquo;s
-            block-sparse attention from it. An indexer trained into the model
-            picks 128 blocks of 16 tokens per query two layers ahead, a
-            compressed index and a recently-used pool stay in GPU memory, and
-            GPU warps fetch the missing 4 KiB blocks over RoCE with no CPU on
-            the path. It is not a compression method, and only its transport
-            is released. On a dense reader such as Qwen3-14B it is therefore
-            not a quality point: given the whole record the reader scores the
-            whole record&rsquo;s 87.3% wherever the bytes rest. It is a
-            serving-cost point.
-          </p>
-          <div aria-label="Modeled restore cost per turn on Qwen3-14B" class="table-scroll" role="region" tabindex="0">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Qwen3-14B, patient 01</th>
-                  <th scope="col">Accuracy</th>
-                  <th scope="col">In GPU memory while decoding</th>
-                  <th scope="col">Restore per turn, 8 remote SSDs / 1 SSD</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr><th scope="row">Whole record, prefilled</th><td>87.3%</td><td>2.01 GB</td><td>prefill, 0.5 to 0.9 s on one H100</td></tr>
-                <tr><th scope="row">Whole record on SSD, MFlashKV transport</th><td>87.3%</td><td>2.01 GB</td><td>17 ms / 138 ms</td></tr>
-                <tr><th scope="row">KVzip+ store · K8/V4 · 77% budget, on SSD</th><td>87.1%</td><td>77.5 MB</td><td>0.7 ms / 5.3 ms</td></tr>
-                <tr><th scope="row">Cartridge · K16/V16, on SSD</th><td>75.2%</td><td>100.8 MB</td><td>0.9 ms / 6.9 ms</td></tr>
-              </tbody>
-            </table>
+          <summary>Where does SSD offloading fit?</summary>
+          <div class="details-body">
+            <p>
+              Offloading changes where memory lives and how it is fetched. This
+              page reports the measured memory-quality and build-work
+              comparisons. It does not report a measured SSD serving result.
+            </p>
+            <p>
+              <a href="https://github.com/MiniMax-AI/MFlashKV">MFlashKV</a>
+              explores SSD-backed serving. Its modeled transfer times have been
+              removed from these result charts so estimates are not confused
+              with measurements from this experiment.
+            </p>
           </div>
-          <p>
-            The rates are the paper&rsquo;s measured transport rates, about 115
-            GB/s over eight remote SSDs and 14.6 GB/s over one. Per turn, SSD
-            beats prefill for every row. Between decode steps the record cannot
-            stay on SSD on a dense reader: it reads 50 MB per layer per step,
-            3.4 ms over one SSD, against a window of about 0.33 ms per layer at
-            the H100&rsquo;s bandwidth floor for a 14B step at batch 8. The
-            store reads 1.8 MB per layer and fits. MFlashKV&rsquo;s own
-            per-query read is 0.5 MB per layer, 96 times less than the dense
-            need, which is what its trained sparse selection buys on its own
-            model. These numbers are modeled from the paper and this
-            page&rsquo;s measurements, added December 7, 2026, and not measured
-            here; a measurement needs a Hopper GPU with a DOCA RoCE NIC and a
-            second host with a dedicated SSD under the MFlashKV kernel module.
-            Code and paper: the
-            <a href="https://github.com/MiniMax-AI/MFlashKV">MFlashKV repository</a>.
-          </p>
         </details>
       </section>
-      <section id="method">
-        <h2>The experiment behind the numbers.</h2>
-        <p class="intro">
-          This is a narrow comparison of two ways to store document context. It
-          does not test retrieval-augmented generation, vector databases, or
-          general storage systems.
-        </p>
-        <dl class="method-grid">
-          <dt>Data</dt>
-          <dd>
-            LongHealth patient records 01, 03, 05 and 06; 20 questions per
-            record.
-          </dd>
-          <dt>Readers</dt>
-          <dd>
-            Qwen3-8B and Qwen3-14B in bfloat16, with thinking enabled. gpt-oss-20b
-            (store alone) in bfloat16 with MXFP4 experts dequantized, reasoning
-            at medium effort.
-          </dd>
-          <dt>Evaluation</dt>
-          <dd>
-            Six sampled answers per question; temperature 0.6, top-k 20, top-p
-            0.95, generation seed 0 and a 4,096-token answer cap. Same sampler
-            across methods within each reader.
-          </dd>
-          <dt>Training</dt>
-          <dd>
-            Fitted start, 1,440 updates, 32 packed sequences of 2,048 tokens per
-            update; learning rate 0.035, Adam beta2 0.999, float32 master
-            weights and FlexAttention. Fitted cartridges tested with seeds 42
-            and 43; native starts are controls.
-          </dd>
-          <dt>Metric</dt>
-          <dd>
-            Mean answer accuracy over 480 sampled answers. Statistical
-            comparisons aggregate the six samples per question, then use a sign
-            test and 10,000-draw bootstrap across 80 questions.
-          </dd>
-          <dt>Memory</dt>
-          <dd>
-            Decimal MB. Tables show store target budgets and cartridge sizes for
-            patient 01; every patient has its own target. The 14B store grid
-            uses 614 reference rows, while the trained cartridge includes an
-            extra sink row (615): 100.6 MB versus 100.8 MB. Scores cover all
-            four patients. Stored-memory budgets are not measurements of total
-            GPU memory use.
-          </dd>
-        </dl>
-        <div class="anchor" id="limits">
-          <h3>What remains uncertain</h3>
-          <ul>
-            <li>
-              <strong>Generalization:</strong> four records, one medical domain
-              and one model family. Six samples do not turn 80 questions into
-              480 independent tasks. Questions also share records; the reported
-              tests do not establish performance across a broad patient
-              population.
-            </li>
-            <li>
-              <strong>Statistical strength:</strong> no equivalence margin was
-              tested. The reported p-values are per comparison, without a
-              multiple-comparison correction. The 14B half-budget p = 0.041 is
-              weaker evidence than its full-budget p = 0.0008.
-            </li>
-            <li>
-              <strong>Answer length:</strong> capped answers count as wrong, and
-              some store arms hit the cap more often. The comparison includes
-              this behavior under the shared cap.
-            </li>
-            <li>
-              <strong>Smaller cartridges and serving:</strong> neither a trained
-              cartridge below the coded budget nor a controlled lifetime-cost
-              comparison is available here.
-            </li>
-            <li>
-              <strong>Third reader:</strong> on gpt-oss-20b no cartridge was
-              trained, so the store is placed against the whole record and no
-              record only. The K8/V4 coder failed its read check there; the
-              K8/V8 numbers are not byte-for-byte comparable with the Qwen
-              stores.
-            </li>
-          </ul>
-        </div>
-      </section>
-      <section id="evidence">
-        <h2>Checked against the saved readouts.</h2>
-        <p class="intro">
-          The scores and comparison statistics here were checked against the
-          three archived JSON readouts for the 8B scorer comparison, its
-          additional budgets, and the 14B comparison. This review did not rerun
-          training or independently rescore every answer.
-        </p>
-        <p class="intro">
-          The gpt-oss-20b section was added on December 7, 2026 from that
-          day&rsquo;s panel readout and is not part of the December 6 review.
-        </p>
-        <a class="download" download="" href="data/cartridges-vs-stores.json"
-          >Download reviewed scores and statistics (JSON)</a
-        >
-        <details>
-          <summary>Corrections made in this review</summary>
+      <section class="section" id="evidence" aria-labelledby="sources-title">
+        <div class="section-heading">
+          <p class="eyebrow">Sources</p>
+          <h2 id="sources-title">The numbers stay available.</h2>
           <p>
-            The previous page and the later 14B report’s retrospective 8B column
-            disagree with the original 8B machine readout. This page uses the
-            original readout for 8B. Both 8B readout files agree on the repeated
-            baseline scores.
+            The Qwen scores and tests were checked against the saved machine
+            readouts. The third-model results were checked separately. This
+            presentation update did not rerun training.
           </p>
-          <div
-            aria-label="Corrections to previous page"
-            class="table-scroll"
-            role="region"
-            tabindex="0"
+        </div>
+        <div class="source-grid">
+          <a href="data/cartridges-vs-stores.json" download
+            ><strong>Qwen scores and statistics</strong
+            ><span>Reviewed means, tests and source hashes · JSON</span></a
+          ><a
+            href="https://github.com/mcgrof/knlp/tree/main/research/kv_compactor"
+            ><strong>Selection and coding implementation</strong
+            ><span>KV compactor · current code</span></a
+          ><a
+            href="https://github.com/mcgrof/knlp/tree/main/research/cartridges_cas"
+            ><strong>Cartridge training implementation</strong
+            ><span>Current code, not a verified reproduction snapshot</span></a
+          ><a
+            href="https://github.com/mcgrof/knlp/blob/f576c47d015050f6224a15048b9082e6bbfed937/docs/cartridges-vs-stores.html"
+            ><strong>Earlier numerical report</strong
+            ><span
+              >Original tables, third-model statistics and review notes</span
+            ></a
           >
-            <table class="audit-table">
-              <thead>
-                <tr>
-                  <th>8B result</th>
-                  <th>Previous page</th>
-                  <th>Saved readout</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th>K16/V16 cartridge, seed 43</th>
-                  <td>73.3%</td>
-                  <td>69.0%</td>
-                </tr>
-                <tr>
-                  <th>K8/V4 cartridge, seed 43</th>
-                  <td>72.1%</td>
-                  <td>70.2%</td>
-                </tr>
-                <tr>
-                  <th>Native-start cartridge, seed 42</th>
-                  <td>70.0%</td>
-                  <td>68.5%</td>
-                </tr>
-                <tr>
-                  <th>KVzip store, coded budget</th>
-                  <td>69.8%</td>
-                  <td>60.6%</td>
-                </tr>
-                <tr>
-                  <th>KVzip store, 77% budget</th>
-                  <td>77.3%</td>
-                  <td>81.7%</td>
-                </tr>
-                <tr>
-                  <th>K16/V16 store, 77% budget</th>
-                  <td>77.3%</td>
-                  <td>53.3%</td>
-                </tr>
-                <tr>
-                  <th>Fast KVzip with window, 77% budget</th>
-                  <td>61.5%</td>
-                  <td>71.5%</td>
-                </tr>
-                <tr>
-                  <th>KVzip+ at 77% vs. seed 42</th>
-                  <td>p &lt; 0.01; declared win</td>
-                  <td>p = 0.099; inconclusive under the fixed rule</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p>
-            “Tie,” “coder is free,” and an asserted small-budget cartridge niche
-            were also removed. A test that fails to detect a difference does not
-            establish equivalence or zero quality cost.
-          </p>
-        </details>
+        </div>
         <details>
-          <summary>Reproduction and source notes</summary>
-          <p>
-            The downloadable data records the source readout blob hashes and the
-            exact reported means and tests. The model revisions are
-            <code>b968826d9c46dd6066d109eabc6255188de91218</code> for 8B and
-            <code>40c069824f4251a91eefaf281ebe4c544efd3e18</code> for 14B. The
-            archived 8B report identifies evaluation code at local commit
-            <code>997cf4f5</code>, marked unpushed; a public reproduction of
-            that exact snapshot has not been verified.
-          </p>
-          <p>
-            The 14B store-build check allowed a larger numerical batch tolerance
-            than the 8B default (6 versus 2), while retaining top-token
-            agreement checks. Scores are from the archived evaluations; the
-            review does not certify bitwise equivalence between batch sizes.
-          </p>
-          <p>
-            Implementation:
-            <a
-              href="https://github.com/mcgrof/knlp/tree/main/research/kv_compactor"
-              >KV compactor</a
-            >
-            and
-            <a
-              href="https://github.com/mcgrof/knlp/tree/main/research/cartridges_cas"
-              >cartridge training</a
-            >. These links point to current code, not a verified reproduction
-            snapshot.
-          </p>
+          <summary>Source corrections and reproduction limits</summary>
+          <div class="details-body">
+            <p>
+              The original 8B machine readouts disagree with a later
+              retrospective table. This page keeps the readout values, including
+              69.0% for the seed-43 original cartridge and 81.9% for the KVzip+
+              store at 77%. The latter’s seed-42 comparison has p = 0.099 and is
+              inconclusive.
+            </p>
+            <p>
+              The archived 8B evaluation identifies a local, unpushed code
+              snapshot; public reproduction of that exact version has not been
+              verified. The 14B store-build check allowed a numerical batch
+              tolerance of 6 versus the 8B default of 2, while retaining
+              top-token agreement checks. The results do not certify bitwise
+              agreement across batch sizes.
+            </p>
+            <p>
+              All statistical claims remain scoped to the reported questions and
+              tests. No equivalence margin or multiple-comparison correction was
+              applied.
+            </p>
+          </div>
         </details>
       </section>
-      <section id="related">
-        <h2>Continue reading.</h2>
-        <div class="links">
-          <a href="cartridges.html">Cartridges: method and serving</a
+      <section class="section" id="related">
+        <div class="section-heading">
+          <p class="eyebrow">Continue reading</p>
+          <h2>Method, economics and alternatives.</h2>
+        </div>
+        <div class="source-grid">
+          <a href="cartridges.html"
+            ><strong>How cartridges work</strong
+            ><span>Method and serving</span></a
           ><a href="https://kvcache.io/cartridge-economics.html"
-            >Cartridge economics</a
-          ><a href="https://arxiv.org/abs/2506.06266">Cartridges paper</a
-          ><a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale</a
-          ><a href="https://arxiv.org/abs/2505.23416">KVzip</a
-          ><a href="https://arxiv.org/abs/2601.17668">Fast KVzip</a
-          ><a href="https://arxiv.org/abs/2601.07891">KVzap</a
-          ><a href="https://github.com/MiniMax-AI/MFlashKV">MFlashKV</a>
+            ><strong>Cartridge economics</strong
+            ><span>Training cost and reuse</span></a
+          ><a href="https://arxiv.org/abs/2505.23416"
+            ><strong>KVzip paper</strong
+            ><span>Reconstruction-based cache selection</span></a
+          ><a href="https://arxiv.org/abs/2506.06266"
+            ><strong>Cartridges paper</strong
+            ><span>Training compact document memory</span></a
+          >
         </div>
       </section>
-      <footer>
-        knlp · Reviewed December 6, 2026 · Updated December 7, 2026 · <a href="#main">Back to top</a>
-      </footer>
     </main>
-    <script>
-      function revealAnchor() {
-        var target = document.getElementById(location.hash.slice(1));
-        if (target) {
-          var parent = target;
-          while (parent) {
-            if (parent.tagName === "DETAILS") parent.open = true;
-            parent = parent.parentElement;
-          }
+    <footer class="site-footer page-width">
+      <a href="index.html">knlp research</a>
+      <p>
+        Presentation reviewed December 7, 2026 · Experiment scope shown with
+        results
+      </p>
+    </footer>
+    <script id="comparison-records" type="application/json">
+      [
+        {
+          "model": "8B",
+          "budget": 38.5,
+          "store": 0.6896,
+          "cart": 0.7104,
+          "whole": 0.875,
+          "storeMB": 34.91,
+          "cartMB": 34.95514,
+          "wholeMB": 1810,
+          "cartFormat": "K8/V4",
+          "diff": -0.0208,
+          "low": -0.1,
+          "high": 0.0604,
+          "p": 0.1351564508456704,
+          "verdict": "no decision"
+        },
+        {
+          "model": "8B",
+          "budget": 50.0,
+          "store": 0.7521,
+          "cart": 0.7188,
+          "whole": 0.875,
+          "storeMB": 45.34,
+          "cartMB": 90.68544,
+          "wholeMB": 1810,
+          "cartFormat": "K16/V16",
+          "diff": 0.0333,
+          "low": -0.0479,
+          "high": 0.1146,
+          "p": 0.7283324808813632,
+          "verdict": "no decision"
+        },
+        {
+          "model": "8B",
+          "budget": 77.0,
+          "store": 0.8187,
+          "cart": 0.7188,
+          "whole": 0.875,
+          "storeMB": 69.83,
+          "cartMB": 90.68544,
+          "wholeMB": 1810,
+          "cartFormat": "K16/V16",
+          "diff": 0.1,
+          "low": 0.0125,
+          "high": 0.1875,
+          "p": 0.09887174959294498,
+          "verdict": "no decision"
+        },
+        {
+          "model": "14B",
+          "budget": 38.5,
+          "store": 0.8,
+          "cart": 0.7396,
+          "whole": 0.8729,
+          "storeMB": 38.73,
+          "cartMB": 38.839044,
+          "wholeMB": 2010,
+          "cartFormat": "K8/V4",
+          "diff": 0.0604,
+          "low": -0.0167,
+          "high": 0.1396,
+          "p": 0.27995623852893914,
+          "verdict": "no decision"
+        },
+        {
+          "model": "14B",
+          "budget": 50.0,
+          "store": 0.8521,
+          "cart": 0.7521,
+          "whole": 0.8729,
+          "storeMB": 50.3,
+          "cartMB": 100.7616,
+          "wholeMB": 2010,
+          "cartFormat": "K16/V16",
+          "diff": 0.1,
+          "low": 0.0333,
+          "high": 0.1688,
+          "p": 0.04095959151163697,
+          "verdict": "above"
+        },
+        {
+          "model": "14B",
+          "budget": 77.0,
+          "store": 0.8708,
+          "cart": 0.7521,
+          "whole": 0.8729,
+          "storeMB": 77.46,
+          "cartMB": 100.7616,
+          "wholeMB": 2010,
+          "cartFormat": "K16/V16",
+          "diff": 0.1188,
+          "low": 0.05,
+          "high": 0.1896,
+          "p": 0.0070003666914999485,
+          "verdict": "above"
+        },
+        {
+          "model": "14B",
+          "budget": 100.0,
+          "store": 0.8771,
+          "cart": 0.7521,
+          "whole": 0.8729,
+          "storeMB": 100.6,
+          "cartMB": 100.7616,
+          "wholeMB": 2010,
+          "cartFormat": "K16/V16",
+          "diff": 0.125,
+          "low": 0.0604,
+          "high": 0.1917,
+          "p": 0.0008213953115046024,
+          "verdict": "above"
         }
-      }
-      addEventListener("hashchange", revealAnchor);
-      revealAnchor();
+      ]
     </script>
   </body>
 </html>
