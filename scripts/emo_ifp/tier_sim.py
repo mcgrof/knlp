@@ -40,6 +40,12 @@ Policies for the D slots:
             the slots and the experts just fetched
   lru       every fetched expert is admitted; the least recently used
             of the D slots leaves
+  oracle    every fetched expert is admitted; the slots keep the D
+            experts whose next use is the nearest. It reads the
+            future of the trace, so no real store can run it: it is
+            the bound on what a better eviction rule can save. It
+            gives the least number of fetches, not the least wait: a
+            host copy and a drive read count the same.
 
 Under ``static``, ``prompt``, ``window`` and ``decay`` a fetched expert
 is used for its step and then dropped, the worst case for those rules;
@@ -69,7 +75,7 @@ import os
 
 import numpy as np
 
-POLICIES = ("static", "prompt", "window", "decay", "decay-admit", "lru")
+POLICIES = ("static", "prompt", "window", "decay", "decay-admit", "lru", "oracle")
 
 
 def top_mask(score, block, n):
@@ -139,6 +145,13 @@ def simulate(group, S, D, M, policy, period=16, every=4, decay=0.9):
     last = prof.copy() - 1.0  # lru: profile order before the first use
     win = np.zeros((L, E))
     pin = np.zeros((L, E), dtype=bool)
+    if policy == "oracle":
+        # nxt[t]: the first step after t that uses the expert.
+        nxt = np.full((T, L, E), np.inf)
+        for t in range(T - 2, -1, -1):
+            nxt[t] = nxt[t + 1]
+            for g in group:
+                nxt[t][rows, g["ids"][:, t + 1].astype(np.int64)] = t + 1
     for t in range(T):
         if "picks" in g0 and t % period == 0:
             # Bounded mode: the picks of this window sit in their own
@@ -175,6 +188,11 @@ def simulate(group, S, D, M, policy, period=16, every=4, decay=0.9):
         if policy == "lru":
             last[used] = t
             dyn = top_mask(last, fixed, D)
+        elif policy == "oracle":
+            # Among the slots and the experts just fetched. Where the
+            # next use is equal (never again), lru decides.
+            last[used] = t
+            dyn = top_mask(-nxt[t] + 1e-6 * last, fixed | ~(dyn | used), D)
         elif policy == "window":
             win += wsum
             if (t + 1) % period == 0:
@@ -312,6 +330,12 @@ def main():
         help="count as if each token used only its K0 most probable "
         "routed experts in the decode steps",
     )
+    ap.add_argument(
+        "--decay",
+        type=float,
+        default=0.9,
+        help="factor per step of the decay and decay-admit policies",
+    )
     ap.add_argument("--host-ms", type=float, default=0.46)
     ap.add_argument("--drive-ms", type=float, default=1.7)
     ap.add_argument("--decode-ms", type=float, default=14.2)
@@ -378,7 +402,9 @@ def main():
                 continue
             for M in hosts:
                 M = min(M, E - S)
-                c = merge([simulate([r], S, D, M, pol, P) for r in reqs])
+                c = merge(
+                    [simulate([r], S, D, M, pol, P, decay=args.decay) for r in reqs]
+                )
                 v = report(c, *ms)
                 v.update(S=S, D=D, M=M, policy=pol, gpu_gb=gb(S + D), host_gb=gb(M))
                 res["exact"].append(v)
@@ -406,7 +432,12 @@ def main():
                 for pol in args.policy or ("lru", "decay-admit", "window"):
                     for M in args.host or (0, 32, 64, E - S):
                         M = min(M, E - S)
-                        c = merge([simulate(g, S, D, M, pol, P) for g in grp])
+                        c = merge(
+                            [
+                                simulate(g, S, D, M, pol, P, decay=args.decay)
+                                for g in grp
+                            ]
+                        )
                         v = report(c, *ms)
                         v.update(S=S, D=D, M=M, policy=pol, batch=B, mixed=mixed)
                         res["batch"].append(v)
