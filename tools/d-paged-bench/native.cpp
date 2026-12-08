@@ -1,5 +1,11 @@
-// CPU/POSIX analogues of fragmented KV transfer strategies, not GPU benchmarks.
+// CPU/POSIX analogues of fragmented KV transfer strategies. The default
+// build measures host memory and regular files only. Optional parts add
+// io_uring queue depth and DMA-BUF destinations, including GPU memory.
 // Build: g++ -O2 -std=c++17 -Wall -Wextra -Werror native.cpp -o native
+//   -DDPB_URING -luring                    --io uring, --dest dmabuf-heap
+//   -DDPB_GPU_HIP -lamdhip64 -lhsa-runtime64 -lhiprtc
+//                                          --dest dmabuf-gpu on AMD (needs DPB_URING)
+//   -DDPB_GPU_PROVIDER='"file.h"'          another GPU memory provider
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -26,10 +32,150 @@
 #include <time.h>
 #include <unistd.h>
 #include <vector>
+#ifdef DPB_URING
+#include <liburing.h>
+#include <linux/dma-heap.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#endif
+
+// GPU memory providers. A provider defines struct GpuMemory: it allocates
+// GPU memory, exports it as one DMA-BUF, and can fill it, copy it to the
+// host and scatter fragments inside it.
+#if defined(DPB_GPU_PROVIDER)
+// The header defines struct GpuMemory with the interface of the built-in one.
+#include DPB_GPU_PROVIDER
+#define DPB_HAVE_GPU 1
+#elif defined(DPB_GPU_HIP)
+#define __HIP_PLATFORM_AMD__
+#include <hip/hip_runtime_api.h>
+#include <hip/hiprtc.h>
+#include <hsa/hsa_ext_amd.h>
+namespace {
+#define DPB_HAVE_GPU 1
+// One block of threads copies one fragment, 8 bytes per step.
+const char *scatter_source =
+    "extern \"C\" __global__ void dpb_scatter(const unsigned long long *src,\n"
+    "    unsigned long long *dst, const unsigned long long *map,\n"
+    "    unsigned long long words) {\n"
+    "  const unsigned long long *s = src + (unsigned long long)blockIdx.x * words;\n"
+    "  unsigned long long *d = dst + map[blockIdx.x] * words;\n"
+    "  for (unsigned long long i = threadIdx.x; i < words; i += blockDim.x) d[i] = s[i];\n"
+    "}\n";
+
+// GPU memory of an AMD GPU, exported as one DMA-BUF.
+struct GpuMemory {
+  void *base = nullptr;
+  int fd = -1;
+  size_t bytes;
+  bool kernel;
+  hipModule_t module = nullptr;
+  hipFunction_t function = nullptr;
+  void *map_device = nullptr;
+  size_t map_capacity = 0;
+  std::vector<char> code;
+  static const char *provider() { return "hip"; }
+  static void check(hipError_t rc, const char *what) {
+    if (rc != hipSuccess)
+      throw std::runtime_error(std::string("HIP ") + what + ": " + hipGetErrorString(rc));
+  }
+  GpuMemory(size_t n, bool use_kernel) : bytes(n), kernel(use_kernel) {
+    check(hipInit(0), "init");
+    check(hipSetDevice(0), "select device 0");
+    check(hipMalloc(&base, bytes), "allocate");
+    check(hipMemset(base, 0xa5, bytes), "clear");
+    check(hipDeviceSynchronize(), "synchronize");
+    uint64_t offset = 0;
+    if (hsa_amd_portable_export_dmabuf(base, bytes, &fd, &offset) != HSA_STATUS_SUCCESS || offset)
+      throw std::runtime_error("export of GPU memory as a DMA-BUF failed");
+    if (!kernel) return;
+    hiprtcProgram program = nullptr;
+    if (hiprtcCreateProgram(&program, scatter_source, "dpb_scatter.cu", 0, nullptr, nullptr) != HIPRTC_SUCCESS)
+      throw std::runtime_error("create the scatter kernel program");
+    if (hiprtcCompileProgram(program, 0, nullptr) != HIPRTC_SUCCESS) {
+      size_t log_size = 0;
+      (void)hiprtcGetProgramLogSize(program, &log_size);
+      std::string log(log_size, '\0');
+      if (log_size) (void)hiprtcGetProgramLog(program, log.data());
+      throw std::runtime_error("compile the scatter kernel: " + log);
+    }
+    size_t code_size = 0;
+    if (hiprtcGetCodeSize(program, &code_size) != HIPRTC_SUCCESS)
+      throw std::runtime_error("size of the scatter kernel");
+    code.resize(code_size);
+    if (hiprtcGetCode(program, code.data()) != HIPRTC_SUCCESS)
+      throw std::runtime_error("code of the scatter kernel");
+    (void)hiprtcDestroyProgram(&program);
+    check(hipModuleLoadData(&module, code.data()), "load the scatter kernel");
+    check(hipModuleGetFunction(&function, module, "dpb_scatter"), "find the scatter kernel");
+  }
+  ~GpuMemory() {
+    if (map_device) (void)hipFree(map_device);
+    if (module) (void)hipModuleUnload(module);
+    if (fd >= 0) (void)hsa_amd_portable_close_dmabuf(fd);
+    if (base) (void)hipFree(base);
+  }
+  GpuMemory(const GpuMemory &) = delete;
+  GpuMemory &operator=(const GpuMemory &) = delete;
+  int dmabuf_fd() const { return fd; }
+  void fill(size_t offset, size_t n, unsigned char value) {
+    check(hipMemset(static_cast<char *>(base) + offset, value, n), "fill");
+    check(hipDeviceSynchronize(), "synchronize");
+  }
+  void download(unsigned char *host, size_t offset, size_t n) {
+    check(hipMemcpy(host, static_cast<char *>(base) + offset, n, hipMemcpyDeviceToHost), "download");
+  }
+  // Copy n fragments from the staging area to their slots; returns launches.
+  uint64_t scatter(size_t staging_offset, const uint64_t *map, size_t n, size_t fragment) {
+    if (!n) return 0;
+    char *b = static_cast<char *>(base);
+    if (!kernel) {
+      for (size_t j = 0; j < n; ++j)
+        check(hipMemcpyAsync(b + map[j] * fragment, b + staging_offset + j * fragment, fragment,
+                             hipMemcpyDeviceToDevice, nullptr), "device copy");
+      check(hipDeviceSynchronize(), "synchronize");
+      return 0;
+    }
+    if (n > map_capacity) {
+      if (map_device) check(hipFree(map_device), "free the slot table");
+      map_device = nullptr;
+      check(hipMalloc(&map_device, n * sizeof(uint64_t)), "allocate the slot table");
+      map_capacity = n;
+    }
+    check(hipMemcpy(map_device, map, n * sizeof(uint64_t), hipMemcpyHostToDevice), "upload the slot table");
+    void *src = b + staging_offset;
+    void *dst = b;
+    unsigned long long words = fragment / 8;
+    void *args[] = {&src, &dst, &map_device, &words};
+    uint64_t launches = 0;
+    // A grid dimension is limited; launch in parts for very many fragments.
+    const size_t part = size_t{1} << 30;
+    for (size_t first = 0; first < n; first += part) {
+      size_t count = std::min(part, n - first);
+      void *part_src = b + staging_offset + first * fragment;
+      void *part_map = static_cast<char *>(map_device) + first * sizeof(uint64_t);
+      args[0] = &part_src;
+      args[2] = &part_map;
+      check(hipModuleLaunchKernel(function, static_cast<unsigned>(count), 1, 1,
+                                  static_cast<unsigned>(std::min<unsigned long long>(words, 256)), 1, 1,
+                                  0, nullptr, args, nullptr), "launch the scatter kernel");
+      ++launches;
+    }
+    (void)src;
+    check(hipDeviceSynchronize(), "synchronize");
+    return launches;
+  }
+};
+} // namespace
+#endif
 
 namespace {
 constexpr size_t alignment = 4096;
 constexpr size_t max_bytes = size_t{2} * 1024 * 1024 * 1024;
+constexpr size_t huge = size_t{2} * 1024 * 1024;
+// The development kernel refuses a DMA-BUF of 4 GiB or more.
+constexpr size_t max_dmabuf = size_t{4094} * 1024 * 1024;
 struct Config {
   size_t bytes = 16 * 1024 * 1024;
   size_t fragment = 4096;
@@ -43,6 +189,18 @@ struct Config {
   bool direct = false;
   bool drop = false;
   bool memory = false;
+  std::string io = "sync";
+  size_t queue_depth = 1;
+  std::string dest = "host";
+  std::string order = "random";
+  std::string descriptor_reads = "vector";
+  std::string gpu_scatter = "kernel";
+  bool reuse_blocks = false;
+  size_t spoil = 32 * 1024 * 1024;
+  // Direct reads use fresh blocks for every timed run unless told otherwise.
+  bool cold() const { return direct && !reuse_blocks; }
+  bool dmabuf() const { return dest != "host"; }
+  size_t regions() const { return cold() ? 3 : 1; }
 };
 
 [[noreturn]] void fail_errno(const std::string &what) {
@@ -126,17 +284,30 @@ Config parse(int argc, char **argv) {
                    "  [--max-read-bytes N] [--active-fraction F] [--selection random|clustered]\n"
                    "  [--iterations N] [--seed N] [--directory DIR]\n"
                    "  [--direct | --drop-cache-hint | --memory]\n"
+                   "  [--order random|rotate] [--reuse-blocks] [--spoil-bytes N]\n"
+                   "  [--io sync|uring] [--queue-depth N]\n"
+                   "  [--dest host|dmabuf-heap|dmabuf-gpu]\n"
+                   "  [--descriptor-reads vector|single] [--gpu-scatter kernel|memcpy]\n"
                    "Defaults: 16 MiB, 4096-byte fragments, 65536-byte blocks,\n"
                    "all fragments, random selection, 3 iterations, seed 1.\n"
-                   "No GPU is used. File mode has one synchronous request at a time.\n"
                    "Buffered mode measures a warm page-cache replay. --direct fails\n"
                    "if unavailable; --drop-cache-hint is advisory, not a cold-cache guarantee.\n"
+                   "With --direct each path reads its own copy of the data, each\n"
+                   "repetition selects new fragments, and unrelated blocks are read\n"
+                   "before each timed run, so no path reads blocks that were read\n"
+                   "just before. --reuse-blocks restores one shared copy and one\n"
+                   "selection; drives can answer such repeated reads much faster.\n"
+                   "--io uring keeps --queue-depth reads in flight (needs a build\n"
+                   "with -DDPB_URING). --dest dmabuf-heap and dmabuf-gpu read with\n"
+                   "io_uring straight into a registered DMA-BUF and need --direct,\n"
+                   "--io uring and a kernel with that interface.\n"
                    "The dataset is limited to 2 GiB; output contains no device identity.\n";
       std::exit(0);
     }
     if (key == "--direct") { c.direct = true; continue; }
     if (key == "--drop-cache-hint") { c.drop = true; continue; }
     if (key == "--memory") { c.memory = true; continue; }
+    if (key == "--reuse-blocks") { c.reuse_blocks = true; continue; }
     if (i + 1 >= argc) throw std::runtime_error("missing value for " + key);
     std::string value = argv[++i];
     if (key == "--bytes") c.bytes = parse_uint(value);
@@ -145,8 +316,15 @@ Config parse(int argc, char **argv) {
     else if (key == "--max-read-bytes") c.max_read = parse_uint(value);
     else if (key == "--iterations") c.iterations = parse_uint(value);
     else if (key == "--seed") c.seed = parse_uint(value);
+    else if (key == "--queue-depth") c.queue_depth = parse_uint(value);
+    else if (key == "--spoil-bytes") c.spoil = parse_uint(value);
     else if (key == "--directory") c.directory = value;
     else if (key == "--selection") c.selection = value;
+    else if (key == "--io") c.io = value;
+    else if (key == "--dest") c.dest = value;
+    else if (key == "--order") c.order = value;
+    else if (key == "--descriptor-reads") c.descriptor_reads = value;
+    else if (key == "--gpu-scatter") c.gpu_scatter = value;
     else if (key == "--active-fraction") {
       size_t end = 0;
       c.active_fraction = std::stod(value, &end);
@@ -171,6 +349,36 @@ Config parse(int argc, char **argv) {
     throw std::runtime_error("--memory, --direct and --drop-cache-hint are mutually exclusive");
   if (c.direct && (c.bytes % alignment || c.fragment % alignment || c.block % alignment))
     throw std::runtime_error("direct I/O requires byte counts and fragment/block sizes aligned to 4096 bytes");
+  if (c.order != "random" && c.order != "rotate")
+    throw std::runtime_error("order must be random or rotate");
+  if (c.io != "sync" && c.io != "uring")
+    throw std::runtime_error("io must be sync or uring");
+  if (c.dest != "host" && c.dest != "dmabuf-heap" && c.dest != "dmabuf-gpu")
+    throw std::runtime_error("dest must be host, dmabuf-heap or dmabuf-gpu");
+  if (c.descriptor_reads != "vector" && c.descriptor_reads != "single")
+    throw std::runtime_error("descriptor-reads must be vector or single");
+  if (c.gpu_scatter != "kernel" && c.gpu_scatter != "memcpy")
+    throw std::runtime_error("gpu-scatter must be kernel or memcpy");
+  if (!c.queue_depth || c.queue_depth > 4096)
+    throw std::runtime_error("queue depth must be between 1 and 4096");
+  if (c.io == "sync" && c.queue_depth != 1)
+    throw std::runtime_error("--queue-depth above 1 needs --io uring");
+  if (c.io == "sync" && c.descriptor_reads != "vector")
+    throw std::runtime_error("--descriptor-reads single needs --io uring");
+  if (c.memory && (c.io != "sync" || c.dmabuf()))
+    throw std::runtime_error("--memory performs no I/O; it excludes --io uring and DMA-BUF destinations");
+  if (c.reuse_blocks && !c.direct)
+    throw std::runtime_error("--reuse-blocks applies to --direct only");
+  if (c.spoil % alignment || c.spoil > max_bytes)
+    throw std::runtime_error("spoil bytes must be a multiple of 4096 and at most 2 GiB");
+  if (c.dmabuf() && (c.io != "uring" || !c.direct))
+    throw std::runtime_error("a DMA-BUF destination needs --io uring and --direct; it has no buffered path");
+  if (c.dmabuf() && c.fragment % 8)
+    throw std::runtime_error("a DMA-BUF destination needs fragments that are a multiple of 8 bytes");
+#ifndef DPB_URING
+  if (c.io == "uring")
+    throw std::runtime_error("this build has no io_uring support; rebuild with -DDPB_URING -luring");
+#endif
   return c;
 }
 
@@ -182,11 +390,23 @@ unsigned char byte_at(size_t offset) {
   return static_cast<unsigned char>((x ^ (x >> 32)) & 255);
 }
 
+uint64_t mix(uint64_t a, uint64_t b) {
+  uint64_t x = a + UINT64_C(0x9e3779b97f4a7c15) * (b + 1);
+  x ^= x >> 30;
+  x *= UINT64_C(0xbf58476d1ce4e5b9);
+  x ^= x >> 27;
+  x *= UINT64_C(0x94d049bb133111eb);
+  return x ^ (x >> 31);
+}
+
+// Every region holds the same logical bytes. The last part is scratch data
+// that only the read before each timed run touches.
 void initialize_file(int fd, const Config &c) {
   Buffer chunk(1024 * 1024);
-  for (size_t off = 0; off < c.bytes;) {
-    size_t n = std::min(chunk.size, c.bytes - off);
-    for (size_t j = 0; j < n; ++j) chunk.data[j] = byte_at(off + j);
+  const size_t total = c.regions() * c.bytes + (c.cold() ? c.spoil : 0);
+  for (size_t off = 0; off < total;) {
+    size_t n = std::min(chunk.size, total - off);
+    for (size_t j = 0; j < n; ++j) chunk.data[j] = byte_at((off + j) % c.bytes);
     size_t done = 0;
     while (done < n) {
       ssize_t written = pwrite(fd, chunk.data + done, n - done, off + done);
@@ -231,16 +451,23 @@ struct Sample {
   double cpu_ms = 0;
   uint64_t read_bytes = 0;
   uint64_t syscalls = 0;
+  uint64_t submissions = 0;
   uint64_t descriptors = 0;
   uint64_t memcpy_calls = 0;
   uint64_t memcpy_bytes = 0;
+  uint64_t kernel_launches = 0;
   uint64_t checksum = 0;
+  uint64_t selected = 0;
+  uint64_t touched = 0;
+  int position = -1;
+  int after = -1;
 };
 
 void read_all(int fd, unsigned char *dst, size_t n, size_t offset, Sample &s) {
   size_t done = 0;
   while (done < n) {
     ++s.syscalls;
+    ++s.submissions;
     ssize_t got = pread(fd, dst + done, n - done, static_cast<off_t>(offset + done));
     if (got < 0 && errno == EINTR) continue;
     if (got < 0) fail_errno("pread (no I/O mode fallback)");
@@ -254,6 +481,7 @@ void read_vector(int fd, std::vector<iovec> &iov, size_t offset, Sample &s) {
   size_t head = 0;
   while (head < iov.size()) {
     ++s.syscalls;
+    ++s.submissions;
     s.descriptors += iov.size() - head;
     ssize_t got = preadv(fd, iov.data() + head, static_cast<int>(iov.size() - head),
                          static_cast<off_t>(offset));
@@ -280,36 +508,288 @@ double cpu_seconds() {
   return double(ts.tv_sec) + double(ts.tv_nsec) * 1e-9;
 }
 
-uint64_t verify(const Config &c, const Buffer &dst, const std::vector<size_t> &selected,
+// Where the fragments land. Reads take an address: a host pointer, or an
+// offset inside the registered DMA-BUF.
+struct Destination {
+  size_t pool_bytes, staging_bytes;
+  unsigned char *pool = nullptr;     // host view of the pool, if any
+  unsigned char *staging = nullptr;  // host view of the staging area, if any
+  uint64_t io_pool = 0;
+  uint64_t io_staging = 0;
+  int dmabuf_fd = -1;
+  Destination(size_t pool_size, size_t staging_size)
+      : pool_bytes(pool_size), staging_bytes(staging_size) {}
+  virtual ~Destination() = default;
+  virtual void clear() = 0;
+  virtual const unsigned char *readable() = 0;
+  virtual bool gpu() const { return false; }
+  virtual uint64_t gpu_scatter(const uint64_t *, size_t, size_t) {
+    throw std::runtime_error("this destination has no GPU scatter");
+  }
+  Destination(const Destination &) = delete;
+  Destination &operator=(const Destination &) = delete;
+};
+
+struct HostDestination : Destination {
+  Buffer pool_buffer, staging_buffer;
+  HostDestination(size_t pool_size, size_t staging_size)
+      : Destination(pool_size, staging_size), pool_buffer(pool_size), staging_buffer(staging_size) {
+    pool = pool_buffer.data;
+    staging = staging_buffer.data;
+    io_pool = reinterpret_cast<uintptr_t>(pool);
+    io_staging = reinterpret_cast<uintptr_t>(staging);
+  }
+  void clear() override { std::memset(pool, 0xa5, pool_bytes); }
+  const unsigned char *readable() override { return pool; }
+};
+
+#ifdef DPB_URING
+size_t dmabuf_size(size_t pool_size, size_t staging_size) {
+  size_t total = (pool_size + staging_size + huge - 1) / huge * huge;
+  if (total >= max_dmabuf)
+    throw std::runtime_error("pool plus staging must stay below 4094 MiB for one DMA-BUF");
+  return total;
+}
+
+// Host RAM from the kernel's system heap, as a DMA-BUF.
+struct HeapDestination : Destination {
+  unsigned char *view = nullptr;
+  size_t total;
+  HeapDestination(size_t pool_size, size_t staging_size)
+      : Destination(pool_size, staging_size), total(dmabuf_size(pool_size, staging_size)) {
+    int heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+    if (heap < 0) fail_errno("open /dev/dma_heap/system (usually needs root)");
+    struct dma_heap_allocation_data alloc {};
+    alloc.len = total;
+    alloc.fd_flags = O_RDWR | O_CLOEXEC;
+    int rc = ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &alloc);
+    int saved = errno;
+    close(heap);
+    errno = saved;
+    if (rc != 0) fail_errno("allocate a system-heap DMA-BUF");
+    dmabuf_fd = static_cast<int>(alloc.fd);
+    void *map = mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_SHARED, dmabuf_fd, 0);
+    if (map == MAP_FAILED) fail_errno("map the system-heap DMA-BUF");
+    view = static_cast<unsigned char *>(map);
+    pool = view;
+    staging = view + pool_bytes;
+    io_pool = 0;
+    io_staging = pool_bytes;
+  }
+  ~HeapDestination() override {
+    if (view) munmap(view, total);
+    if (dmabuf_fd >= 0) close(dmabuf_fd);
+  }
+  void clear() override { std::memset(pool, 0xa5, pool_bytes); }
+  const unsigned char *readable() override { return pool; }
+};
+
+#ifdef DPB_HAVE_GPU
+// GPU memory: no host view. The staging area follows the pool.
+struct GpuDestination : Destination {
+  GpuMemory memory;
+  Buffer shadow;
+  GpuDestination(size_t pool_size, size_t staging_size, bool kernel)
+      : Destination(pool_size, staging_size), memory(dmabuf_size(pool_size, staging_size), kernel),
+        shadow(pool_size) {
+    dmabuf_fd = memory.dmabuf_fd();
+    io_pool = 0;
+    io_staging = pool_bytes;
+  }
+  void clear() override { memory.fill(0, pool_bytes, 0xa5); }
+  const unsigned char *readable() override {
+    memory.download(shadow.data, 0, pool_bytes);
+    return shadow.data;
+  }
+  bool gpu() const override { return true; }
+  uint64_t gpu_scatter(const uint64_t *map, size_t n, size_t fragment) override {
+    return memory.scatter(pool_bytes, map, n, fragment);
+  }
+};
+#endif
+
+// Layouts of the DMA-BUF registration calls of the development kernel.
+struct RsrcRegister { uint32_t nr, flags; uint64_t resv2, data, tags; };
+struct RsrcUpdate2 { uint32_t offset, flags; uint64_t data, tags; uint32_t nr, resv2; };
+struct RegbufDesc { uint32_t type, flags; uint64_t size, uaddr; int32_t dmabuf_fd, target_fd; uint64_t resv[6]; };
+
+struct Op {
+  uint64_t offset;
+  uint64_t address;
+  uint32_t length;
+  uint32_t iov_first;
+  uint32_t iov_count;
+  uint32_t run;
+};
+
+struct Ring {
+  struct io_uring ring {};
+  bool ready = false;
+  bool fixed = false;
+  double register_ms = 0;
+  int vector_probe = 0;
+  bool vector_probed = false;
+  explicit Ring(size_t depth) {
+    unsigned entries = 1;
+    while (entries < depth) entries <<= 1;
+    int rc = io_uring_queue_init(entries, &ring, 0);
+    if (rc < 0) { errno = -rc; fail_errno("io_uring setup"); }
+    ready = true;
+  }
+  ~Ring() { if (ready) io_uring_queue_exit(&ring); }
+  Ring(const Ring &) = delete;
+  Ring &operator=(const Ring &) = delete;
+  void register_dmabuf(int dmabuf_fd, int file_fd) {
+    auto start = std::chrono::steady_clock::now();
+    RsrcRegister reg {};
+    reg.nr = 1;
+    reg.flags = 1;
+    if (syscall(__NR_io_uring_register, ring.ring_fd, 15, &reg, sizeof(reg)) != 0)
+      fail_errno("create the registered-buffer table");
+    RegbufDesc desc {};
+    desc.type = 2;
+    desc.dmabuf_fd = dmabuf_fd;
+    desc.target_fd = file_fd;
+    RsrcUpdate2 update {};
+    update.flags = 2;
+    update.data = reinterpret_cast<uintptr_t>(&desc);
+    update.nr = 1;
+    long rc = syscall(__NR_io_uring_register, ring.ring_fd, 16, &update, sizeof(update));
+    if (rc != 1) {
+      if (rc >= 0) errno = EINVAL;
+      fail_errno("register the DMA-BUF with io_uring for this file (needs a kernel with that interface)");
+    }
+    fixed = true;
+    register_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+  }
+#if IO_URING_VERSION_MAJOR > 2 || (IO_URING_VERSION_MAJOR == 2 && IO_URING_VERSION_MINOR >= 10)
+  // Can one vectored read fill two separate places of the DMA-BUF?
+  void probe_vector(int fd, uint64_t first, uint64_t second, size_t length, size_t offset) {
+    struct iovec iov[2] = {
+        {reinterpret_cast<void *>(static_cast<uintptr_t>(first)), length},
+        {reinterpret_cast<void *>(static_cast<uintptr_t>(second)), length}};
+    struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
+    if (!sqe) return;
+    io_uring_prep_readv_fixed(sqe, fd, iov, 2, offset, 0, 0);
+    if (io_uring_submit_and_wait(&ring, 1) < 0) return;
+    struct io_uring_cqe *cqe = nullptr;
+    if (io_uring_wait_cqe(&ring, &cqe) != 0) return;
+    vector_probe = cqe->res;
+    vector_probed = true;
+    io_uring_cqe_seen(&ring, cqe);
+  }
+#else
+  void probe_vector(int, uint64_t, uint64_t, size_t, size_t) {}
+#endif
+  // Keep depth reads in flight until all complete. done(op) runs per read.
+  template <typename Done>
+  void run(int fd, std::vector<Op> &ops, std::vector<iovec> &iovs, size_t depth, Sample &s, Done done) {
+    std::vector<uint32_t> retry;
+    size_t next = 0, inflight = 0, finished = 0;
+    while (finished < ops.size()) {
+      while (inflight < depth && (!retry.empty() || next < ops.size())) {
+        struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
+        if (!sqe) break;
+        uint32_t index;
+        if (!retry.empty()) { index = retry.back(); retry.pop_back(); }
+        else index = static_cast<uint32_t>(next++);
+        const Op &op = ops[index];
+        void *address = reinterpret_cast<void *>(static_cast<uintptr_t>(op.address));
+        if (op.iov_count)
+          io_uring_prep_readv(sqe, fd, iovs.data() + op.iov_first, op.iov_count, op.offset);
+        else if (fixed)
+          io_uring_prep_read_fixed(sqe, fd, address, op.length, op.offset, 0);
+        else
+          io_uring_prep_read(sqe, fd, address, op.length, op.offset);
+        io_uring_sqe_set_data64(sqe, index);
+        ++inflight;
+        ++s.submissions;
+      }
+      int rc = io_uring_submit_and_wait(&ring, 1);
+      ++s.syscalls;
+      if (rc < 0 && rc != -EINTR) { errno = -rc; fail_errno("io_uring submit"); }
+      struct io_uring_cqe *cqe = nullptr;
+      unsigned head = 0, seen = 0;
+      io_uring_for_each_cqe(&ring, head, cqe) {
+        ++seen;
+        uint32_t index = static_cast<uint32_t>(io_uring_cqe_get_data64(cqe));
+        Op &op = ops[index];
+        --inflight;
+        if (cqe->res == -EINTR || cqe->res == -EAGAIN) { retry.push_back(index); continue; }
+        if (cqe->res < 0) { errno = -cqe->res; fail_errno("io_uring read (no I/O mode fallback)"); }
+        if (cqe->res == 0) throw std::runtime_error("unexpected short file / EOF");
+        uint32_t got = static_cast<uint32_t>(cqe->res);
+        s.read_bytes += got;
+        if (got < op.length) {
+          // Continue a short read where it stopped.
+          op.offset += got;
+          op.length -= got;
+          if (op.iov_count) {
+            uint32_t remaining = got;
+            while (op.iov_count && remaining >= iovs[op.iov_first].iov_len) {
+              remaining -= static_cast<uint32_t>(iovs[op.iov_first].iov_len);
+              ++op.iov_first;
+              --op.iov_count;
+            }
+            if (remaining) {
+              iovec &v = iovs[op.iov_first];
+              v.iov_base = static_cast<unsigned char *>(v.iov_base) + remaining;
+              v.iov_len -= remaining;
+            }
+          } else op.address += got;
+          retry.push_back(index);
+          continue;
+        }
+        ++finished;
+        done(op);
+      }
+      io_uring_cq_advance(&ring, seen);
+    }
+  }
+};
+#endif
+
+uint64_t verify(const Config &c, const unsigned char *dst, const std::vector<size_t> &selected,
                 const std::vector<size_t> &slots, bool contiguous) {
   uint64_t hash = UINT64_C(14695981039346656037);
   for (size_t id : selected) {
     size_t dest = (contiguous ? id : slots[id]) * c.fragment;
     size_t source = id * c.fragment;
     for (size_t j = 0; j < c.fragment; ++j) {
-      if (dst.data[dest + j] != byte_at(source + j))
+      if (dst[dest + j] != byte_at(source + j))
         throw std::runtime_error("byte validation failed at logical offset " + std::to_string(source + j));
-      hash ^= dst.data[dest + j];
+      hash ^= dst[dest + j];
       hash *= UINT64_C(1099511628211);
     }
   }
   return hash;
 }
 
-struct Experiment {
-  Config c;
+// The selection of one repetition and the reads of the fine and coarse paths.
+struct Plan {
   std::vector<size_t> selected;
-  std::vector<size_t> slots;
   std::vector<Run> fine_runs;
   std::vector<Run> coarse_runs;
-  size_t limit;
   size_t coarse_fragments = 0;
-  Buffer dst;
+};
+
+struct Experiment {
+  Config c;
+  std::vector<size_t> slots;
+  size_t limit;
+  size_t count;
+  std::unique_ptr<Destination> dest;
   Buffer source;
+  Buffer spoil_buffer;
   int fd;
+#ifdef DPB_URING
+  std::unique_ptr<Ring> ring;
+#endif
 
   Experiment(const Config &config, int file_fd)
-      : c(config), limit(1), dst(c.bytes), source(c.memory ? c.bytes : 1), fd(file_fd) {
+      : c(config), limit(1), count(0), source(c.memory ? c.bytes : 1),
+        spoil_buffer(c.cold() ? size_t{1} << 20 : 1), fd(file_fd) {
     // Use the same transfer ceiling for all paths. This is an application read
     // size, not the drive's maximum command size.
     long supported = sysconf(_SC_IOV_MAX);
@@ -320,23 +800,53 @@ struct Experiment {
     std::iota(slots.begin(), slots.end(), 0);
     std::mt19937_64 physical(c.seed ^ UINT64_C(0xd1b54a32d192ed03));
     shuffle_ids(slots, physical);
-    size_t count = static_cast<size_t>(std::ceil(c.active_fraction * double(fragments)));
+    count = static_cast<size_t>(std::ceil(c.active_fraction * double(fragments)));
     count = std::min(count, fragments);
-    selected.resize(fragments);
-    std::iota(selected.begin(), selected.end(), 0);
-    std::mt19937_64 random(c.seed);
-    if (c.selection == "random") shuffle_ids(selected, random);
+    // With one read at a time the staging area is one read long, as a small
+    // reusable buffer. With reads in flight it holds the whole selection.
+    size_t staging = c.io == "uring" ? std::max(count * c.fragment, c.fragment) : limit * c.fragment;
+    if (c.dest == "host") dest = std::make_unique<HostDestination>(c.bytes, staging);
+#ifdef DPB_URING
+    else if (c.dest == "dmabuf-heap") dest = std::make_unique<HeapDestination>(c.bytes, staging);
+#ifdef DPB_HAVE_GPU
+    else if (c.dest == "dmabuf-gpu")
+      dest = std::make_unique<GpuDestination>(c.bytes, staging, c.gpu_scatter == "kernel");
+#endif
+#endif
+    if (!dest) throw std::runtime_error("this build has no support for --dest " + c.dest);
+#ifdef DPB_URING
+    if (c.io == "uring") {
+      ring = std::make_unique<Ring>(c.queue_depth);
+      if (c.dmabuf()) {
+        ring->register_dmabuf(dest->dmabuf_fd, fd);
+        if (fragments >= 2)
+          ring->probe_vector(fd, dest->io_pool + slots[0] * c.fragment,
+                             dest->io_pool + slots[1] * c.fragment, c.fragment, 0);
+      }
+    }
+#endif
+    if (c.memory)
+      for (size_t i = 0; i < c.bytes; ++i) source.data[i] = byte_at(i);
+  }
+
+  Plan plan(uint64_t selection_seed) const {
+    Plan p;
+    const size_t fragments = c.bytes / c.fragment;
+    p.selected.resize(fragments);
+    std::iota(p.selected.begin(), p.selected.end(), 0);
+    std::mt19937_64 random(selection_seed);
+    if (c.selection == "random") shuffle_ids(p.selected, random);
     else if (count && count < fragments) {
       size_t start = static_cast<size_t>(random() % (fragments - count + 1));
-      std::iota(selected.begin(), selected.end(), start);
+      std::iota(p.selected.begin(), p.selected.end(), start);
     }
-    selected.resize(count);
-    std::sort(selected.begin(), selected.end());
-    fine_runs = runs(selected, limit);
+    p.selected.resize(count);
+    std::sort(p.selected.begin(), p.selected.end());
+    p.fine_runs = runs(p.selected, limit);
     const size_t per_block = c.block / c.fragment;
     std::vector<size_t> expanded;
     size_t previous = std::numeric_limits<size_t>::max();
-    for (size_t id : selected) {
+    for (size_t id : p.selected) {
       size_t block_id = id / per_block;
       if (block_id == previous) continue;
       previous = block_id;
@@ -344,24 +854,52 @@ struct Experiment {
       size_t end = std::min(first + per_block, fragments);
       for (size_t j = first; j < end; ++j) expanded.push_back(j);
     }
-    coarse_fragments = expanded.size();
-    coarse_runs = runs(expanded, limit);
-    if (c.memory)
-      for (size_t i = 0; i < c.bytes; ++i) source.data[i] = byte_at(i);
+    p.coarse_fragments = expanded.size();
+    p.coarse_runs = runs(expanded, limit);
+    return p;
   }
 
-  Sample execute(size_t method, Buffer &staging, bool validate) {
-    std::memset(dst.data, 0xa5, dst.size);
-    if (c.drop) {
-      int ret = posix_fadvise(fd, 0, static_cast<off_t>(c.bytes), POSIX_FADV_DONTNEED);
-      if (ret) { errno = ret; fail_errno("posix_fadvise drop-cache hint"); }
+  // Read blocks that no path uses, so that the drive holds none of the blocks
+  // of the next timed run from an earlier read.
+  void spoil() {
+    const size_t base = c.regions() * c.bytes;
+    for (size_t off = 0; off < c.spoil;) {
+      size_t n = std::min(spoil_buffer.size, c.spoil - off);
+      ssize_t got = pread(fd, spoil_buffer.data, n, static_cast<off_t>(base + off));
+      if (got < 0 && errno == EINTR) continue;
+      if (got <= 0) fail_errno("read of unrelated blocks before a timed run");
+      off += static_cast<size_t>(got);
+    }
+  }
+
+  Sample execute(size_t method, const Plan &p, bool prepare) {
+    if (prepare) {
+      dest->clear();
+      if (c.drop) {
+        int ret = posix_fadvise(fd, 0, static_cast<off_t>(c.bytes), POSIX_FADV_DONTNEED);
+        if (ret) { errno = ret; fail_errno("posix_fadvise drop-cache hint"); }
+      }
+      if (c.cold() && c.spoil) spoil();
     }
     Sample result;
-    std::vector<iovec> iov;
-    iov.reserve(limit);
+    result.selected = p.selected.size();
+    result.touched = method == 2 ? p.coarse_fragments : p.selected.size();
+    const size_t region = c.cold() ? method * c.bytes : 0;
+    const auto &work = method == 2 ? p.coarse_runs : p.fine_runs;
     double cpu_start = cpu_seconds();
     auto start = std::chrono::steady_clock::now();
-    const auto &work = method == 2 ? coarse_runs : fine_runs;
+    if (c.io == "uring") execute_uring(method, work, region, result);
+    else execute_sync(method, work, region, result);
+    auto end = std::chrono::steady_clock::now();
+    result.wall_ms = std::chrono::duration<double, std::milli>(end - start).count();
+    result.cpu_ms = (cpu_seconds() - cpu_start) * 1000;
+    return result;
+  }
+
+  void execute_sync(size_t method, const std::vector<Run> &work, size_t region, Sample &result) {
+    std::vector<iovec> iov;
+    iov.reserve(limit);
+    unsigned char *pool = dest->pool, *staging = dest->staging;
     for (const auto &run : work) {
       size_t offset = run.first * c.fragment;
       size_t bytes = run.count * c.fragment;
@@ -369,7 +907,7 @@ struct Experiment {
         if (c.memory) {
           for (size_t j = 0; j < run.count; ++j) {
             size_t id = run.first + j;
-            std::memcpy(dst.data + slots[id] * c.fragment, source.data + id * c.fragment, c.fragment);
+            std::memcpy(pool + slots[id] * c.fragment, source.data + id * c.fragment, c.fragment);
             ++result.memcpy_calls;
             result.memcpy_bytes += c.fragment;
             ++result.descriptors;
@@ -377,35 +915,109 @@ struct Experiment {
         } else {
           iov.clear();
           for (size_t j = 0; j < run.count; ++j)
-            iov.push_back({dst.data + slots[run.first + j] * c.fragment, c.fragment});
-          read_vector(fd, iov, offset, result);
+            iov.push_back({pool + slots[run.first + j] * c.fragment, c.fragment});
+          read_vector(fd, iov, region + offset, result);
         }
       } else if (method == 1) {
         if (c.memory) {
-          std::memcpy(staging.data, source.data + offset, bytes);
+          std::memcpy(staging, source.data + offset, bytes);
           ++result.memcpy_calls;
           result.memcpy_bytes += bytes;
-        } else read_all(fd, staging.data, bytes, offset, result);
+        } else read_all(fd, staging, bytes, region + offset, result);
         for (size_t j = 0; j < run.count; ++j) {
-          std::memcpy(dst.data + slots[run.first + j] * c.fragment,
-                      staging.data + j * c.fragment, c.fragment);
+          std::memcpy(pool + slots[run.first + j] * c.fragment,
+                      staging + j * c.fragment, c.fragment);
           ++result.memcpy_calls;
           result.memcpy_bytes += c.fragment;
         }
       } else {
         if (c.memory) {
-          std::memcpy(dst.data + offset, source.data + offset, bytes);
+          std::memcpy(pool + offset, source.data + offset, bytes);
           ++result.memcpy_calls;
           result.memcpy_bytes += bytes;
-        } else read_all(fd, dst.data + offset, bytes, offset, result);
+        } else read_all(fd, pool + offset, bytes, region + offset, result);
       }
     }
-    auto end = std::chrono::steady_clock::now();
-    result.wall_ms = std::chrono::duration<double, std::milli>(end - start).count();
-    result.cpu_ms = (cpu_seconds() - cpu_start) * 1000;
-    if (validate) result.checksum = verify(c, dst, selected, slots, method == 2);
-    return result;
   }
+
+#ifdef DPB_URING
+  void execute_uring(size_t method, const std::vector<Run> &work, size_t region, Sample &result) {
+    std::vector<Op> ops;
+    std::vector<iovec> iovs;
+    ops.reserve(work.size());
+    const bool single = c.dmabuf() || c.descriptor_reads == "single";
+    if (method == 0) {
+      for (size_t r = 0; r < work.size(); ++r) {
+        const Run &run = work[r];
+        if (!single) {
+          // One vectored read fills the scattered slots of a source run.
+          Op op {region + run.first * c.fragment, 0, static_cast<uint32_t>(run.count * c.fragment),
+                 static_cast<uint32_t>(iovs.size()), static_cast<uint32_t>(run.count),
+                 static_cast<uint32_t>(r)};
+          for (size_t j = 0; j < run.count; ++j)
+            iovs.push_back({dest->pool + slots[run.first + j] * c.fragment, c.fragment});
+          ops.push_back(op);
+          result.descriptors += run.count;
+          continue;
+        }
+        // One read per piece of the destination: a DMA-BUF takes no vectored
+        // read. Slots that happen to be adjacent share a read.
+        for (size_t j = 0; j < run.count;) {
+          size_t n = 1;
+          while (j + n < run.count && slots[run.first + j + n] == slots[run.first + j] + n) ++n;
+          ops.push_back({region + (run.first + j) * c.fragment,
+                         dest->io_pool + slots[run.first + j] * c.fragment,
+                         static_cast<uint32_t>(n * c.fragment), 0, 0, static_cast<uint32_t>(r)});
+          ++result.descriptors;
+          j += n;
+        }
+      }
+      ring->run(fd, ops, iovs, c.queue_depth, result, [](const Op &) {});
+    } else if (method == 1) {
+      // Each source run is read into the staging area in selection order.
+      std::vector<size_t> packed(work.size());
+      size_t position = 0;
+      for (size_t r = 0; r < work.size(); ++r) {
+        packed[r] = position;
+        ops.push_back({region + work[r].first * c.fragment, dest->io_staging + position * c.fragment,
+                       static_cast<uint32_t>(work[r].count * c.fragment), 0, 0,
+                       static_cast<uint32_t>(r)});
+        position += work[r].count;
+      }
+      if (dest->gpu()) {
+        ring->run(fd, ops, iovs, c.queue_depth, result, [](const Op &) {});
+        // The slot of every staged fragment, then one scatter on the GPU.
+        std::vector<uint64_t> map;
+        map.reserve(position);
+        for (const Run &run : work)
+          for (size_t j = 0; j < run.count; ++j) map.push_back(slots[run.first + j]);
+        result.kernel_launches += dest->gpu_scatter(map.data(), map.size(), c.fragment);
+        result.descriptors += map.size();
+      } else {
+        unsigned char *pool = dest->pool, *staging = dest->staging;
+        ring->run(fd, ops, iovs, c.queue_depth, result, [&](const Op &op) {
+          const Run &run = work[op.run];
+          for (size_t j = 0; j < run.count; ++j) {
+            std::memcpy(pool + slots[run.first + j] * c.fragment,
+                        staging + (packed[op.run] + j) * c.fragment, c.fragment);
+            ++result.memcpy_calls;
+            result.memcpy_bytes += c.fragment;
+          }
+        });
+      }
+    } else {
+      for (size_t r = 0; r < work.size(); ++r)
+        ops.push_back({region + work[r].first * c.fragment, dest->io_pool + work[r].first * c.fragment,
+                       static_cast<uint32_t>(work[r].count * c.fragment), 0, 0,
+                       static_cast<uint32_t>(r)});
+      ring->run(fd, ops, iovs, c.queue_depth, result, [](const Op &) {});
+    }
+  }
+#else
+  void execute_uring(size_t, const std::vector<Run> &, size_t, Sample &) {
+    throw std::runtime_error("this build has no io_uring support");
+  }
+#endif
 };
 
 double median(std::vector<double> values) {
@@ -414,42 +1026,89 @@ double median(std::vector<double> values) {
   return n % 2 ? values[n / 2] : (values[n / 2 - 1] + values[n / 2]) / 2;
 }
 
+struct Control {
+  bool present = false;
+  double cold_ms = 0;
+  std::vector<double> repeat_ms;
+};
+
 void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sample>, 3> &results,
-          bool memory_backed_file) {
+          bool memory_backed_file, const Control &control) {
+  const bool gpu = e.dest->gpu();
   std::cout << std::setprecision(12);
-  std::cout << "{\n  \"schema_version\": 1,\n  \"measurement_kind\": \""
-            << (c.memory ? "cpu_memory_replay" : "cpu_posix_replay") << "\",\n"
-            << "  \"gpu_measured\": false,\n  \"cache_mode\": \""
+  std::cout << "{\n  \"schema_version\": 2,\n  \"measurement_kind\": \""
+            << (c.memory ? "cpu_memory_replay" : gpu ? "gpu_dmabuf_replay" : "cpu_posix_replay") << "\",\n"
+            << "  \"gpu_measured\": " << (gpu ? "true" : "false") << ",\n  \"cache_mode\": \""
             << (c.memory ? "memory" : c.direct ? "direct" : c.drop ? "buffered_drop_hint" : "buffered_warm")
             << "\",\n  \"filesystem_class\": \""
             << (c.memory ? "not_used" : memory_backed_file ? "tmpfs_or_ramfs" : "unclassified")
-            << "\",\n  \"queue_depth\": 1,\n  \"correctness\": \"all_selected_bytes_verified\",\n"
+            << "\",\n  \"io\": \"" << c.io << "\",\n  \"queue_depth\": " << c.queue_depth
+            << ",\n  \"destination\": \"" << c.dest << "\",\n  \"order\": \"" << c.order
+            << "\",\n  \"read_protocol\": \""
+            << (c.memory ? "not_used" : c.cold() ? "fresh_blocks" : "reused_blocks") << "\",\n";
+#ifdef DPB_HAVE_GPU
+  if (gpu)
+    std::cout << "  \"gpu_provider\": \"" << GpuMemory::provider() << "\",\n  \"gpu_scatter\": \""
+              << c.gpu_scatter << "\",\n";
+#endif
+#ifdef DPB_URING
+  if (e.ring && e.ring->fixed) {
+    std::cout << "  \"dmabuf_register_ms\": " << e.ring->register_ms << ",\n";
+    if (e.ring->vector_probed)
+      std::cout << "  \"dmabuf_vectored_read_result\": " << e.ring->vector_probe << ",\n";
+  }
+#endif
+  if (control.present) {
+    std::cout << "  \"repeat_control\": {\"path\": \"descriptor_batch\", \"fresh_wall_ms\": "
+              << control.cold_ms << ", \"repeated_wall_ms\": [";
+    for (size_t i = 0; i < control.repeat_ms.size(); ++i)
+      std::cout << (i ? ", " : "") << control.repeat_ms[i];
+    std::cout << "]},\n";
+  }
+  std::cout << "  \"correctness\": \"all_selected_bytes_verified\",\n"
             << "  \"config\": {\"bytes\": " << c.bytes << ", \"fragment_bytes\": " << c.fragment
             << ", \"block_bytes\": " << c.block << ", \"active_fraction\": " << c.active_fraction
             << ", \"selection\": \"" << c.selection << "\", \"iterations\": " << c.iterations
             << ", \"seed\": " << c.seed << ", \"requested_max_read_bytes\": " << c.max_read
             << ", \"max_read_bytes\": " << e.limit * c.fragment
-            << ", \"iov_max_used\": " << e.limit << "},\n"
-            << "  \"selected_fragments\": " << e.selected.size() << ",\n"
-            << "  \"useful_bytes\": " << e.selected.size() * c.fragment << ",\n"
-            << "  \"notes\": [\"CPU/POSIX analogues, not engine or CUDA timings\", "
-               "\"One synchronous request at a time; syscall counts are not NVMe command counts\", "
-               "\"Selection and physical slot permutation are prepared outside timing\", "
-               "\"Descriptor construction and CPU scatter are inside timing\", "
-               "\"One warmup per path; path order rotates across timed repetitions\", "
-               "\"Byte validation and buffer clearing are outside timing\"],\n  \"results\": [\n";
+            << ", \"iov_max_used\": " << e.limit
+            << ", \"descriptor_reads\": \"" << (c.dmabuf() ? "single" : c.descriptor_reads)
+            << "\", \"file_regions\": " << (c.memory ? 0 : c.regions())
+            << ", \"spoil_bytes\": " << (c.cold() ? c.spoil : 0) << "},\n"
+            << "  \"selected_fragments\": " << e.count << ",\n"
+            << "  \"useful_bytes\": " << e.count * c.fragment << ",\n"
+            << "  \"notes\": [\"" << (gpu ? "Reads land in GPU memory through a registered DMA-BUF; the staged path scatters on the GPU"
+                                           : "CPU/POSIX analogues, not engine or CUDA timings")
+            << "\", \"" << (c.io == "uring" ? "io_uring keeps queue_depth reads in flight; submissions count reads, syscalls count io_uring_enter calls"
+                                            : "One synchronous request at a time; syscall counts are not NVMe command counts")
+            << "\", \"Selection and physical slot permutation are prepared outside timing\", "
+               "\"Descriptor construction and scatter are inside timing\", "
+               "\"One warmup per path; position and predecessor of each sample are recorded\", "
+               "\"Byte validation and buffer clearing are outside timing\"";
+  if (c.cold())
+    std::cout << ", \"Each path reads its own copy of the data, each repetition selects new fragments, "
+                 "and unrelated blocks are read before each timed run\"";
+  else if (c.direct)
+    std::cout << ", \"All paths and repetitions read the same blocks; a drive can answer repeated reads faster\"";
+  std::cout << "],\n  \"results\": [\n";
   const std::array<const char *, 3> names = {"descriptor_batch", "staged_scatter", "block_contiguous"};
   for (size_t method = 0; method < 3; ++method) {
     const auto &samples = results[method];
     std::vector<double> wall, cpu;
-    for (const auto &sample : samples) { wall.push_back(sample.wall_ms); cpu.push_back(sample.cpu_ms); }
-    size_t touched = method == 2 ? e.coarse_fragments : e.selected.size();
-    std::cout << "    {\"path\": \"" << names[method] << "\", \"source_bytes\": " << touched * c.fragment
+    uint64_t touched = 0, selected = 0;
+    for (const auto &sample : samples) {
+      wall.push_back(sample.wall_ms);
+      cpu.push_back(sample.cpu_ms);
+      touched += sample.touched;
+      selected += sample.selected;
+    }
+    std::cout << "    {\"path\": \"" << names[method] << "\", \"source_bytes\": "
+              << (samples.empty() ? 0 : touched / samples.size() * c.fragment)
               << ", \"read_amplification\": ";
-    if (e.selected.empty()) std::cout << "null";
-    else std::cout << double(touched) / double(e.selected.size());
+    if (!selected) std::cout << "null";
+    else std::cout << double(touched) / double(selected);
     std::cout << ", \"destination_bytes\": " << c.bytes
-              << ", \"staging_bytes\": " << (method == 1 ? e.limit * c.fragment : 0)
+              << ", \"staging_bytes\": " << (method == 1 ? e.dest->staging_bytes : 0)
               << ", \"median_wall_ms\": " << median(wall)
               << ", \"median_cpu_ms\": " << median(cpu)
               << ", \"min_wall_ms\": " << *std::min_element(wall.begin(), wall.end())
@@ -460,8 +1119,14 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
       if (i) std::cout << ", ";
       std::cout << "{\"wall_ms\": " << s.wall_ms << ", \"cpu_ms\": " << s.cpu_ms
                 << ", \"read_bytes\": " << s.read_bytes << ", \"syscalls\": " << s.syscalls
+                << ", \"submissions\": " << s.submissions
                 << ", \"descriptors\": " << s.descriptors << ", \"memcpy_calls\": " << s.memcpy_calls
-                << ", \"memcpy_bytes\": " << s.memcpy_bytes << ", \"checksum\": \"" << s.checksum << "\"}";
+                << ", \"memcpy_bytes\": " << s.memcpy_bytes
+                << ", \"kernel_launches\": " << s.kernel_launches
+                << ", \"position\": " << s.position << ", \"after\": ";
+      if (s.after < 0) std::cout << "null";
+      else std::cout << "\"" << names[static_cast<size_t>(s.after)] << "\"";
+      std::cout << ", \"checksum\": \"" << s.checksum << "\"}";
     }
     std::cout << "]}" << (method == 2 ? "\n" : ",\n");
   }
@@ -479,23 +1144,64 @@ int main(int argc, char **argv) {
       initialize_file(file->fd, c);
     }
     Experiment e(c, file ? file->fd : -1);
-    Buffer staging(e.limit * c.fragment);
     std::array<std::vector<Sample>, 3> results;
-    uint64_t checksum = 0;
-    for (size_t method = 0; method < 3; ++method) {
-      Sample warmup = e.execute(method, staging, true);
-      if (method == 0) checksum = warmup.checksum;
-      else if (warmup.checksum != checksum) throw std::runtime_error("path checksums differ");
+    std::mt19937_64 order_rng(c.seed ^ UINT64_C(0x6a09e667f3bcc909));
+    // With fresh blocks, repetition r selects from its own seed. Otherwise
+    // every repetition uses the selection of the seed.
+    auto plan_of = [&](size_t repetition) {
+      return e.plan(c.cold() ? mix(c.seed, repetition) : c.seed);
+    };
+    auto checked = [&](size_t method, const Plan &p) {
+      Sample s = e.execute(method, p, true);
+      s.checksum = verify(c, e.dest->readable(), p.selected, e.slots, method == 2);
+      return s;
+    };
+    {
+      Plan p = plan_of(c.iterations);
+      uint64_t checksum = 0;
+      for (size_t method = 0; method < 3; ++method) {
+        Sample warmup = checked(method, p);
+        if (method == 0) checksum = warmup.checksum;
+        else if (warmup.checksum != checksum) throw std::runtime_error("path checksums differ");
+      }
     }
+    int previous = 2;
+    uint64_t first_checksum = 0;
     for (size_t iteration = 0; iteration < c.iterations; ++iteration) {
+      Plan p = plan_of(iteration);
+      std::array<size_t, 3> order = {iteration % 3, (iteration + 1) % 3, (iteration + 2) % 3};
+      if (c.order == "random") {
+        order = {0, 1, 2};
+        for (size_t n = 3; n > 1; --n)
+          std::swap(order[n - 1], order[static_cast<size_t>(order_rng() % n)]);
+      }
+      uint64_t checksum = 0;
       for (size_t position = 0; position < 3; ++position) {
-        size_t method = (iteration + position) % 3;
-        Sample result = e.execute(method, staging, true);
-        if (result.checksum != checksum) throw std::runtime_error("repeat checksum differs");
+        size_t method = order[position];
+        Sample result = checked(method, p);
+        result.position = static_cast<int>(position);
+        result.after = previous;
+        previous = static_cast<int>(method);
+        if (position == 0) checksum = result.checksum;
+        else if (result.checksum != checksum) throw std::runtime_error("path checksums differ");
+        if (!c.cold()) {
+          if (iteration == 0 && position == 0) first_checksum = checksum;
+          else if (result.checksum != first_checksum) throw std::runtime_error("repeat checksum differs");
+        }
         results[method].push_back(result);
       }
     }
-    emit(c, e, results, file && file->memory_backed);
+    // How much faster does this drive answer reads of blocks it has just
+    // read? One fresh run of the descriptor path, then the same reads again.
+    Control control;
+    if (c.cold()) {
+      Plan p = plan_of(c.iterations + 1);
+      control.present = true;
+      control.cold_ms = e.execute(0, p, true).wall_ms;
+      for (int i = 0; i < 3; ++i) control.repeat_ms.push_back(e.execute(0, p, false).wall_ms);
+      verify(c, e.dest->readable(), p.selected, e.slots, false);
+    }
+    emit(c, e, results, file && file->memory_backed, control);
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "d-paged-bench native: " << e.what() << '\n';

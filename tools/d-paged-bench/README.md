@@ -13,7 +13,10 @@ combine these techniques and choose their storage backends independently.
 A GPU is unnecessary for counting transfer amplification, testing host
 buffer limits or measuring CPU and regular-file I/O. A GPU is necessary
 to measure CUDA/HIP submission, GPU gather/scatter, PCIe transfers and
-interference with inference. Keep those two claims separate.
+interference with inference. Keep those two claims separate. An optional
+build of the native replay reads from a file straight into a DMA-BUF,
+which can be host memory or GPU memory; see
+[DMA-BUF destinations](#dma-buf-destinations).
 
 ## Run it
 
@@ -70,18 +73,100 @@ an existing file. Default buffered reads measure a warm page-cache path.
 not silently switch back to buffered reads. It rejects known RAM-backed
 filesystems. `--drop-cache-hint` is an advisory eviction request, not proof
 of a cold device. A regular file with direct I/O still does not establish
-that the backing device is NVMe or that its controller cache is cold.
+that the backing device is NVMe.
 
-The native replay is synchronous, with one read outstanding. It reports
-POSIX syscall counts, not device command counts. Raising queue depth is
-a projection-model experiment until an asynchronous backend is added or
-the existing instrumented offload harness is used.
+### Direct reads use fresh blocks
+
+A drive can answer a read of blocks that it has just read much faster
+than a first read. On one tested NVMe drive, 256 reads of 4 KiB took
+10.5 ms the first time and 2.3 ms when the same blocks were read again
+within 10 ms. A benchmark that reads the same blocks in every path and
+every repetition then measures which path ran just before, not the
+paths. With `--direct` the replay therefore gives each path its own
+copy of the data in the file, selects new fragments in each repetition
+(the same ones for the three paths), and reads `--spoil-bytes` of
+unrelated blocks before each timed run (32 MiB by default). The file is
+three times the source size plus that scratch area.
+
+The order of the three paths is random in every repetition
+(`--order random`, from the seed), and each sample records its position
+and the path that ran before it. `--order rotate` gives the fixed
+rotation instead. `--reuse-blocks` restores one shared copy and one
+selection for all repetitions; use it only to see how much the drive
+gains from repeated reads. Every direct result also carries a
+`repeat_control`: one fresh run of the descriptor path, then the same
+reads three more times with nothing in between.
+
+### Reads in flight
+
+By default the replay is synchronous, with one read outstanding, and
+reports POSIX call counts. A build with `--uring` adds
+`--io uring --queue-depth N`: the same reads go through io_uring with N
+in flight. Each sample then reports the reads submitted and the
+`io_uring_enter` calls; neither is a count of device commands. With
+reads in flight the staged path reads the whole selection into one
+staging area and scatters each read when it completes.
+
+```sh
+python3 d_paged_bench.py build-native --uring --output /tmp/d-paged-uring
+for qd in 1 4 16 64; do
+    /tmp/d-paged-uring --directory /mnt/test-volume --bytes 16777216 \
+        --active-fraction 0.0625 --iterations 20 --direct \
+        --io uring --queue-depth $qd > /tmp/dpaged-qd$qd.json
+done
+```
+
+Run this sweep before reading a direct-I/O result. With one read at a
+time, a path that issues fewer and larger reads can win although it
+reads ten times the bytes; with enough reads in flight the order of the
+paths reverses. The serving engines do not read one piece at a time.
+
+### DMA-BUF destinations
+
+`--dest dmabuf-heap` and `--dest dmabuf-gpu` register one DMA-BUF with
+io_uring for the benchmark file and read straight into it, with no page
+cache and no host staging buffer. They need `--direct`, `--io uring`
+and a kernel that lets io_uring register a DMA-BUF; the tested one is
+the development branch
+[`2026-11-06-dmabuf-io-async-release`](https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-11-06-dmabuf-io-async-release).
+That interface can change before it reaches a release. The file system
+must support these reads (XFS and ext4 on NVMe were used).
+
+`dmabuf-heap` takes host RAM from the kernel's system heap, which
+usually needs root. `dmabuf-gpu` takes GPU memory; the built-in
+provider is for AMD GPUs (`build-native --gpu hip`, with the ROCm HIP,
+HSA and hiprtc libraries) and exports the memory with
+`hsa_amd_portable_export_dmabuf`. Another exporter can be added as a
+header that defines `GpuMemory`; build with
+`-DDPB_GPU_PROVIDER='"header.h"'`. The pool and the staging area share
+one DMA-BUF of less than 4094 MiB.
+
+The three paths keep their meaning, but their costs change:
+
+| Strategy | With a DMA-BUF destination |
+|---|---|
+| 1. Batched descriptors | One read per fragment, in place. The tested kernel refuses a vectored read into a DMA-BUF and does not merge these reads, so a source run that fills scattered pages needs one read for each. The result field `dmabuf_vectored_read_result` records the refusal. |
+| 2. Gather/scatter | Source runs are read whole into a staging area in the same DMA-BUF. One GPU kernel then scatters the fragments (`--gpu-scatter kernel`), or one device copy per fragment does (`memcpy`). With the system heap the CPU scatters. |
+| 3. Contiguous blocks | Every coarse block that the selection touches is read in place. |
+
+`--descriptor-reads single` gives the host destination the same
+one-read-per-fragment rule, to tell the loss of vectored reads apart
+from the DMA-BUF path itself. All selected bytes are checked after
+every run; for GPU memory the pool is copied to the host for the check,
+outside the timing.
+
+```sh
+python3 d_paged_bench.py build-native --gpu hip --output /tmp/d-paged-gpu
+/tmp/d-paged-gpu --directory /mnt/test-volume --bytes 16777216 \
+    --active-fraction 1 --iterations 20 --direct --io uring \
+    --queue-depth 16 --dest dmabuf-gpu > /tmp/dpaged-gpu-dense.json
+```
 
 ## What each path does
 
 | Strategy | Native CPU/file replay | Projection model |
 |---|---|---|
-| 1. Batched descriptors | One read per fragment, in place. The tested kernel refuses a vectored read into a DMA-BUF and does not merge these reads, so a source run that fills scattered pages needs one read for each. The result field `dmabuf_vectored_read_result` records the refusal. |
+| 1. Batched descriptors | `preadv` reads contiguous source runs into scattered host buffers. Long lists split at the platform iovec limit. | Small GPU pages; CPU cost per descriptor and per batch, which overlaps the link traffic. Below a segment floor a kernel replaces the driver copies. |
 | 2. Gather/scatter | `pread` reads into a staging buffer, then CPU copies scatter useful fragments. Memory mode performs the same extra copy. | Small pages; configurable direct kernel transfer or staged GPU gather/scatter with local copy traffic. |
 | 3. Contiguous blocks | Read every coarse block touched by the selected fragments; preserve its contiguous destination layout. | All layers of a token block form one range. Fewer descriptors can cost extra bytes and tail allocation. |
 
@@ -91,8 +176,8 @@ the fragmented paths. A seeded random selection and a clustered
 selection hold the useful-byte count fixed while changing locality.
 Descriptor construction, staging and data movement are timed. Setup,
 buffer clearing and full useful-byte verification are outside timing.
-There is one warmup per path; timed path order rotates between repeats.
-The staged CPU path is **not a GPU-kernel timing estimate**.
+There is one warmup per path; the timed path order is random in every
+repeat. The staged CPU path is **not a GPU-kernel timing estimate**.
 
 Native JSON contains every timed sample, wall and CPU medians, min/max,
 bytes read, read amplification, syscall and descriptor counts, staging

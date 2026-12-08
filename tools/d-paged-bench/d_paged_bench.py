@@ -288,6 +288,16 @@ def main():
     p.add_argument("--out", required=True)
     p = sub.add_parser("build-native")
     p.add_argument("--output", required=True)
+    p.add_argument(
+        "--uring",
+        action="store_true",
+        help="Add io_uring queue depth and the system-heap DMA-BUF destination; needs liburing",
+    )
+    p.add_argument(
+        "--gpu",
+        choices=["hip"],
+        help="Add GPU memory as a DMA-BUF destination (AMD HIP); implies --uring",
+    )
     args = parser.parse_args()
     if args.command == "presets":
         print(json.dumps(PRESETS, indent=2))
@@ -295,6 +305,13 @@ def main():
     if args.command == "build-native":
         if Path(args.output).exists():
             raise ValueError("native output already exists")
+        defines, libraries = [], []
+        if args.uring or args.gpu:
+            defines.append("-DDPB_URING")
+            libraries.append("-luring")
+        if args.gpu == "hip":
+            defines.append("-DDPB_GPU_HIP")
+            libraries += ["-lamdhip64", "-lhsa-runtime64", "-lhiprtc"]
         subprocess.run(
             [
                 "g++",
@@ -303,9 +320,11 @@ def main():
                 "-Wall",
                 "-Wextra",
                 "-Werror",
+                *defines,
                 str(Path(__file__).with_name("native.cpp")),
                 "-o",
                 args.output,
+                *libraries,
             ],
             check=True,
         )

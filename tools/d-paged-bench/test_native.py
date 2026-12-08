@@ -28,15 +28,38 @@ class NativeReplayTests(unittest.TestCase):
             check=True,
         )
 
+        # The io_uring build needs liburing; its tests skip without it.
+        cls.uring_binary = Path(cls.build.name) / "native-uring"
+        built = subprocess.run(
+            [
+                os.environ.get("CXX", "g++"),
+                "-O2",
+                "-std=c++17",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-DDPB_URING",
+                str(Path(__file__).with_name("native.cpp")),
+                "-o",
+                str(cls.uring_binary),
+                "-luring",
+            ],
+            capture_output=True,
+        )
+        if built.returncode != 0:
+            cls.uring_binary = None
+
     @classmethod
     def tearDownClass(cls):
         cls.build.cleanup()
 
-    def run_cell(self, *args):
-        with tempfile.TemporaryDirectory(prefix="d-paged-data-test-") as directory:
+    def run_cell(self, *args, binary=None, directory=None):
+        with tempfile.TemporaryDirectory(
+            prefix="d-paged-data-test-", dir=directory
+        ) as directory:
             result = subprocess.run(
                 [
-                    str(self.binary),
+                    str(binary or self.binary),
                     "--bytes",
                     "1048576",
                     "--iterations",
@@ -58,7 +81,8 @@ class NativeReplayTests(unittest.TestCase):
                 for row in data["results"]
                 for sample in row["samples"]
             }
-            self.assertEqual(len(checksums), 1)
+            if data["read_protocol"] != "fresh_blocks":
+                self.assertEqual(len(checksums), 1)
             self.assertEqual(len(data["results"]), 3)
             return data
 
@@ -119,8 +143,120 @@ class NativeReplayTests(unittest.TestCase):
             self.assertEqual(row["source_bytes"], 0)
             self.assertTrue(all(s["syscalls"] == 0 for s in row["samples"]))
 
+    def test_each_sample_records_its_position_and_predecessor(self):
+        names = ["descriptor_batch", "staged_scatter", "block_contiguous"]
+        rotate = self.run_cell("--order", "rotate", "--iterations", 3)
+        self.assertEqual(rotate["order"], "rotate")
+        rows = {row["path"]: row["samples"] for row in rotate["results"]}
+        self.assertEqual([s["position"] for s in rows[names[0]]], [0, 2, 1])
+        self.assertEqual([s["position"] for s in rows[names[1]]], [1, 0, 2])
+        self.assertEqual(
+            [s["after"] for s in rows[names[0]]], [names[2], names[2], names[2]]
+        )
+        random = self.run_cell("--iterations", 6, "--seed", 3)
+        self.assertEqual(random["order"], "random")
+        self.assertEqual(random["read_protocol"], "reused_blocks")
+        for repetition in range(6):
+            positions = sorted(
+                row["samples"][repetition]["position"] for row in random["results"]
+            )
+            self.assertEqual(positions, [0, 1, 2])
+        again = self.run_cell("--iterations", 6, "--seed", 3)
+        for first, second in zip(random["results"], again["results"]):
+            self.assertEqual(
+                [s["position"] for s in first["samples"]],
+                [s["position"] for s in second["samples"]],
+            )
+
+    def test_reads_in_flight_keep_bytes_and_counts(self):
+        if self.uring_binary is None:
+            self.skipTest("no liburing")
+        data = self.run_cell(
+            "--io", "uring", "--queue-depth", 4, binary=self.uring_binary
+        )
+        self.assertEqual(data["io"], "uring")
+        self.assertEqual(data["queue_depth"], 4)
+        for row in data["results"]:
+            for sample in row["samples"]:
+                self.assertEqual(sample["read_bytes"], 1048576)
+                self.assertEqual(sample["submissions"], 1)
+        self.assertEqual(data["results"][0]["samples"][0]["descriptors"], 256)
+        self.assertEqual(data["results"][1]["samples"][0]["memcpy_calls"], 256)
+        self.assertEqual(data["results"][1]["staging_bytes"], 1048576)
+        sparse = self.run_cell(
+            "--io",
+            "uring",
+            "--queue-depth",
+            8,
+            "--active-fraction",
+            "0.25",
+            binary=self.uring_binary,
+        )
+        fine, staged, coarse = (row["samples"][0] for row in sparse["results"])
+        self.assertEqual(fine["read_bytes"], 262144)
+        self.assertEqual(fine["submissions"], staged["submissions"])
+        self.assertGreater(coarse["read_bytes"], fine["read_bytes"])
+        # Without a vectored read every piece of the destination is one read.
+        single = self.run_cell(
+            "--io",
+            "uring",
+            "--queue-depth",
+            8,
+            "--descriptor-reads",
+            "single",
+            binary=self.uring_binary,
+        )
+        fine, staged, coarse = (row["samples"][0] for row in single["results"])
+        self.assertEqual(staged["submissions"], 1)
+        self.assertGreater(fine["submissions"], 200)
+        self.assertEqual(fine["submissions"], fine["descriptors"])
+        self.assertEqual(fine["read_bytes"], 1048576)
+
+    def test_direct_reads_use_fresh_blocks(self):
+        # Direct I/O needs a storage-backed directory; name one to run this.
+        directory = os.environ.get("DPAGED_TEST_DIR")
+        if not directory:
+            self.skipTest("set DPAGED_TEST_DIR to a storage-backed directory")
+        data = self.run_cell(
+            "--direct",
+            "--active-fraction",
+            "0.0625",
+            "--iterations",
+            4,
+            "--spoil-bytes",
+            1048576,
+            directory=directory,
+        )
+        self.assertEqual(data["read_protocol"], "fresh_blocks")
+        self.assertEqual(data["config"]["file_regions"], 3)
+        self.assertEqual(data["config"]["spoil_bytes"], 1048576)
+        self.assertEqual(len(data["repeat_control"]["repeated_wall_ms"]), 3)
+        by_repetition = [
+            {row["samples"][i]["checksum"] for row in data["results"]} for i in range(4)
+        ]
+        # One selection per repetition, the same for the three paths.
+        self.assertTrue(all(len(values) == 1 for values in by_repetition))
+        self.assertGreater(len(set.union(*by_repetition)), 1)
+        reused = self.run_cell(
+            "--direct",
+            "--reuse-blocks",
+            "--active-fraction",
+            "0.0625",
+            directory=directory,
+        )
+        self.assertEqual(reused["read_protocol"], "reused_blocks")
+        self.assertEqual(reused["config"]["file_regions"], 1)
+        self.assertNotIn("repeat_control", reused)
+
     def test_invalid_options_fail_without_fallback(self):
         for args in [
+            ["--queue-depth", "4"],
+            ["--io", "uring", "--memory"],
+            ["--dest", "dmabuf-heap"],
+            ["--dest", "dmabuf-heap", "--io", "uring"],
+            ["--reuse-blocks"],
+            ["--order", "sorted"],
+            ["--descriptor-reads", "single"],
             ["--bytes", "0"],
             ["--active-fraction", "nan"],
             ["--active-fraction", "1.1"],
