@@ -177,22 +177,48 @@ def suite_cases(args):
         )
     base = configured(args, "long-context")
     base["workload"].update(sessions=8, turns=3)
+    # Each sweep changes one value. The descriptor sweeps turn the kernel
+    # fallback off, because the compact geometry has 910-byte segments.
+    no_floor = {"layout": {"batch_min_segment_bytes": 0}}
     sweeps = [
         (
             "context",
             "workload",
             "initial_context_tokens",
             [8192, 32768, 131072, 1048576],
+            {},
         ),
-        ("sessions", "workload", "sessions", [1, 8, 32, 128]),
-        ("queue-depth", "cost", "nvme_qd", [1, 4, 16, 64]),
-        ("descriptor-cost", "cost", "cpu_descriptor_us", [0, 0.05, 0.25, 1.0]),
-        ("kernel-bandwidth", "cost", "kernel_gbps", [6, 13, 26, 52]),
-        ("host-cache", "cache", "host_cache_bytes", [0, 2 * 1024**3, 16 * 1024**3]),
+        ("sessions", "workload", "sessions", [1, 8, 32, 128], {}),
+        ("queue-depth", "cost", "nvme_qd", [1, 4, 16, 64], {}),
+        (
+            "descriptor-cost",
+            "cost",
+            "cpu_descriptor_us",
+            [0, 0.05, 0.25, 1.0],
+            no_floor,
+        ),
+        ("submit-overlap", "cost", "submit_overlap_norm", [1, 2, 3, 64], no_floor),
+        (
+            "segment-floor",
+            "layout",
+            "batch_min_segment_bytes",
+            [0, 512, 32768],
+            {},
+        ),
+        ("kernel-bandwidth", "cost", "kernel_gbps", [6, 13, 26, 52], {}),
+        ("kernel-segment-cost", "cost", "kernel_segment_us", [0, 0.05, 0.1], {}),
+        (
+            "host-cache",
+            "cache",
+            "host_cache_bytes",
+            [0, 2 * 1024**3, 16 * 1024**3],
+            {},
+        ),
     ]
-    for axis, section, key, values in sweeps:
+    for axis, section, key, values, patch in sweeps:
         for value in values:
             config = copy.deepcopy(base)
+            merge(config, copy.deepcopy(patch))
             config[section][key] = value
             cases.append(
                 case(

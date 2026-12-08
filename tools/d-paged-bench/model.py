@@ -1,9 +1,13 @@
 """Exact layout accounting and an explicit, GPU-free restore projection.
 
 This is not an inference engine or an NVMe controller simulator. The event loop
-schedules three FIFO fluid servers: storage, descriptor preparation, and copy.
+schedules three FIFO fluid servers: storage, kernel launch, and copy.
 A restore visits them in that order. Different restores can overlap, but reads
 and copies within one restore do not overlap. All time constants are inputs.
+
+Driver copies are submitted while earlier ones move, so their submission
+time and their transfer time combine by a p-norm, not by a sum. Below a
+segment-size floor the batched path uses a kernel, as the engines do.
 """
 
 from __future__ import annotations
@@ -40,11 +44,14 @@ def default_config():
             "storage_mode": "normalized",
             "descriptor_batch": 4096,
             "gather_mode": "direct",
+            "batch_min_segment_bytes": 32768,
         },
         "cost": {
             "cpu_descriptor_us": 0.25,
             "cpu_call_us": 0.8,
+            "submit_overlap_norm": 3.0,
             "kernel_launch_us": 5.0,
+            "kernel_segment_us": 0.0,
             "link_gbps": 26.0,
             "kernel_gbps": 26.0,
             "gpu_local_gbps": 1000.0,
@@ -152,10 +159,15 @@ def resolve_config(config=None):
         raise ValueError("storage_mode must be normalized or coupled")
     if l["gather_mode"] not in ("direct", "staged"):
         raise ValueError("gather_mode must be direct or staged")
+    _number(
+        l["batch_min_segment_bytes"], "layout.batch_min_segment_bytes", integer=True
+    )
+    _number(c["submit_overlap_norm"], "cost.submit_overlap_norm", lower=1)
     for name in (
         "cpu_descriptor_us",
         "cpu_call_us",
         "kernel_launch_us",
+        "kernel_segment_us",
         "nvme_latency_us",
     ):
         _number(c[name], f"cost.{name}")
@@ -328,17 +340,29 @@ def plan_transfer(
     segments = copied_units * (1 if paradigm == "contiguous" else g["layers"]) + bool(
         fixed
     )
-    descriptors = 0 if paradigm == "gather" else segments
+    # Bytes of one copy segment: one layer of one page, or one whole block.
+    segment_bytes = unit * bpt / (1 if paradigm == "contiguous" else g["layers"])
+    # The engines that batch driver copies use a kernel for small segments:
+    # below 28 KiB for loads in vLLM 0.34 and below 32 KiB in LMCache 0.5.8.
+    mechanism = {
+        "batch": "batched_descriptors",
+        "gather": "kernel",
+        "contiguous": "contiguous_copies",
+    }[paradigm]
+    if paradigm == "batch" and segment_bytes < l["batch_min_segment_bytes"]:
+        mechanism = "kernel"
+    kernel = mechanism == "kernel"
+    descriptors = 0 if kernel else segments
     driver_calls = (
         (
             _ceildiv(descriptors, l["descriptor_batch"])
             if paradigm == "batch"
             else descriptors
         )
-        if paradigm != "gather"
+        if not kernel
         else 0
     )
-    launches = int(link > 0) if paradigm == "gather" else 0
+    launches = int(link > 0) if kernel else 0
     command_limit = c["nvme_max_command_kib"] * 1024
     commands = object_count * _ceildiv(object_bytes, command_limit) + _ceildiv(
         fixed_read, command_limit
@@ -365,15 +389,15 @@ def plan_transfer(
         "link_amplification": link / useful if useful else 0.0,
         "read_object_count": object_count + bool(fixed),
         "segments": segments,
+        "segment_bytes": segment_bytes,
+        "copy_mechanism": mechanism,
         "descriptors": descriptors,
-        "page_table_entries": segments if paradigm == "gather" else 0,
+        "page_table_entries": segments if kernel else 0,
         "driver_calls": driver_calls,
         "kernel_launches": launches,
         "nvme_commands": commands,
         "host_staging_bytes": read,
-        "gpu_staging_bytes": (
-            link if paradigm == "gather" and l["gather_mode"] == "staged" else 0
-        ),
+        "gpu_staging_bytes": (link if kernel and l["gather_mode"] == "staged" else 0),
         "allocated_kv_bytes": allocated,
         "allocation_tail_bytes": allocated - context_tokens * bpt - fixed,
     }
@@ -390,12 +414,12 @@ def service_demands(config, plan, read_bytes=None, nvme_commands=None):
         read / (c["nvme_gbps"] * 1e9),
         _ceildiv(commands, c["nvme_qd"]) * c["nvme_latency_us"] * 1e-6,
     )
-    cpu = (
+    submit = (
         plan["descriptors"] * c["cpu_descriptor_us"]
         + (plan["driver_calls"] + plan["kernel_launches"]) * c["cpu_call_us"]
     ) * 1e-6
     link = plan["link_bytes"] / (c["link_gbps"] * 1e9)
-    if plan["paradigm"] == "gather":
+    if plan["copy_mechanism"] == "kernel":
         kernel = plan["link_bytes"] / (c["kernel_gbps"] * 1e9)
         local = plan["link_bytes"] / (c["gpu_local_gbps"] * 1e9)
         movement = (
@@ -403,10 +427,26 @@ def service_demands(config, plan, read_bytes=None, nvme_commands=None):
             if l["gather_mode"] == "direct"
             else link + max(kernel, local)
         )
-        copy_time = movement + plan["kernel_launches"] * c["kernel_launch_us"] * 1e-6
+        # The launch comes first; the kernel then moves the data.
+        cpu = submit
+        copy_time = (
+            movement
+            + plan["kernel_launches"] * c["kernel_launch_us"] * 1e-6
+            + plan["page_table_entries"] * c["kernel_segment_us"] * 1e-6
+        )
     else:
-        copy_time = link
+        # The driver moves earlier copies while the thread submits later ones.
+        # Norm 1 adds the two times; a large norm takes the longer one.
+        norm = c["submit_overlap_norm"]
+        cpu = 0.0
+        longer = max(link, submit)
+        copy_time = (
+            longer * ((link / longer) ** norm + (submit / longer) ** norm) ** (1 / norm)
+            if longer
+            else 0.0
+        )
     return {
+        "submit_cpu_s": submit,
         "cpu_service_s": cpu,
         "storage_service_s": storage,
         "copy_service_s": copy_time,
@@ -646,6 +686,7 @@ def _run_paradigm(config, trace, paradigm, include_samples=True):
             "driver_calls",
             "kernel_launches",
             "nvme_commands",
+            "submit_cpu_s",
             "cpu_service_s",
             "storage_service_s",
             "copy_service_s",
@@ -788,7 +829,12 @@ def _run_paradigm(config, trace, paradigm, include_samples=True):
             # buffer is active. Count its required size, not all queued jobs.
             gpu_stage_peak = max(gpu_stage_peak, plan["gpu_staging_bytes"])
             for name in totals:
-                if name in ("cpu_service_s", "storage_service_s", "copy_service_s"):
+                if name in (
+                    "submit_cpu_s",
+                    "cpu_service_s",
+                    "storage_service_s",
+                    "copy_service_s",
+                ):
                     totals[name] += job["demand"][name]
                 elif name == "host_cache_hit_bytes":
                     totals[name] += sum(size for key, size in hits)
@@ -944,10 +990,11 @@ def _run_paradigm(config, trace, paradigm, include_samples=True):
 
 ASSUMPTIONS = [
     "Projection, not measured GPU, NVMe or inference-engine performance. Every time constant is an explicit input.",
-    "Three FIFO fluid servers: storage, host descriptor CPU, copy. Restores overlap across servers; one restore does not overlap its own reads and copies.",
+    "Three FIFO fluid servers: storage, kernel launch, copy. Restores overlap across servers; one restore does not overlap its own reads and copies.",
     "Storage demand = max(read_bytes / NVMe_bandwidth, ceil(command_count / queue_depth) * command_latency). Queue depth is a service-demand bound, not a simulation of individual commands.",
     "A stored object is padded to the configured alignment. Each object splits at the command limit. Adjacent objects are not merged; filesystem and persistence costs are excluded.",
-    "Batched copies pay per-descriptor CPU cost plus batched driver-call cost. Contiguous copies pay one call per all-layer block. Gather uses one kernel launch; direct gather is bounded by both link and configured kernel payload bandwidth.",
+    "Batched copies pay per-descriptor CPU cost plus batched driver-call cost. Contiguous copies pay one call per all-layer block. The driver moves earlier copies while later ones are submitted, so the submission time and the link time of driver copies combine by the p-norm cost.submit_overlap_norm (1 adds them, a large value takes the longer); the default 3 is a fit to one host's copy rates. submit_cpu_s reports the submission time alone.",
+    "Below layout.batch_min_segment_bytes per layer and page the batched path uses one kernel in place of driver copies, as vLLM does for loads under 28 KiB and LMCache under 32 KiB. A floor of 0 keeps driver copies at every size. Gather uses one kernel launch; a direct kernel is bounded by both link and configured kernel payload bandwidth, and cost.kernel_segment_us adds GPU time per segment for a kernel that slows down on small segments (default 0).",
     "Active fraction selects pages to RESTORE. It does not claim sparse attention frees inactive KV or reduces the full allocated cache footprint.",
     "Host LRU stores per-session prefix objects; complete prefix objects survive append-only growth. Epoch changes invalidate them, partial tails and fixed state change as the context grows. No cross-session shared-prefix deduplication is modeled.",
     "Host cache and staging budgets are separate. Cache hits stay pinned until copy completion. Whole restore misses reserve staging until completion; an oversized restore is rejected. Streaming within a restore is not modeled.",

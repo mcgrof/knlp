@@ -358,12 +358,15 @@ def _trend_chart(axis, cases):
     axis_key = axis.split(" · ", 1)[0]
     axis_names = {
         "context": "Context length (tokens)",
-        "descriptor-cost": "CPU cost per descriptor (µs)",
+        "descriptor-cost": "CPU cost per descriptor (µs), driver copies at every size",
+        "kernel-segment-cost": "Kernel GPU time per segment (µs)",
         "host-cache": "Host cache capacity",
         "kernel-bandwidth": "Assumed kernel payload bandwidth (GB/s)",
         "locality-clustered": "Selected fraction · clustered pages",
         "locality-random": "Selected fraction · random pages",
         "queue-depth": "Assumed storage queue depth",
+        "segment-floor": "Smallest segment moved by a driver copy (bytes)",
+        "submit-overlap": "Norm that combines submission and transfer time, driver copies at every size",
         "sessions": "Concurrent sessions",
     }
     display_axis = axis_names.get(axis_key, axis_key.replace("-", " "))

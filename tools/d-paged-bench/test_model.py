@@ -101,6 +101,62 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(plans["contiguous"]["descriptors"], 8)
         self.assertEqual(plans["contiguous"]["driver_calls"], 8)
 
+    def test_small_segments_use_a_kernel_unless_the_floor_is_off(self):
+        cfg = default_config()
+        cfg["geometry"]["kv_bytes_per_token"] = 2048
+        # 16 tokens x 2048 bytes over 36 layers: 910 bytes per segment.
+        plan = plan_transfer(cfg, 1024, paradigm="batch")
+        self.assertLess(plan["segment_bytes"], 32768)
+        self.assertEqual(plan["copy_mechanism"], "kernel")
+        self.assertEqual(plan["descriptors"], 0)
+        self.assertEqual(plan["kernel_launches"], 1)
+        gather = plan_transfer(cfg, 1024, paradigm="gather")
+        self.assertAlmostEqual(plan["copy_service_s"], gather["copy_service_s"])
+        cfg["cost"]["kernel_segment_us"] = 0.1
+        slow = plan_transfer(cfg, 1024, paradigm="gather")
+        self.assertAlmostEqual(
+            slow["copy_service_s"], gather["copy_service_s"] + 64 * 36 * 0.1e-6
+        )
+        cfg["layout"]["batch_min_segment_bytes"] = 0
+        plan = plan_transfer(cfg, 1024, paradigm="batch")
+        self.assertEqual(plan["copy_mechanism"], "batched_descriptors")
+        self.assertEqual(plan["descriptors"], 64 * 36)
+        self.assertEqual(plan["kernel_launches"], 0)
+        # The default geometry has 64 KiB segments and keeps driver copies.
+        plan = plan_transfer(default_config(), 1024, paradigm="batch")
+        self.assertEqual(plan["segment_bytes"], 65536)
+        self.assertEqual(plan["copy_mechanism"], "batched_descriptors")
+        block = plan_transfer(default_config(), 1024, paradigm="contiguous")
+        self.assertEqual(block["copy_mechanism"], "contiguous_copies")
+        self.assertEqual(block["segment_bytes"], 128 * 147456)
+
+    def test_submission_overlaps_the_transfer_by_the_configured_norm(self):
+        cfg = default_config()
+        cfg["layout"]["batch_min_segment_bytes"] = 0
+        cfg["geometry"]["kv_bytes_per_token"] = 2048
+        cfg["cost"]["cpu_call_us"] = 0
+        tokens = 16384
+        link = tokens * 2048 / 26e9
+        submit = (tokens // 16) * 36 * 0.25e-6
+        cfg["cost"]["submit_overlap_norm"] = 1
+        plan = plan_transfer(cfg, tokens, paradigm="batch")
+        self.assertAlmostEqual(plan["submit_cpu_s"], submit)
+        self.assertAlmostEqual(plan["copy_service_s"], link + submit)
+        self.assertEqual(plan["cpu_service_s"], 0)
+        cfg["cost"]["submit_overlap_norm"] = 200
+        plan = plan_transfer(cfg, tokens, paradigm="batch")
+        self.assertAlmostEqual(plan["copy_service_s"], max(link, submit), places=5)
+        cfg["cost"]["submit_overlap_norm"] = 3
+        plan = plan_transfer(cfg, tokens, paradigm="batch")
+        self.assertAlmostEqual(
+            plan["copy_service_s"], (link**3 + submit**3) ** (1 / 3), places=9
+        )
+        self.assertLess(plan["copy_service_s"], link + submit)
+        self.assertGreater(plan["copy_service_s"], max(link, submit))
+        cfg["cost"]["submit_overlap_norm"] = 0.5
+        with self.assertRaises(ValueError):
+            resolve_config(cfg)
+
     def test_tail_waste_and_fixed_state_are_not_sparse_reduction(self):
         cfg = default_config()
         cfg["geometry"]["bounded_state_bytes"] = 4096

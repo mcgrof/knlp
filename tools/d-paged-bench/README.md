@@ -81,7 +81,7 @@ the existing instrumented offload harness is used.
 
 | Strategy | Native CPU/file replay | Projection model |
 |---|---|---|
-| 1. Batched descriptors | `preadv` reads contiguous source runs into scattered host buffers. Long lists split at the platform iovec limit. | Small GPU pages; CPU cost per descriptor and per batch, followed by link traffic. |
+| 1. Batched descriptors | One read per fragment, in place. The tested kernel refuses a vectored read into a DMA-BUF and does not merge these reads, so a source run that fills scattered pages needs one read for each. The result field `dmabuf_vectored_read_result` records the refusal. |
 | 2. Gather/scatter | `pread` reads into a staging buffer, then CPU copies scatter useful fragments. Memory mode performs the same extra copy. | Small pages; configurable direct kernel transfer or staged GPU gather/scatter with local copy traffic. |
 | 3. Contiguous blocks | Read every coarse block touched by the selected fragments; preserve its contiguous destination layout. | All layers of a token block form one range. Fewer descriptors can cost extra bytes and tail allocation. |
 
@@ -153,7 +153,7 @@ use separate `run` commands for a completely custom grid.
 ## Queue and cache model
 
 `model.py` schedules three shared fluid servers in order: storage,
-descriptor submission and copying. Storage service demand is the larger of
+kernel launch and copying. Storage service demand is the larger of
 `read_bytes / storage_bandwidth` and
 `ceil(modeled_commands / queue_depth) * command_latency`. The same storage
 bandwidth is shared across requests; it is not multiplied by queue depth.
@@ -192,10 +192,25 @@ establish that a complete offload/restore cycle fits inside a tool wait.
 
 Default costs are editable assumptions. The 0.25 µs descriptor cost and
 26 GB/s transfer rate are starting points from the
-[single-host offload study](https://knlp.io/fragmented-paged-attention.html#copy).
+[single-host offload study](https://knlp.io/fragmented-paged-attention-copy.html).
 They are not portable hardware constants. Kernel launch cost, local
 bandwidth and storage parameters need calibration. Include zero-cost
 and slower/faster-kernel controls before interpreting an apparent win.
+
+Two rules keep the copy step from deciding a ranking by itself. First,
+a driver moves earlier copies while the thread submits later ones. The
+model therefore combines the submission time and the link time of
+driver copies by the p-norm `cost.submit_overlap_norm`: 1 adds the two
+times, a large value takes the longer one. The default of 3 fits the
+copy rates of that study from 512-byte to 256 KiB segments;
+`submit_cpu_s` reports the submission time alone. Second, the engines
+that batch driver copies do not use them for small segments: vLLM 0.34
+loads through a kernel below 28 KiB per segment and LMCache 0.5.8 below
+32 KiB. `layout.batch_min_segment_bytes` (default 32768) makes the
+batched path use the kernel cost below that size; 0 keeps driver copies
+at every size, which shows the mechanism alone.
+`cost.kernel_segment_us` adds GPU time per segment for a kernel that
+slows down on small segments. The suite sweeps all three.
 
 ## Why these workload axes
 
