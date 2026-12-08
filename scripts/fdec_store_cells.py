@@ -30,7 +30,10 @@ and every store it prints the interaction term
 
 where m is the accuracy, or the margin of the right option over the best
 wrong option in nats.  The 95% interval is a bootstrap over the questions.
-The store composes with the bricks when the interval contains zero.
+The store composes with the bricks when the interval contains zero.  The
+questions of one record share one store, so with eight records or more the
+report adds an interval from a bootstrap over the records.  Several result
+files of one cell are merged, so the records can be read in groups.
 
 Attention runs through ``fp32_attention`` of fdec_matrix.py in every cell,
 the cell without bricks included, as in the fdec matrix.
@@ -76,6 +79,12 @@ def parse_bricks(text):
 
 def cell_name(bricks):
     return "+".join(bricks) if bricks else "none"
+
+
+def peak_gib():
+    if not torch.cuda.is_available():
+        return 0.0
+    return torch.cuda.max_memory_allocated() / 2**30
 
 
 def load_with_bricks(args, bricks):
@@ -138,6 +147,7 @@ def cmd_cut(args):
         "layers": layers,
         "seconds": round(time.time() - t0, 1),
         "torch": torch.__version__,
+        "peak_gib": round(peak_gib(), 2),
     }
     index_path.write_text(json.dumps(index, indent=1))
     print(f"[fdec-store] cut {cell_name(bricks)} -> {args.out}", flush=True)
@@ -188,8 +198,9 @@ def cmd_read(args):
         bodies = [ev.user_prompt(q) for q in qs]
         block, _, conts = P.layout(tok, p.record, bodies, False)
         alone = [P.chat_ids(tok, b, False) for b in bodies]
-        memories = [("none", None, alone), ("whole", P.prefill(model, block), conts)]
-        for name, (path, index) in stores.items():
+
+        def stored(name):
+            path, index = stores[name]
             entry = index["stores"][p.patient_id]
             f = entry["files"][f"L{layers}"]
             t, meta = H.load(path / f["file"])
@@ -198,8 +209,15 @@ def cmd_read(args):
             )
             assert entry["rows"] == len(block), (name, entry["rows"], len(block))
             assert prefix.start == len(block), (name, prefix.start, len(block))
-            memories.append((name, prefix, conts))
-        for name, prefix, prompts in memories:
+            return prefix
+
+        # one memory on the device at a time: the whole record and a decoded
+        # store are each far larger than the store file
+        memories = [("none", lambda: None, alone)]
+        memories.append(("whole", lambda: P.prefill(model, block), conts))
+        memories += [(n, lambda n=n: stored(n), conts) for n in stores]
+        for name, make, prompts in memories:
+            prefix = make()
             right = 0
             for k, q in enumerate(qs):
                 lp, h = option_read(
@@ -227,10 +245,10 @@ def cmd_read(args):
                 f"right {right}/{len(qs)} {time.time() - t0:.0f}s",
                 flush=True,
             )
-        del memories, prefix
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            del prefix
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
     # The certificate on the hidden states of every scored position: the
     # screen is built from WikiText-2 train states of this cell's own reader.
     cert = {}
@@ -257,16 +275,7 @@ def cmd_read(args):
                 flush=True,
             )
     handle.remove()
-    summary = {}
-    for r in rows:
-        s = summary.setdefault(r["memory"], {"n": 0, "right": 0, "margin": 0.0})
-        s["n"] += 1
-        s["right"] += r["correct"]
-        s["margin"] += r["margin"]
-    for s in summary.values():
-        s["accuracy"] = s["right"] / s["n"]
-        s["margin"] = s["margin"] / s["n"]
-    peak = torch.cuda.max_memory_allocated() / 2**30 if torch.cuda.is_available() else 0
+    summary = summarize(rows)
     res = {
         "model": args.model,
         "revision": args.revision,
@@ -292,15 +301,63 @@ def cmd_read(args):
         "rows": rows,
         "torch": torch.__version__,
         "seconds": round(time.time() - t0, 1),
-        "peak_gib": round(peak, 2),
+        "peak_gib": round(peak_gib(), 2),
     }
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(res, indent=1))
+    # a result file is complete or absent, so an interrupted job can resume
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps(res, indent=1))
+    tmp.replace(out)
     print(
         f"[fdec-store] read {cell_name(bricks)} -> {args.out} "
         + ", ".join(f"{k} {v['accuracy']:.3f}" for k, v in summary.items()),
         flush=True,
     )
+
+
+def summarize(rows):
+    """Accuracy and mean margin of every memory."""
+    summary = {}
+    for r in rows:
+        s = summary.setdefault(r["memory"], {"n": 0, "right": 0, "margin": 0.0})
+        s["n"] += 1
+        s["right"] += r["correct"]
+        s["margin"] += r["margin"]
+    for s in summary.values():
+        s["accuracy"] = s["right"] / s["n"]
+        s["margin"] = s["margin"] / s["n"]
+    return summary
+
+
+def load_cells(paths):
+    """Result files by cell.  Several files of one cell hold different
+    records of the same reader and are merged."""
+    cells = {}
+    for path in paths:
+        d = json.loads(Path(path).read_text())
+        name = cell_name(tuple(d["bricks"]))
+        if name not in cells:
+            cells[name] = d
+            continue
+        c = cells[name]
+        for key in ("model", "revision", "w8_group", "kv_scale"):
+            assert c[key] == d[key], f"{path}: {key} differs inside cell {name}"
+        seen = {(r["memory"], r["question"]) for r in c["rows"]}
+        new = {(r["memory"], r["question"]) for r in d["rows"]}
+        assert not seen & new, f"{path}: questions already read in cell {name}"
+        c["rows"] += d["rows"]
+        c["patients"] += d["patients"]
+        for memory, m in d["cert"].items():
+            a = c["cert"].setdefault(memory, {"positions": 0, "exact": 0.0})
+            a.setdefault("head_read", 0.0)
+            n = a["positions"] + m["positions"]
+            for key in ("exact", "head_read"):
+                a[key] = (a[key] * a["positions"] + m[key] * m["positions"]) / n
+            a["positions"] = n
+    for c in cells.values():
+        c["summary"] = summarize(c["rows"])
+    return cells
 
 
 def bootstrap(values, draws, seed):
@@ -313,32 +370,54 @@ def bootstrap(values, draws, seed):
     return float(x.mean()), float(lo), float(hi)
 
 
+def bootstrap_records(values, owners, draws, seed):
+    """95% percentile interval of the mean when whole records are drawn:
+    the questions of one record share one store and are not independent."""
+    names = sorted(set(owners))
+    pos = {n: i for i, n in enumerate(names)}
+    sums = torch.zeros(len(names), dtype=torch.float64)
+    counts = torch.zeros(len(names), dtype=torch.float64)
+    for v, o in zip(values, owners):
+        sums[pos[o]] += v
+        counts[pos[o]] += 1
+    gen = torch.Generator().manual_seed(seed)
+    idx = torch.randint(len(names), (draws, len(names)), generator=gen)
+    means = sums[idx].sum(1) / counts[idx].sum(1)
+    lo, hi = torch.quantile(means, torch.tensor([0.025, 0.975], dtype=torch.float64))
+    return float(lo), float(hi)
+
+
 def cmd_report(args):
     """Tables of the cells and the interaction terms.
 
     A store that a cell built itself has the same name in every cell.  A
     store with ``@none`` in its name was built by the cell without bricks
     and read by another cell; its reference is the store of that name
-    without the suffix, as the cell without bricks read it."""
-    cells = {}
-    for path in args.results:
-        d = json.loads(Path(path).read_text())
-        cells[cell_name(tuple(d["bricks"]))] = d
+    without the suffix, as the cell without bricks read it.
+
+    Every contrast has a 95% bootstrap interval over the questions.  With
+    ``--min-records`` records or more it also has one over the records."""
+    cells = load_cells(args.results)
     assert "none" in cells, "the cell without bricks is the reference"
     order = sorted(cells, key=lambda n: (n.count("+"), n))
     table = {}
     for name, d in cells.items():
         for r in d["rows"]:
             table.setdefault((name, r["memory"]), {})[r["question"]] = r
-    questions = sorted(table[("none", "whole")])
+    base = table[("none", "whole")]
+    questions = sorted(base)
+    owners = [base[q]["patient"] for q in questions]
+    records = len(set(owners))
+    for key, rows in table.items():
+        assert set(rows) == set(questions), f"{key} read other questions"
 
     def col(cell, memory, key, unit):
         rows = table[(cell, memory)]
         return [unit * float(rows[q][key]) for q in questions]
 
     out = {"model": cells["none"]["model"], "questions": len(questions)}
-    out["cells"], out["contrasts"] = {}, []
-    print(f"{len(questions)} questions, {cells['none']['model']}")
+    out["records"], out["cells"], out["contrasts"] = records, {}, []
+    print(f"{len(questions)} questions, {records} records, {out['model']}")
     print(f"{'cell':<8} {'memory':<14} {'accuracy':>9} {'margin':>8}  cert exact")
     for name in order:
         d = cells[name]
@@ -349,58 +428,71 @@ def cmd_report(args):
                 f"{s['margin']:+8.3f}  {c.get('exact', float('nan')):.4f}"
             )
             out["cells"][f"{name}/{memory}"] = {
+                "right": s["right"],
                 "accuracy": s["accuracy"],
                 "margin": s["margin"],
                 "cert_exact": c.get("exact"),
+                "cert_positions": c.get("positions"),
                 "head_read": c.get("head_read"),
             }
 
     def contrast(cell, memory, kind, values, what):
         mean, lo, hi = bootstrap(values, args.draws, args.seed)
         zero = lo <= 0.0 <= hi
+        rec = {
+            "cell": cell,
+            "memory": memory,
+            "kind": kind,
+            "measure": what,
+            "mean": mean,
+            "ci95": [lo, hi],
+            "contains_zero": bool(zero),
+        }
+        text = f"95% interval {lo:+.3f} to {hi:+.3f}"
+        if records >= args.min_records:
+            rlo, rhi = bootstrap_records(values, owners, args.draws, args.seed)
+            rec["ci95_records"] = [rlo, rhi]
+            text += f"; over records {rlo:+.3f} to {rhi:+.3f}"
         print(
-            f"{cell:<8} {memory:<14} {kind}, {what}: {mean:+.3f} "
-            f"(95% interval {lo:+.3f} to {hi:+.3f}), "
+            f"{cell:<8} {memory:<14} {kind}, {what}: {mean:+.3f} ({text}), "
             f"{'contains' if zero else 'excludes'} zero"
         )
-        out["contrasts"].append(
-            {
-                "cell": cell,
-                "memory": memory,
-                "kind": kind,
-                "measure": what,
-                "mean": mean,
-                "ci95": [lo, hi],
-                "contains_zero": bool(zero),
-            }
-        )
+        out["contrasts"].append(rec)
+
+    def minus(a, b):
+        return [x - y for x, y in zip(a, b)]
 
     measures = (("correct", 100.0, "accuracy, points"), ("margin", 1.0, "margin, nats"))
     for key, unit, what in measures:
+        base_none = col("none", "none", key, unit)
         base_whole = col("none", "whole", key, unit)
         for name in order:
             whole = col(name, "whole", key, unit)
             if name == "none":
-                gap = [a - b for a, b in zip(whole, col("none", "none", key, unit))]
+                gap = minus(whole, base_none)
                 contrast(name, "whole", "whole record minus no record", gap, what)
             else:
-                cost = [a - b for a, b in zip(whole, base_whole)]
+                cost = minus(whole, base_whole)
                 contrast(name, "whole", "cost of the bricks", cost, what)
             for memory in cells[name]["summary"]:
                 if memory in ("none", "whole"):
                     continue
                 store = col(name, memory, key, unit)
-                gap = [a - b for a, b in zip(store, whole)]
                 if name == "none":
+                    gap = minus(store, base_none)
+                    contrast(name, memory, "store minus no record", gap, what)
+                    gap = minus(store, whole)
                     contrast(name, memory, "store minus whole record", gap, what)
                     continue
                 ref = memory.split("@")[0]
                 if ("none", ref) not in table:
                     continue
-                ref_gap = [
-                    a - b for a, b in zip(col("none", ref, key, unit), base_whole)
-                ]
-                inter = [a - b for a, b in zip(gap, ref_gap)]
+                base_store = col("none", ref, key, unit)
+                cost = minus(store, base_store)
+                contrast(
+                    name, memory, "cost of the bricks through the store", cost, what
+                )
+                inter = minus(minus(store, whole), minus(base_store, base_whole))
                 contrast(name, memory, "interaction", inter, what)
     if args.json:
         Path(args.json).write_text(json.dumps(out, indent=1))
@@ -443,6 +535,12 @@ def main():
     p = sub.add_parser("report")
     p.add_argument("results", nargs="+")
     p.add_argument("--draws", type=int, default=10000)
+    p.add_argument(
+        "--min-records",
+        type=int,
+        default=8,
+        help="fewest records for the interval over records",
+    )
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--json", default="")
     args = ap.parse_args()
