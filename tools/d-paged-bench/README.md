@@ -138,9 +138,9 @@ That interface can change before it reaches a release. The file system
 must support these reads (XFS and ext4 on NVMe were used).
 
 `dmabuf-heap` takes host RAM from the kernel's system heap, which
-usually needs root. `dmabuf-gpu` takes GPU memory; the built-in
-provider is for AMD GPUs (`build-native --gpu hip`, with the ROCm HIP,
-HSA and hiprtc libraries) and exports the memory with
+usually needs root. `dmabuf-gpu` takes GPU memory and is experimental;
+the built-in provider is for AMD GPUs (`build-native --gpu hip`, with
+the ROCm HIP, HSA and hiprtc libraries) and exports the memory with
 `hsa_amd_portable_export_dmabuf`. Another exporter can be added as a
 header that defines `GpuMemory`; build with
 `-DDPB_GPU_PROVIDER='"header.h"'`. The pool and the staging area share

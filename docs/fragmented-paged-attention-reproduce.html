@@ -21,10 +21,13 @@
 <a href="https://github.com/mcgrof/knlp/tree/main/tools/d-paged-bench">d-paged-bench</a>
 provides a native CPU/file replay, a layout planner and a configurable
 restore model. Change context length, selected-page locality, KV bytes
-per token, return timing and host-memory limits. The
-<a href="d-paged-bench.html">charts show the preliminary measurements
-and sensitivity sweeps</a>, with measured and assumed costs kept separate.
-Use actual GPU copy measurements to calibrate a hardware projection.</p>
+per token, return timing and host-memory limits. Its direct file reads
+use fresh blocks for every run and can keep a set number of reads in
+flight; an optional build reads straight into a DMA-BUF in host or GPU
+memory. The <a href="d-paged-bench.html">charts show the measured
+sweeps and the sensitivity sweeps</a>, with measured and assumed costs
+kept separate. Use actual GPU copy measurements to calibrate a hardware
+projection.</p>
 <p>The benchmark harness is in
 <a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">tools/reproduce/paged_kv_offload</a>.
 Its <a href="https://github.com/mcgrof/knlp/blob/main/tools/reproduce/paged_kv_offload/README.md">README</a>
