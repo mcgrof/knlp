@@ -209,6 +209,7 @@ def _export(tmp, monkeypatch, logits="f0"):
         split="train",
         families="",
         logits_families=logits,
+        arms="",
         out=tmp / "art",
     )
     RC.cmd_export(args)
@@ -294,6 +295,11 @@ def test_saved_rows_replay_under_the_strict_validator(tmp_path, monkeypatch):
                 key = (f"{arm}/{r['family']}_v{r['version']}", r["probe"])
                 assert r["answer"] == live[key]["answer"]
                 assert r["margin"] == live[key]["margin"]
+    # a comma list runs only the named arms
+    args.arms, args.out = "scored64", tmp_path / "i1.json"
+    RC.cmd_intervene(args)
+    only = json.loads((tmp_path / "i1.json").read_text())["arms"]
+    assert set(only) == {"scored64"} and only["scored64"] == got["arms"]["scored64"]
 
 
 def _edit_rows(c, fn):
