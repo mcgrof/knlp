@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paged attention and the offload problem — knlp</title>
+<meta name="description" content="The allocation A/B visual, block tables and why scattered data creates transfer work.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-paging.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 01 / 17</p></div>
+<section id="problem">
+<h1>Efficient allocation leaves an offload problem</h1><p>A language model keeps keys and values from earlier tokens in a KV cache. Paged attention allocates that cache in fixed-size blocks and uses a block table to find them. A request can grow without reserving one large contiguous GPU region.</p>
+<figure class="paging-ab" id="paging-comparison">
+<figcaption><strong>Same requests, same KV data. Different allocation.</strong>
+<span>Three requests currently need 4, 3 and 2 blocks of KV data. Each may grow to 8 blocks. Both GPU pools have room for 24 blocks.</span></figcaption>
+<div class="paging-legend" aria-label="Block legend">
+<span><i class="paging-a">A</i>Request A</span>
+<span><i class="paging-b">B</i>Request B</span>
+<span><i class="paging-c">C</i>Request C</span>
+<span><i class="paging-reserved">R</i>Reserved, unused</span>
+<span><i class="paging-free">·</i>Free for any request</span>
+</div>
+<div class="paging-panels">
+<div class="paging-panel">
+<h2><b>A</b>Without paged attention</h2>
+<p>Reserve one contiguous region per request, sized for its maximum length.</p>
+<div class="paging-pool-label"><span>GPU KV pool</span><span>24 block-sized slots</span></div>
+<div class="paging-pool" role="img" aria-label="Contiguous reservation: slots 1 to 8 belong to request A, with 4 live and 4 reserved unused. Slots 9 to 16 belong to B, with 3 live and 5 reserved unused. Slots 17 to 24 belong to C, with 2 live and 6 reserved unused. Nine slots hold live KV, fifteen are reserved unused, and none are free.">
+<span class="paging-cell paging-a">A₀</span><span class="paging-cell paging-a">A₁</span><span class="paging-cell paging-a">A₂</span><span class="paging-cell paging-a">A₃</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span>
+<span class="paging-cell paging-b">B₀</span><span class="paging-cell paging-b">B₁</span><span class="paging-cell paging-b">B₂</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span>
+<span class="paging-cell paging-c">C₀</span><span class="paging-cell paging-c">C₁</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span><span class="paging-cell paging-reserved">R</span>
+</div>
+<div class="paging-counts"><span><strong>9</strong>live KV</span><span><strong>15</strong>reserved, unused</span><span><strong>0</strong>free slots</span></div>
+<p>Each row is one reservation. A request can grow into its own unused space, but another request cannot use it.</p>
+</div>
+<div class="paging-panel">
+<h2><b>B</b>With paged attention</h2>
+<p>Allocate fixed-size blocks as the request grows. Keep their addresses in a block table.</p>
+<div class="paging-pool-label"><span>GPU KV pool</span><span>24 block-sized slots</span></div>
+<div class="paging-pool" role="img" aria-label="Paged allocation: A's blocks occupy slots 1, 6, 11 and 19; B's blocks occupy slots 9, 3 and 18; C's blocks occupy slots 4 and 14. Nine slots hold the same live KV as on the left. Fifteen slots are free for any request.">
+<span class="paging-cell paging-a"><small>1</small>A₀</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-b"><small>3</small>B₁</span><span class="paging-cell paging-c"><small>4</small>C₀</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-a"><small>6</small>A₁</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-free">·</span>
+<span class="paging-cell paging-b"><small>9</small>B₀</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-a"><small>11</small>A₂</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-c"><small>14</small>C₁</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-free">·</span>
+<span class="paging-cell paging-free">·</span><span class="paging-cell paging-b"><small>18</small>B₂</span><span class="paging-cell paging-a"><small>19</small>A₃</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-free">·</span><span class="paging-cell paging-free">·</span>
+</div>
+<div class="paging-counts"><span><strong>9</strong>live KV</span><span><strong>0</strong>reserved ahead</span><span class="paging-free-count"><strong>15</strong>free slots</span></div>
+<p>The next block can use any free slot. The attention kernel follows the table to read the sequence in order.</p>
+<p class="paging-map-note">Request A's block table: <code>A₀ → 1, A₁ → 6, A₂ → 11, A₃ → 19</code>.</p>
+</div>
+</div>
+<p class="paging-caption"><strong>Paging changes allocation, not the amount of live KV.</strong>
+This full-block snapshot leaves out model weights, which are unchanged, and unused space within the last block of each request. Real sequences still have that tail waste. The left panel shows a maximum-length reservation scheme, not every possible nonpaged allocator. The right panel makes the offload problem visible: request A's data now occupies four separate GPU ranges.</p>
+<p class="paging-caption">For an interactive view of GPU memory, see the
+<a href="https://kvcache.io/inference.html">KV cache block visualization</a>.</p>
+</figure>
+<figure class="pkv-diagram" id="paged-layout">
+<figcaption><strong>One sequence, four blocks, four GPU addresses</strong>
+<span>Schematic for one layer. A–D belong to the same sequence. The block table preserves their logical order while other requests use the gaps.</span></figcaption>
+<div class="page-map">
+<p class="map-label">Sequence order</p>
+<div class="logical-blocks"><span class="kv-a">A</span><span class="kv-b">B</span><span class="kv-c">C</span><span class="kv-d">D</span></div>
+<p class="map-label">Block table: logical block → GPU slot</p>
+<div class="logical-blocks map-address"><span>A → 3</span><span>B → 7</span><span>C → 1</span><span>D → 5</span></div>
+<p class="map-label">GPU memory pool</p>
+<div class="physical-blocks"><span class="kv-c"><small>slot 1</small>C</span><span class="kv-other"><small>slot 2</small>other</span><span class="kv-a"><small>slot 3</small>A</span><span class="kv-other"><small>slot 4</small>free</span><span class="kv-d"><small>slot 5</small>D</span><span class="kv-other"><small>slot 6</small>other</span><span class="kv-b"><small>slot 7</small>B</span><span class="kv-other"><small>slot 8</small>free</span></div>
+</div>
+</figure>
+<p>Offloading frees GPU memory by saving KV data in host RAM or storage;
+a later request can restore it instead of recomputing the prompt.
+In the layout above, a simple implementation issues one copy for A,
+one for B, one for C and one for D. Each request has submission and
+completion work in addition to the time spent transferring bytes.</p>
+<p>If the storage path also handles each small block separately, the
+same problem reaches NVMe: more reads, more completions and possibly
+more file operations for the same amount of KV data. Serial NVMe reads
+usually have a much larger per-request latency than copies from pinned
+host memory. That makes small, unbatched I/O particularly expensive.</p>
+<p>Scattered GPU addresses do not require one NVMe command per page.
+Software can batch copies, gather data into a buffer, change the
+allocation layout, and keep several reads outstanding. Those choices
+are what this study compares.</p>
+<p class="source-list">Background:
+<a href="https://arxiv.org/html/2309.06180v1">PagedAttention's block mapping</a>
+and <a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#data-transfer-between-host-and-device">CUDA guidance on per-transfer overhead and batching</a>.
+These are application cache blocks, not Linux virtual-memory pages.</p>
+</section>
+<nav class="pager" aria-label="Study sections"><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-io-latency.html">One request versus four →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

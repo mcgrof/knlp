@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>One request versus four — knlp</title>
+<meta name="description" content="The same bytes, different command counts: host-memory copies and NVMe reads.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-io-latency.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 02 / 17</p></div>
+<section id="io-latency">
+<h1>One I/O versus four: the bytes stay the same</h1>
+<p>Take 64 KiB of KV data. One request moves all 64 KiB; four requests
+move 16 KiB each. If each request completes before the next starts,
+four requests pay the fixed request cost four times. The extra cost
+is <strong>three times the per-request latency</strong>.</p>
+<figure class="pkv-diagram" id="request-latency">
+<figcaption><strong>More requests hurt more when each request is expensive</strong>
+<span><strong>Illustrative assumptions, not benchmark measurements:</strong>
+1 µs per host-memory DMA copy request; 20 µs per NVMe read command.
+Both cases move 64 KiB total. Only fixed overhead is plotted; byte-transfer time is excluded.</span></figcaption>
+<div class="latency-scroll" tabindex="0" role="region" aria-label="Request overhead chart, scroll horizontally on narrow screens"><svg class="latency-viz" viewBox="0 0 1040 330" role="img" aria-labelledby="latency-title latency-desc">
+<title id="latency-title">Illustrative fixed overhead: one request versus four</title>
+<desc id="latency-desc">Same 64 KiB payload. At an assumed 1 microsecond per host-memory copy, one request costs 1 microsecond and four cost 4: 3 extra. At an assumed 20 microseconds per NVMe read, one costs 20 and four cost 80: 60 extra. All bars share an axis. Requests are serialized and payload transfer time is omitted.</desc><line x1="230" y1="26" x2="230" y2="270" class="lat-grid"/><text x="230" y="297" text-anchor="middle" class="lat-tick">0</text><line x1="390" y1="26" x2="390" y2="270" class="lat-grid"/><text x="390" y="297" text-anchor="middle" class="lat-tick">20</text><line x1="550" y1="26" x2="550" y2="270" class="lat-grid"/><text x="550" y="297" text-anchor="middle" class="lat-tick">40</text><line x1="710" y1="26" x2="710" y2="270" class="lat-grid"/><text x="710" y="297" text-anchor="middle" class="lat-tick">60</text><line x1="870" y1="26" x2="870" y2="270" class="lat-grid"/><text x="870" y="297" text-anchor="middle" class="lat-tick">80</text><text x="0" y="66" class="lat-label">Host RAM · 1 request</text><rect x="230" y="45" width="8" height="32" class="lat-host"/><text x="250" y="66" class="lat-value">1 µs</text><text x="0" y="116" class="lat-label">Host RAM · 4 requests</text><rect x="230" y="95" width="8" height="32" class="lat-host"/><rect x="238" y="95" width="8" height="32" class="lat-host"/><rect x="246" y="95" width="8" height="32" class="lat-host"/><rect x="254" y="95" width="8" height="32" class="lat-host"/><text x="274" y="116" class="lat-value">4 µs</text><text x="0" y="196" class="lat-label">NVMe · 1 command</text><rect x="230" y="175" width="160" height="32" class="lat-disk"/><text x="402" y="196" class="lat-value">20 µs</text><text x="0" y="246" class="lat-label">NVMe · 4 commands</text><rect x="230" y="225" width="160" height="32" class="lat-disk"/><rect x="390" y="225" width="160" height="32" class="lat-disk"/><rect x="550" y="225" width="160" height="32" class="lat-disk"/><rect x="710" y="225" width="160" height="32" class="lat-disk"/><text x="882" y="246" class="lat-value">80 µs</text><text x="550" y="325" text-anchor="middle" class="lat-tick">Fixed request overhead only (µs) · same scale for all four bars</text></svg></div>
+<div class="latency-margins">
+<p><span>Host RAM: 1 → 4 requests</span><strong>+3 µs</strong>additional fixed overhead</p>
+<p><span>NVMe: 1 → 4 commands</span><strong>+60 µs</strong>additional fixed overhead</p>
+</div>
+<p class="pkv-note">The extra NVMe overhead is 20× larger <em>under these assumptions</em>.
+“Host RAM request” means a DMA copy between pinned CPU memory and the GPU,
+not a CPU load instruction. “NVMe command” means a storage read. This is
+a comparison of request overhead at each boundary, not complete restore latency.</p>
+</figure>
+<p>The serial model is <code>time = bytes / bandwidth + requests × fixed cost</code>.
+With asynchronous I/O, requests can overlap: four commands need not make
+the restore four times slower. Batching reduces submission work;
+queue depth hides some latency. Both have limits, which we measure below.</p>
+<details class="layout-details"><summary>GPU page, transfer segment, file and NVMe command: which unit?</summary>
+<div class="scroll"><table>
+<caption>Terms used below; sizes are for the tested Qwen3-4B BF16 layout</caption>
+<thead><tr><th scope="col">Unit</th><th scope="col">Meaning</th><th scope="col">Example</th></tr></thead>
+<tbody>
+<tr><td>GPU page</td><td>The engine's allocation unit, measured in tokens</td><td>A 16-token page in a per-layer layout has 36 separate layer segments</td></tr>
+<tr><td>Transfer segment</td><td>A contiguous range described by one copy entry</td><td>One layer of that 16-token page holds 64 KiB of K and V; SGLang keeps K and V in separate segments</td></tr>
+<tr><td>Stored object</td><td>The unit the cache names and reads back</td><td>vLLM's default 64-token object is one 9 MiB file, containing all 36 layers</td></tr>
+<tr><td>NVMe command</td><td>A device request after the I/O has been split by the kernel's limits</td><td>The serving host limits each command to 512 KiB, so one file read can generate many commands</td></tr>
+</tbody></table></div>
+<p>A file read can become many NVMe commands. A batched GPU driver call
+can contain many copy descriptors. Reducing one count does not necessarily
+reduce the other.</p>
+</details>
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-paging.html">← Paged attention and the offload problem</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-designs.html">Three transfer approaches →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

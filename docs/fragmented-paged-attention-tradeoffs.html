@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Engineering implications — knlp</title>
+<meta name="description" content="Which costs appear in the measurements and which conclusions remain conditional.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-tradeoffs.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 14 / 17</p></div>
+<section id="scales">
+<h1>Engineering implications</h1>
+<p>For this model on one GPU, the configured transfer paths approached
+PCIe bandwidth, and the fastest tested storage configurations restored
+10,000-token conversations in 0.17 to 0.23 s. That result does not extend
+to every page size or backend. The tests exposed the following costs
+and failure modes.</p>
+<div class="scroll"><table>
+<caption>Observed bottlenecks and untested risks</caption>
+<thead>
+<tr>
+<th scope="col">Cost or failure mode</th>
+<th scope="col">Seen in</th>
+<th scope="col">Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A small GPU page used directly as the stored object</td>
+<td>SGLang at its default page</td>
+<td>12 to 20 s per restore with a file backend; 0.51 s with NIXL, 2.7 times a 64-token page</td>
+</tr>
+<tr>
+<td>One read in flight per restore</td>
+<td>vLLM file tier, SGLang <code>file</code>, LMCache <code>fs</code></td>
+<td>beside one 36 MiB read of another stream the restore is 2.6 times slower in vLLM, 5.6 times in SGLang <code>file</code> and 46% in LMCache <code>fs</code></td>
+</tr>
+<tr>
+<td>A host tier that cannot admit overlapping restores</td>
+<td>all four, at different sizes</td>
+<td>3, 4 and 24 GiB needed at 4 per second</td>
+</tr>
+<tr>
+<td>Kept copies in host memory that block a restore</td>
+<td>LMCache with default policies; SGLang's cache mode with the <code>file</code> backend, or with a host pool no larger than its GPU pool</td>
+<td>restores fail under load at 12 GiB; with the same memory as a staging buffer LMCache holds 8 per second and SGLang drops no hit</td>
+</tr>
+<tr>
+<td>A staging buffer in front of shared prompts that the GPU cannot hold</td>
+<td>SGLang's staging mode, LMCache's buffer-only mode</td>
+<td>with 6 system prompts every return read its shared half from the drive again: twice the drive reads and 0.05 to 0.06 s more wait than a tier that keeps copies</td>
+</tr>
+<tr>
+<td>A sync per stored block</td>
+<td>MAX</td>
+<td>one flush per block</td>
+</tr>
+<tr>
+<td>A file per stored block</td>
+<td>vLLM, LMCache, SGLang, MAX release</td>
+<td>thousands of files per context; a deduction, not stressed here</td>
+</tr>
+<tr>
+<td>No check of a stored block</td>
+<td>all four</td>
+<td>damaged files served as text</td>
+</tr>
+</tbody>
+</table></div>
+<p>Direct GPU I/O makes layout and queue depth more visible. Small transfers
+reached the idle drive's limit with 16 to 64 reads outstanding, but used
+more CPU time and were not merged by this kernel. Under contention,
+throughput depended strongly on bytes outstanding. Large contiguous GPU
+blocks reduced request count, at the cost of more unused space in the
+last block. A GPU staging buffer retained small pages and added a local
+copy: 3 to 5 ms to gather, 4 to 12 ms to scatter, plus the buffer's
+memory. These were synthetic I/O tests, not direct-I/O integrations of
+the four engines.</p>
+<p>The measurements favor separating GPU allocation granularity from storage
+object size. Objects of at least 2 MiB worked well on the raw-device
+host; the serving drive still gained throughput between 9 and 36 MiB.
+Those sizes are observations from two drives, not universal thresholds.
+Submission depth, read/copy overlap and host-memory admission each changed
+restore latency without changing the attention layout.</p>
+<p>
+A host tier has two competing jobs: reserve space for incoming restores
+and retain data that is likely to be reused. Staging-only mode solved
+the allocation failures but increased reads when shared prefixes no
+longer fit on the GPU. Persistence and integrity also need explicit
+policy: per-block flushes add work, while accepting damaged KV data
+produced wrong answers. These choices need to be evaluated with the
+intended reuse pattern, concurrency and durability requirements.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-failures.html">← Corruption and capacity failures</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-software.html">Software and kernel versions →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

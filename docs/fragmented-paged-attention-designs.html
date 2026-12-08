@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Three transfer approaches — knlp</title>
+<meta name="description" content="vLLM batches descriptors, SGLang uses GPU kernels, and MAX allocates contiguous blocks.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-designs.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 03 / 17</p></div>
+<section id="designs">
+<h1>Three ways to handle fragmented KV transfers</h1>
+<aside class="note"><strong>LMCache serving used multiprocessing (MP).</strong> The separate cache server was connected to vLLM through <code>LMCacheMPConnector</code>. Copy primitive and scheduler overlap are separate choices. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
+<p>We set out to compare three approaches:</p>
+<ol class="approach-list" aria-label="Three engines and their transfer approaches">
+<li class="engine-vllm"><a href="#solution-batch"><span class="solution-num">1</span><span><strong>vLLM — batch the copy descriptors.</strong> Submit many scattered copies in one driver call.</span></a></li>
+<li class="engine-sglang"><a href="#solution-kernel"><span class="solution-num">2</span><span><strong>SGLang — move gather/scatter work onto the GPU.</strong> A GPU kernel walks the pages and moves their data.</span></a></li>
+<li class="engine-max"><a href="#solution-layout"><span class="solution-num">3</span><span><strong>MAX — keep each token block contiguous across layers.</strong> Copy the whole block without per-layer gather/scatter.</span></a></li>
+</ol>
+<p>The tests below increase context length, concurrent restores,
+host-memory pressure and competing drive traffic to find where each
+approach helps and what it costs.</p>
+<p>The sizes below use Qwen3-4B in BF16: 36 layers and 144 KiB of KV per
+token. These techniques overlap in real engines. All three diagrams
+show restores from host memory to the GPU.
+All the serving paths tested
+here use host memory between GPU and NVMe; improving the GPU copy does
+not by itself reduce the number of storage operations.</p>
+
+<div id="engine-paths" class="solution-set">
+<article class="solution engine-vllm" id="solution-batch">
+<h2><span class="solution-num">1</span> vLLM: submit the scattered copies as a batch</h2>
+<p>The pages stay in their per-layer GPU allocations. vLLM builds a list
+of source and destination ranges and submits the list in one driver call.
+On restore, those descriptors scatter the host buffer into GPU pages.
+Its 64-token default page also makes each range larger, reducing the
+number of descriptors needed for a sequence.</p>
+<figure class="solution-figure">
+<figcaption>Restore: batch the descriptors; keep the GPU layout</figcaption>
+<div class="batch-diagram">
+<div class="solution-stage"><b>Pinned host buffer</b><div class="packed-ranges"><span class="range-a">A</span><span class="range-b">B</span><span class="range-c">C</span><span class="range-d">D</span></div><small>KV data read from storage</small></div>
+<div class="solution-stage"><b>One driver call</b><div class="descriptor-list"><span>host offset 0 → <i class="range-a">A</i></span><span>host offset 1 → <i class="range-b">B</i></span><span>host offset 2 → <i class="range-c">C</i></span><span>host offset 3 → <i class="range-d">D</i></span></div><small>Four copy descriptors</small></div>
+<div class="solution-stage"><b>GPU ranges</b><div class="range-scatter" aria-label="GPU slots 1, 3, 5 and 7 hold blocks C, A, D and B respectively"><span class="range-c">C</span><span class="range-a">A</span><span class="range-d">D</span><span class="range-b">B</span></div><small>Noncontiguous destination addresses</small></div>
+</div>
+<p class="solution-caption">Illustrative ranges and offsets. One API call still contains multiple copy operations; batching does not turn them into one contiguous GPU range or one NVMe command.</p>
+</figure>
+<div class="solution-tradeoff"><p><strong>Saves:</strong> a separate driver call for each range.</p><p><strong>Costs:</strong> the driver still processes each descriptor. Small ranges can make submission CPU-bound; larger pages also waste more space at sequence tails.</p></div>
+<p class="solution-detail">In the tested Qwen3-4B layout, one 64-token page has 36 layer segments of 256 KiB and becomes a 9 MiB file. Loads below 28 KiB per segment use a GPU kernel instead. <a href="fragmented-paged-attention-copy.html#copy">Copy measurements</a> · <a href="fragmented-paged-attention-page-cost.html#page-cost">Page-size costs</a></p>
+</article>
+
+<article class="solution engine-sglang" id="solution-kernel">
+<h2><span class="solution-num">2</span> SGLang: let a GPU kernel walk the pages</h2>
+<p>SGLang's <a href="https://www.sglang.io/blog/hicache">hierarchical cache</a>
+uses a GPU kernel to process many small ranges without submitting a driver
+copy for each one. On restore it reads pinned host memory directly and
+places the data in the GPU pages. With the default host layout, a store
+first gathers the pages inside GPU memory, then copies the packed K and
+V data to the host.</p>
+<figure class="solution-figure">
+<figcaption>Restore: one GPU kernel reads host memory and scatters into pages</figcaption>
+<div class="gather-diagram restore-kernel-diagram">
+<div class="solution-stage"><b>Pinned host memory</b><div class="kv-packed"><div><span class="range-a">K₀</span><span class="range-b">K₁</span></div><div><span class="range-c">V₀</span><span class="range-d">V₁</span></div></div><small>KV rows read from storage</small></div>
+<div class="gather-to-host"><span aria-hidden="true">→</span><strong>GPU kernel reads host rows</strong><small>Data crosses PCIe</small></div>
+<div class="gpu-gather-region"><b>GPU memory</b><div class="gather-inner">
+<div class="gather-operation"><strong>Kernel scatters rows</strong><span aria-hidden="true">↓</span></div>
+<div class="kv-scatter" aria-label="Key and value segments placed in separate GPU page ranges"><span class="range-a">K₀</span><span class="range-c">V₀</span><span class="range-b">K₁</span><span class="range-d">V₁</span></div>
+<small>Noncontiguous GPU destinations</small>
+</div></div>
+</div>
+<p class="solution-caption">Two illustrative K/V row pairs. The restore kernel directly accesses pinned host memory; it does not submit a driver copy for each row. In the default store direction, the gather is followed by per-page K/V driver copies, batched only above the size threshold.</p>
+</figure>
+<div class="solution-tradeoff"><p><strong>Saves:</strong> driver work on small, scattered transfers.</p><p><strong>Costs:</strong> kernel work and, for this store layout, a staging buffer and an extra GPU copy. Storage can still issue many small file reads.</p></div>
+<p class="solution-detail">The 1-token default page contains 144 KiB across all layers. With NIXL it produces two 72 KiB files. The documented 64-token setting produces two 4.5 MiB files. <a href="fragmented-paged-attention-copy.html#copy">Kernel-copy measurements</a> · <a href="fragmented-paged-attention-storage.html#page-per-file">Storage-backend results</a></p>
+</article>
+
+<article class="solution engine-max" id="solution-layout">
+<h2><span class="solution-num">3</span> MAX: make the allocation the transfer unit</h2>
+<p>MAX allocates every layer of a token block in one contiguous GPU
+region. It can copy that block directly to one host-buffer row. The
+release tested here stores the same block in one file.</p>
+<figure class="solution-figure">
+<figcaption>Restore: copy one contiguous block directly</figcaption>
+<div class="contiguous-diagram">
+<div class="solution-stage"><b>Host row</b><div class="layer-block host-block"><span>L₀</span><span>L₁</span><span>…</span><span>L₃₅</span></div><strong>18 MiB contiguous</strong><small>One block read from storage</small></div>
+<div class="single-copy"><span aria-hidden="true">→</span><strong>One copy</strong><small>No scatter</small></div>
+<div class="solution-stage"><b>GPU block</b><div class="layer-block"><span>L₀</span><span>L₁</span><span>…</span><span>L₃₅</span></div><strong>18 MiB contiguous</strong><small>128 tokens, all 36 layers</small></div>
+</div>
+<p class="solution-caption">The same block boundary defines the GPU allocation, host transfer and stored object. An 18 MiB file read still splits into multiple NVMe commands at the device transfer limit.</p>
+</figure>
+<div class="solution-tradeoff"><p><strong>Saves:</strong> gather/scatter steps and per-layer copy descriptors.</p><p><strong>Costs:</strong> unused space in the final block and coarser prefix-reuse boundaries. The storage reader and host-memory policy still determine behavior under load.</p></div>
+<p class="solution-detail">The block is large because it includes all layers, not because an entire conversation occupies one GPU allocation. <a href="fragmented-paged-attention-page-cost.html#page-cost">Allocation costs</a> · <a href="fragmented-paged-attention-load.html#load">Concurrent-restore results</a></p>
+</article>
+</div>
+
+<p><strong>Where LMCache fits.</strong> The fourth tested system groups sixteen
+16-token pages into a 256-token chunk without enlarging the GPU pages.
+That gives a 36 MiB storage object for this model. LMCache uses batched
+driver copies for segments of at least 32 KiB, and a GPU gather/scatter
+kernel with a staging buffer below that. It combines batching and
+GPU copying with an independent storage-chunk size.</p>
+<details class="layout-details"><summary>Layout details and version settings</summary>
+<div class="scroll"><table>
+<caption>How each engine turns the scattered GPU pages of a sequence into a stored object</caption>
+<thead>
+<tr>
+<th scope="col">Step</th>
+<th scope="col">vLLM 0.34.0, native offload</th>
+<th scope="col">LMCache 0.5.8 on vLLM 0.33.0</th>
+<th scope="col">SGLang 0.5.23 hierarchical cache</th>
+<th scope="col">MAX 26.7.0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GPU page</td>
+<td>64 tokens, the default from 0.34.0 (16 before). One tensor per layer, so a page is 36 layer segments of 256 KiB</td>
+<td>16 tokens: 36 layer segments of 64 KiB</td>
+<td>1 token by default; the documentation recommends 64 with a storage backend</td>
+<td>128 tokens with all layers in one contiguous block of 18 MiB</td>
+</tr>
+<tr>
+<td>How pages reach host memory</td>
+<td>One batched driver call with a descriptor per page per layer. Loads below 28 KiB per segment use a GPU kernel</td>
+<td>16 pages form a 256-token chunk. Segments of at least 32 KiB use a batched driver copy; smaller segments use a GPU gather/scatter kernel and a GPU staging buffer</td>
+<td>Loads read pinned host memory with a GPU kernel. Stores with the default host layout gather into a GPU buffer, then use driver copies: a batched call when the K portion of a page is at least 128 KiB, otherwise two calls per page</td>
+<td>One contiguous GPU block is copied to one host row; no gather is needed</td>
+</tr>
+<tr>
+<td>Stored object</td>
+<td>The page: a 9 MiB file</td>
+<td>The chunk: a 36 MiB file</td>
+<td>The page: one 144 KiB file at the 1-token default, or separate 72 KiB K and V files with NIXL</td>
+<td>The block: an 18 MiB file; on the main branch an 18 MiB slot in one file</td>
+</tr>
+<tr>
+<td>Layout choice</td>
+<td>A larger GPU page</td>
+<td>A large transfer unit above small pages</td>
+<td>Small pages with a kernel copy; storage granularity follows the page</td>
+<td>One contiguous block across GPU, host and storage</td>
+</tr>
+</tbody>
+</table></div>
+</details>
+<p>Prefix lookup is a separate choice. vLLM, LMCache and MAX chain
+hashes over 64-token blocks, 256-token chunks and 128-token blocks,
+respectively. SGLang uses a radix tree whose nodes track pages across
+GPU, host and storage. All four derive storage keys from the prefix
+content; the <a href="fragmented-paged-attention-device-traces.html#shared-prompt">shared-prompt tests</a> measure
+the resulting reuse. vLLM, LMCache and SGLang include the tensor-parallel
+rank in the storage key, so each GPU writes its own, smaller objects.</p>
+<p>The <a href="https://www.usenix.org/conference/osdi26/presentation/xie-zhiqiang">Strata paper</a>
+identifies the cost of transferring fragmented KV pages individually.
+The tested vLLM and LMCache versions already batch copies and use GPU
+kernels for some small transfers. The relevant comparison is therefore
+between these implementations and layouts, rather than an assumption
+that each page requires a separate driver call.</p>
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-io-latency.html">← One request versus four</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-lmcache-mp.html">LMCache MP and SGLang overlap →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

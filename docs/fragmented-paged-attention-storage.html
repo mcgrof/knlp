@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Storage objects and restore latency — knlp</title>
+<meta name="description" content="File sizes, read/copy ordering and time to the first token after a restore.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-storage.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 07 / 17</p></div>
+<section id="stored-object">
+<h1>The drive: when the page becomes the stored object</h1>
+<aside class="note"><strong>The LMCache results below already use MP mode.</strong> Asynchronous request restoration can overlap other ready requests. It does not, by itself, establish that each disk chunk is copied to the GPU as soon as that chunk arrives. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
+<p>These runs restore one conversation at a time. With the cache disabled, each engine computes the same prompt in 0.72 to 0.75 s.</p>
+
+<figure class="pkv-diagram" id="restore-pipeline">
+<figcaption><strong>Starting the GPU copy before the last disk read completes</strong>
+<span>Schematic ordering of four illustrative blocks. Widths and gaps do not represent measured durations; the numbers identify blocks. The reported first-token times come from the sequential restore test below.</span></figcaption>
+<div class="pkv-timing">
+<h2>Read everything, then copy <span>vLLM: 0.232 s to first token</span></h2>
+<div class="pkv-timeline" role="img" aria-label="Serialized restore: disk reads blocks 1, 2, 3 and 4, then the GPU copy transfers blocks 1, 2, 3 and 4.">
+<span>Disk → host</span><div class="pkv-lane" aria-hidden="true"><span class="pkv-block pkv-read">1</span><span class="pkv-block pkv-read">2</span><span class="pkv-block pkv-read">3</span><span class="pkv-block pkv-read">4</span></div>
+<span>Host → GPU</span><div class="pkv-lane" aria-hidden="true"><span class="pkv-block pkv-copy" style="grid-column:5">1</span><span class="pkv-block pkv-copy">2</span><span class="pkv-block pkv-copy">3</span><span class="pkv-block pkv-copy">4</span></div>
+</div><p class="pkv-direction">earlier → later</p>
+</div>
+<div class="pkv-timing">
+<h2>Copy completed blocks while reads continue <span>MAX: 0.173 s to first token</span></h2>
+<div class="pkv-timeline" role="img" aria-label="Pipelined restore: after disk read 1 completes, GPU copy 1 overlaps disk read 2. Subsequent completed blocks are copied while remaining disk reads continue.">
+<span>Disk → host</span><div class="pkv-lane" aria-hidden="true"><span class="pkv-block pkv-read">1</span><span class="pkv-block pkv-read">2</span><span class="pkv-block pkv-read">3</span><span class="pkv-block pkv-read">4</span></div>
+<span>Host → GPU</span><div class="pkv-lane" aria-hidden="true"><span class="pkv-block pkv-copy" style="grid-column:2">1</span><span class="pkv-block pkv-copy">2</span><span class="pkv-block pkv-copy">3</span><span class="pkv-block pkv-copy">4</span></div>
+</div><p class="pkv-direction">earlier → later</p>
+</div>
+<p class="pkv-note">The two engines spent similar time reading the drive: 0.128 s for vLLM and 0.125 s for MAX. Overlap reduces how much copy time is added to the restore. This diagram omits queue depth, scheduling and first-token computation.</p>
+</figure>
+
+<figure class="figure" id="fig-restore-wait">
+<figcaption><strong>Wait for the first token when one stored conversation returns</strong><span>Seconds, median of 24 conversations of 10,000 tokens, one returning user at a time. The gray bar is the same prompt computed with no cache.</span></figcaption>
+<svg class="viz" viewBox="0 0 1000 370" role="img" aria-labelledby="fig-restore-wait-t fig-restore-wait-d">
+<title id="fig-restore-wait-t">Wait for the first token when one stored conversation returns</title>
+<desc id="fig-restore-wait-d">Horizontal bars, one for each engine configuration, sorted by wait.</desc>
+<line class="grid" x1="330.0" y1="14" x2="330.0" y2="336"/>
+<text class="tick" x="330.0" y="360" text-anchor="middle">0 s</text>
+<line class="grid" x1="443.8" y1="14" x2="443.8" y2="336"/>
+<text class="tick" x="443.8" y="360" text-anchor="middle">0.2 s</text>
+<line class="grid" x1="557.5" y1="14" x2="557.5" y2="336"/>
+<text class="tick" x="557.5" y="360" text-anchor="middle">0.4 s</text>
+<line class="grid" x1="671.2" y1="14" x2="671.2" y2="336"/>
+<text class="tick" x="671.2" y="360" text-anchor="middle">0.6 s</text>
+<line class="grid" x1="785.0" y1="14" x2="785.0" y2="336"/>
+<text class="tick" x="785.0" y="360" text-anchor="middle">0.8 s</text>
+<g class="row"><title>MAX, 18 MiB files, 32 reads in flight: 0.173 s</title>
+<rect class="hit" x="0" y="14" width="1000" height="46"/>
+<text class="name" x="0" y="34.0">MAX</text>
+<text class="sub" x="0" y="50.0">18 MiB files, 32 reads in flight</text>
+<path class="bar" d="M330,30.0 h94.4 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-94.4 z"/>
+<text class="val" x="437.4" y="41.0">0.173 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend, 64-token page: 0.192 s</title>
+<rect class="hit" x="0" y="60" width="1000" height="46"/>
+<text class="name" x="0" y="80.0">SGLang</text>
+<text class="sub" x="0" y="96.0">NIXL backend, 64-token page</text>
+<path class="bar" d="M330,76.0 h105.2 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-105.2 z"/>
+<text class="val" x="448.2" y="87.0">0.192 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, 36 MiB files: 0.22 s, 17 of 24 restored</title>
+<rect class="hit" x="0" y="106" width="1000" height="46"/>
+<text class="name" x="0" y="126.0">LMCache</text>
+<text class="sub" x="0" y="142.0">fs adapter, 36 MiB files</text>
+<path class="bar" d="M330,122.0 h121.1 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-121.1 z"/>
+<text class="val" x="464.1" y="133.0">0.22 s, 17 of 24 restored</text>
+</g>
+<g class="row"><title>vLLM, file tier, 9 MiB files: 0.232 s</title>
+<rect class="hit" x="0" y="152" width="1000" height="46"/>
+<text class="name" x="0" y="172.0">vLLM</text>
+<text class="sub" x="0" y="188.0">file tier, 9 MiB files</text>
+<path class="bar" d="M330,168.0 h127.9 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-127.9 z"/>
+<text class="val" x="470.9" y="179.0">0.232 s</text>
+</g>
+<g class="row"><title>SGLang, fast_file backend, 64-token page: 0.32 s</title>
+<rect class="hit" x="0" y="198" width="1000" height="46"/>
+<text class="name" x="0" y="218.0">SGLang</text>
+<text class="sub" x="0" y="234.0">fast_file backend, 64-token page</text>
+<path class="bar" d="M330,214.0 h178.0 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-178.0 z"/>
+<text class="val" x="521.0" y="225.0">0.32 s</text>
+</g>
+<g class="row"><title>SGLang, file backend, 64-token page: 0.46 s</title>
+<rect class="hit" x="0" y="244" width="1000" height="46"/>
+<text class="name" x="0" y="264.0">SGLang</text>
+<text class="sub" x="0" y="280.0">file backend, 64-token page</text>
+<path class="bar" d="M330,260.0 h257.6 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-257.6 z"/>
+<text class="val" x="600.6" y="271.0">0.46 s</text>
+</g>
+<g class="row"><title>No cache, the same prompt computed again: 0.72 to 0.75 s</title>
+<rect class="hit" x="0" y="290" width="1000" height="46"/>
+<text class="name" x="0" y="310.0">No cache</text>
+<text class="sub" x="0" y="326.0">the same prompt computed again</text>
+<path class="ref" d="M330,306.0 h422.6 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-422.6 z"/>
+<text class="val" x="765.6" y="317.0">0.72 to 0.75 s</text>
+</g>
+<line class="axis" x1="330" y1="14" x2="330" y2="336"/>
+</svg>
+</figure>
+<div class="scroll"><table>
+<caption>Where the time of one restore goes, one returning user at a time</caption>
+<thead>
+<tr>
+<th scope="col">Per restored conversation</th>
+<th scope="col">MAX</th>
+<th scope="col">vLLM</th>
+<th scope="col">SGLang <code>file</code>, 64-token page</th>
+<th scope="col">SGLang NIXL, 64-token page</th>
+<th scope="col">LMCache <code>fs</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Wait for the first token</td>
+<td>0.173 s</td>
+<td>0.232 s</td>
+<td>0.46 s</td>
+<td>0.192 s</td>
+<td>0.22 s for the 17 of 24 it restored</td>
+</tr>
+<tr>
+<td>Drive busy time</td>
+<td>0.125 s</td>
+<td>0.128 s</td>
+<td>0.177 s</td>
+<td>0.114 s, from the device trace</td>
+<td>0.109 s</td>
+</tr>
+<tr>
+<td>Drive rate while reading</td>
+<td>11.0 GiB/s</td>
+<td>10.8 GiB/s</td>
+<td>7.8 GiB/s</td>
+<td>12.1 GiB/s</td>
+<td>12.6 GiB/s</td>
+</tr>
+<tr>
+<td>Reads in flight</td>
+<td>32 of 18 MiB</td>
+<td>1 of 9 MiB</td>
+<td>1 of 9 MiB, buffered</td>
+<td>all pages at once</td>
+<td>1 of 36 MiB</td>
+</tr>
+<tr>
+<td>Copy from host to GPU, engine's counter</td>
+<td>not exposed</td>
+<td>0.057 s</td>
+<td>0.058 s</td>
+<td>0.058 s</td>
+<td>not collected</td>
+</tr>
+</tbody>
+</table></div>
+<p>MAX and vLLM spend nearly the same time reading storage. Their 0.059 s latency gap is consistent with the roughly 0.057 s host-to-GPU copy: vLLM reads all files before copying, while MAX copies each block as its read completes. SGLang's backend changes latency with the kernel and layout held fixed: 0.46 s with <code>file</code> (documented as "for demonstration purposes"), 0.32 s with main-branch <code>fast_file</code>, and 0.19 s with NIXL. LMCache recomputed 7 of 24 conversations after its host allocator refused the restore; <a href="fragmented-paged-attention-load.html#load">the load tests</a> examine that policy.</p>
+<p>vLLM's page-size comparison isolates the storage effect. Holding the file size at 9 MiB gives 0.233 s with 16-token pages and 0.231 s with 64-token pages. With 16-token pages, changing the file size from 2.25 MiB to 36 MiB changes latency from 0.286 s to 0.217 s. The single reader reaches 8.0, 10.8 and 12.2 GiB/s at file sizes of 2.25, 9 and 36 MiB. Larger files account for the storage benefit of the 64-token default in this test. <code>blocks_per_chunk</code> can group smaller GPU pages into equally large files.</p>
+<p>The benefit over recomputing the prompt grows with context length. For vLLM and MAX, restoring is 3.2 to 4.2 times faster at 10,000 tokens and 5.5 to 6.7 times faster at 30,000.</p>
+<h2 id="page-per-file">When the page is one file</h2>
+<p>SGLang stores one page per file with its file backends, or separate K and V files with NIXL. At the default 1-token page size, one conversation produces 10,080 files of 144 KiB, or 20,160 files of 72 KiB. <em>Wait</em> is median time to first token, with one restore at a time.</p>
+<div class="scroll"><table>
+<caption>SGLang restore wait by storage backend and page size</caption>
+<thead>
+<tr>
+<th scope="col">SGLang backend</th>
+<th scope="col">Page</th>
+<th scope="col">Stored files for one conversation</th>
+<th scope="col">Wait</th>
+<th scope="col">The same prompt computed again</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>file</code></td>
+<td>1 token</td>
+<td>10,080 of 144 KiB</td>
+<td>20.0 s</td>
+<td>0.80 s</td>
+</tr>
+<tr>
+<td><code>fast_file</code>, 8 read workers</td>
+<td>1 token</td>
+<td>10,080 of 144 KiB</td>
+<td>11.7 s</td>
+<td>0.80 s</td>
+</tr>
+<tr>
+<td>NIXL</td>
+<td>1 token</td>
+<td>20,160 of 72 KiB</td>
+<td>0.51 s</td>
+<td>0.86 s</td>
+</tr>
+<tr>
+<td>NIXL</td>
+<td>16 tokens</td>
+<td>1,260 of 1.125 MiB</td>
+<td>0.20 s</td>
+<td>0.74 s</td>
+</tr>
+<tr>
+<td><code>file</code></td>
+<td>64 tokens</td>
+<td>157 of 9 MiB</td>
+<td>0.46 s</td>
+<td>0.75 s</td>
+</tr>
+<tr>
+<td><code>fast_file</code></td>
+<td>64 tokens</td>
+<td>157 of 9 MiB</td>
+<td>0.32 s</td>
+<td>0.75 s</td>
+</tr>
+<tr>
+<td>NIXL</td>
+<td>64 tokens</td>
+<td>314 of 4.5 MiB</td>
+<td>0.19 s</td>
+<td>0.75 s</td>
+</tr>
+<tr>
+<td>NIXL</td>
+<td>256 tokens</td>
+<td>78 of 18 MiB</td>
+<td>0.19 s</td>
+<td>0.75 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>The GPU copy takes 0.058 s per conversation at every tested page size. Most of the 12 to 20 s latency with 1-token pages comes from file handling. The <code>file</code> backend spends about 2 ms per file on calls and engine work, including 0.1 ms for the read. The drive is idle 93% of the time, and restore throughput is more than 100 times below the drive's available bandwidth.</p>
+<p>NIXL submits direct-I/O reads through io_uring. At 1 token per page, its cost is about 16 microseconds per file including the engine's page processing, and restore latency falls to 0.51 s. Compared with 64-token pages, only 0.045 s of the extra 0.32 s is drive time; the rest is file calls and engine work.</p>
+<p>Small files still cost latency with NIXL. The 1-token configuration takes 2.7 times as long as 64 tokens, reaches a worst-case wait of 1.17 s at 4 requests per second (larger pages stay below 0.28 s), adds 0.11 s to a cold request, and creates 20,160 files per conversation. From 16 tokens upward, the measured NIXL latency changes little. The other configurations avoid these small objects with vLLM's 64-token page, LMCache's 256-token chunk, or MAX's 128-token block. SGLang's documentation recommends 64-token pages for storage.</p>
+<p>The raw-device test shows why batching bytes helps a serial reader. At one outstanding read, a 64 KiB object reaches 0.6 GiB/s; objects of 2 MiB or more reach 5 to 6 GiB/s. Gains stop above about 9 MiB on that drive. On the faster serving-host drive, one reader gains another 12% between 9 and 36 MiB.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-copy.html">← GPU and host-memory copies</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-load.html">Load, host memory and repeated returns →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

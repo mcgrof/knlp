@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Device traces and shared prefixes — knlp</title>
+<meta name="description" content="What reached NVMe, restart reuse, shared prompts and working sets larger than GPU memory.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-device-traces.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 12 / 17</p></div>
+<section id="drive-view">
+<h1>What the drive receives</h1>
+<div class="scroll"><table>
+<caption>What each disk tier hands the drive</caption>
+<thead>
+<tr>
+<th scope="col">Property</th>
+<th scope="col">vLLM file tier</th>
+<th scope="col">LMCache <code>fs</code></th>
+<th scope="col">SGLang <code>file</code></th>
+<th scope="col">MAX 26.7.0</th>
+<th scope="col">MAX main</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stored object</td>
+<td>9 MiB file</td>
+<td>36 MiB file</td>
+<td>144 KiB file by default; 9 MiB at a 64-token page</td>
+<td>18 MiB file</td>
+<td>18 MiB slot in one file</td>
+</tr>
+<tr>
+<td>Files for a 128,000-token context</td>
+<td>2,000</td>
+<td>500</td>
+<td>128,000 by default</td>
+<td>1,000</td>
+<td>none new</td>
+</tr>
+<tr>
+<td>Sync per stored object</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+<td>yes</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>Direct I/O</td>
+<td>yes</td>
+<td>optional</td>
+<td>no</td>
+<td>optional</td>
+<td>optional</td>
+</tr>
+<tr>
+<td>Checks an object on read</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+<td>no</td>
+<td>not tested</td>
+</tr>
+<tr>
+<td>Restores after a restart of the engine</td>
+<td>yes</td>
+<td>yes</td>
+<td>yes</td>
+<td>no, by design</td>
+<td>not tested</td>
+</tr>
+</tbody>
+</table></div>
+<p>For stored objects of at least 9 MiB, the four engines produced similar
+NVMe data commands. The I/O stack split each object at the drive's command
+size limit. Writes were sequential within each object, and each object
+was written once. Restores read complete objects, starting at the first
+object missing from the GPU and stopping at the reusable prefix boundary.
+For a conversation with T equal turns, this access pattern reads about
+(T - 1) / 2 times as many bytes as it writes.</p>
+<p>Submission and persistence policy differed. MAX issued one flush per
+stored block; the other tested configurations issued none. During a
+restore, the mean number of outstanding NVMe commands was 3 to 6 for
+vLLM and LMCache <code>fs</code>, below 1 for SGLang <code>file</code>, and
+210 to 320 for MAX, SGLang NIXL and LMCache's native adapter.
+All tested configurations stored every computed block. At continuous
+prefill, this GPU and model produced 1.4 to 2.0 GB of KV per second.
+MAX evicted blocks by unlinking files or punching holes. Neither operation
+produced an NVMe discard with this filesystem mounted without online
+discard.</p>
+<p>After restarting against the same directory, vLLM and SGLang restored
+all 12 conversations; LMCache restored 10 of 12. Their object names let
+them find data left by the previous process. MAX restored none. Its
+source says the disk tier "starts empty every run and never
+warm-starts from a directory a previous process left". It recomputed all
+prompts and rewrote their KV data.</p>
+<h2 id="shared-prompt">A system prompt that every conversation shares</h2>
+<p>The earlier tests used distinct prompts from the first token. This test
+gave all 24 conversations the same system message: either 5,050 tokens
+of an approximately 10,100-token prompt, or 2,021 tokens. Each
+conversation returned once, with 12 GiB of host memory. All four engines
+can identify and store a shared prefix once.</p>
+<p>
+<em>Stored share</em> is the total file size after the first pass divided
+by 33.3 GiB, the KV size of all prompt tokens across all 24 conversations.
+<em>Read share</em> is the drive's read volume during the sequential returns,
+divided by the same denominator. A share of 1.0 corresponds to storing
+or reading every conversation in full. This test had one repeat.</p>
+<div class="scroll"><table>
+<caption>Stored volume and drive reads when 24 conversations share a system prompt, as shares of the KV of all prompt tokens</caption>
+<thead>
+<tr>
+<th scope="col">Engine and host memory mode</th>
+<th scope="col">Stored unit</th>
+<th scope="col">Half shared: stored share</th>
+<th scope="col">Half shared: read share</th>
+<th scope="col">A fifth shared: stored share</th>
+<th scope="col">A fifth shared: read share</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX, keeps copies</td>
+<td>128 tokens</td>
+<td>0.523</td>
+<td>0.501</td>
+<td>0.812</td>
+<td>0.803</td>
+</tr>
+<tr>
+<td>vLLM, keeps copies</td>
+<td>64 tokens</td>
+<td>0.524</td>
+<td>0.504</td>
+<td>0.809</td>
+<td>0.801</td>
+</tr>
+<tr>
+<td>SGLang NIXL, cache mode (default)</td>
+<td>64 tokens</td>
+<td>0.525</td>
+<td>0.504</td>
+<td>0.809</td>
+<td>0.801</td>
+</tr>
+<tr>
+<td>SGLang NIXL, staging mode</td>
+<td>64 tokens</td>
+<td>0.525</td>
+<td>0.504</td>
+<td>0.809</td>
+<td>0.801</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, default policies</td>
+<td>256 tokens</td>
+<td>0.526</td>
+<td>0.443, and 3 of 24 computed again</td>
+<td>0.819</td>
+<td>0.642, and 5 of 24 computed again</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, buffer-only mode</td>
+<td>256 tokens</td>
+<td>0.526</td>
+<td>0.506</td>
+<td>0.819</td>
+<td>0.812</td>
+</tr>
+</tbody>
+</table></div>
+<p>All four stored the shared prefix once. Token-granular sharing would
+produce stored shares of 0.521 and 0.808; the measured shares were within
+0.011 of those values. The shared prefix stayed on the GPU because every
+request reused it. vLLM, SGLang and MAX counted one GPU hit per shared
+unit for every request after the first. Their tier-hit counts covered
+the unshared suffix and matched the drive reads; SGLang counted no host
+memory hits. Consequently, these returns read only the unshared suffixes
+from storage.</p>
+<p>Sharing stops at stored-unit boundaries. A unit that mixes shared and
+unshared tokens must be stored separately for each conversation. This
+can duplicate up to 63 shared tokens with a 64-token unit, 127 with
+MAX's block, or 255 with LMCache's chunk. The measured duplication was
+0.4% to 2.3% of a conversation. LMCache also read up to 255 tokens already
+present on the GPU because its storage chunk exceeds its GPU page size.
+At the same 64-token unit size, SGLang's radix tree and vLLM's chained
+hashes produced the same volumes and hit counts.</p>
+<p>The next table reports median time to first token for each returning
+conversation. The no-sharing baseline ran a day later, with no system
+message. That run also repeated the six half-shared configurations;
+they agreed with the earlier results within 0.004 s.</p>
+<div class="scroll"><table>
+<caption>Median wait for the first token of a return, by the part of the prompt that every conversation shares</caption>
+<thead>
+<tr>
+<th scope="col">Engine and host memory mode</th>
+<th scope="col">Nothing shared</th>
+<th scope="col">A fifth shared</th>
+<th scope="col">Half shared</th>
+<th scope="col">Half shared, 4 per second</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX, keeps copies</td>
+<td>0.174 s</td>
+<td>0.154 s</td>
+<td>0.113 s</td>
+<td>0.126 s</td>
+</tr>
+<tr>
+<td>vLLM, keeps copies</td>
+<td>0.231 s</td>
+<td>0.196 s</td>
+<td>0.144 s</td>
+<td>0.147 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, cache mode (default)</td>
+<td>0.191 s</td>
+<td>0.160 s</td>
+<td>0.111 s</td>
+<td>0.111 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, staging mode</td>
+<td>0.193 s</td>
+<td>0.157 s</td>
+<td>0.111 s</td>
+<td>0.113 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, default policies</td>
+<td>0.233 s</td>
+<td>0.199 s</td>
+<td>0.146 s</td>
+<td>0.157 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, buffer-only mode</td>
+<td>0.228 s</td>
+<td>0.198 s</td>
+<td>0.146 s</td>
+<td>0.149 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>Sharing half the prompt reduced median latency by 0.06 s in MAX and
+0.08 to 0.09 s in the other engines, a reduction of 35% to 43%.
+Latency did not halve with the byte count. The estimated fixed component
+was 0.03 s in SGLang and 0.05 to 0.06 s in the others. At four returns
+per second, stored volume, drive reads and hit counts stayed the same;
+median latency changed by at most 0.013 s.</p>
+<p>LMCache's default policy retains shared prompts in host memory, but
+this test served the shared prefix from the GPU. With that policy,
+LMCache recomputed 3 of 24 returns when half the prompt was shared,
+5 when a fifth was shared, and 9 with no sharing. Larger restores put
+more pressure on host allocation. At four returns per second, 7 of 24
+waited longer than 0.3 s. Buffer-only mode restored every conversation
+with the same median latency.</p>
+<h2 id="many-prompts">More system prompts than the GPU holds</h2>
+<p>We then assigned the 24 conversations to 6 or 12 system prompts, each
+covering half a conversation. Returns cycled through the prompts, so
+5 or 11 other conversations separated two uses of the same prefix.
+The GPU could not retain it that long: every engine reported zero GPU
+hits for the shared prefix on return.</p>
+<p>
+vLLM and MAX evict GPU blocks in release order. SGLang evicts radix-tree
+leaves by last use. All three policies evicted these prefixes under
+this access order. The table uses the same <em>read share</em> and latency
+definitions as above. Engine counters identify the source of the shared
+prefix in the six-prompt case. Returns were sequential; there was one
+repeat.</p>
+<div class="scroll"><table>
+<caption>Drive reads and wait of a return when 24 conversations have 6 or 12 system prompts, more than the GPU holds</caption>
+<thead>
+<tr>
+<th scope="col">Engine and host memory mode</th>
+<th scope="col">6 prompts: read share</th>
+<th scope="col">6 prompts: the shared part comes from</th>
+<th scope="col">6 prompts: wait</th>
+<th scope="col">12 prompts: read share</th>
+<th scope="col">12 prompts: wait</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX, keeps copies</td>
+<td>0.501</td>
+<td>host memory</td>
+<td>0.114 s</td>
+<td>0.995</td>
+<td>0.173 s</td>
+</tr>
+<tr>
+<td>vLLM, keeps copies</td>
+<td>0.501</td>
+<td>host memory</td>
+<td>0.173 s</td>
+<td>0.998</td>
+<td>0.231 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, cache mode (default)</td>
+<td>0.500</td>
+<td>host memory</td>
+<td>0.135 s</td>
+<td>0.997</td>
+<td>0.191 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, staging mode</td>
+<td>0.997</td>
+<td>the drive</td>
+<td>0.192 s</td>
+<td>0.997</td>
+<td>0.188 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, default policies</td>
+<td>0.485, and 1 of 24 computed again</td>
+<td>host memory</td>
+<td>0.176 s</td>
+<td>0.658, and 8 of 24 computed again</td>
+<td>0.233 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, buffer-only mode</td>
+<td>0.987</td>
+<td>the drive</td>
+<td>0.228 s</td>
+<td>0.987</td>
+<td>0.228 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>With six system prompts, retaining copies in host memory avoided reading
+the shared half again, both for returns and for new conversations.
+Staging-only modes read it from storage on every reuse. They doubled
+restore read volume, added 12 GiB of reads during the first pass, and
+increased latency by 0.05 to 0.06 s.</p>
+<p>
+Serving the prefix from host memory instead of the GPU added 0.02 to
+0.03 s in three engines. MAX measured 0.114 s versus 0.113 s. Its
+per-block copy pipeline could overlap the prefix copy with reads of
+the suffix, but this test did not trace GPU copies to confirm that
+explanation.</p>
+<p>With 12 prompts, the 12 GiB host cache also missed: 15 GiB of other
+conversations passed between reuses of each prompt. Both cache and staging
+modes then read the shared and unshared parts from storage, with latency
+similar to the no-sharing baseline. Deduplication still reduced storage
+capacity: stored share was 0.63 with six prompts and 0.75 with twelve.</p>
+<p>LMCache's default policy served the shared prefix from host memory in
+the six-prompt case. Median latency was 0.176 s, versus 0.228 s in
+buffer-only mode, and 1 of 24 returns was recomputed. With twelve prompts,
+it served no prefix from host memory and recomputed 8 of 24 returns.</p>
+<p>This cyclic order is unfavorable to last-use eviction: the next prefix
+needed is always the least recently used. Closely spaced returns can
+reuse a prefix still on the GPU, as the single-prompt test showed.
+Host-cache capacity requirements therefore depend on reuse order as well
+as prefix size. A staging-only tier rereads a prefix whenever the GPU
+has evicted it.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-page-cost.html">← The cost of larger pages</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-failures.html">Corruption and capacity failures →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

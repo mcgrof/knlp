@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Corruption and capacity failures — knlp</title>
+<meta name="description" content="What the tested engines did with damaged cache files and an undersized storage tier.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-failures.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 13 / 17</p></div>
+<section id="damage">
+<h1>Damaged cache files, and a tier that is too small</h1>
+<p>Between storing and resuming each conversation, we overwrote 1 MiB
+with random data in every 16 MiB of each cache file.</p>
+<div class="scroll"><table>
+<caption>Resume after 1 MiB in every 16 MiB of each cache file was overwritten</caption>
+<thead>
+<tr>
+<th scope="col">Engine</th>
+<th scope="col">Correct answers on resume</th>
+<th scope="col">Wait for the first token</th>
+<th scope="col">Response</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX 26.7.0</td>
+<td>0 of 12</td>
+<td>0.17 s</td>
+<td><code>!!!!!!!!…</code></td>
+</tr>
+<tr>
+<td>vLLM file tier</td>
+<td>0 of 12</td>
+<td>0.24 s</td>
+<td><code>locklocklock…</code></td>
+</tr>
+<tr>
+<td>SGLang <code>file</code></td>
+<td>0 of 24</td>
+<td>0.46 s</td>
+<td><code>!!!!!!!!…</code></td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code></td>
+<td>5 of 24, the five still in host memory</td>
+<td>0.23 s</td>
+<td><code>locklocklock…</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Every tested storage backend accepted the damaged files and returned
+incorrect text without reporting a cache error or recomputing the prompt.
+LMCache's five correct answers came from intact host-memory copies.
+These paths did not detect the injected corruption. Device-level error
+protection cannot detect this kind of overwrite: the new bytes were
+written successfully, but were no longer valid KV data.</p>
+<p>Insufficient disk capacity can also turn caching into extra work.
+With MAX's disk budget set to half the stored volume and the same
+conversation order in both passes, no stored conversation was reused.
+Each new store evicted data needed by the next return. Every prompt was
+recomputed and every byte written twice. This is one engine under an
+access order unfavorable to oldest-first eviction.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-device-traces.html">← Device traces and shared prefixes</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-tradeoffs.html">Engineering implications →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

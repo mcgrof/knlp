@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The cost of larger pages — knlp</title>
+<meta name="description" content="Tail allocation, prefix boundaries and the difference between GPU pages and storage chunks.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-page-cost.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 11 / 17</p></div>
+<section id="page-cost">
+<h1>What a larger page costs</h1>
+<p>These are calculations from the model geometry, not measurements.
+Average tail waste assumes sequence lengths are evenly distributed across
+the possible offsets within a page.</p>
+<div class="scroll"><table>
+<caption>GPU memory left unused, tokens computed again and stored objects, by page size</caption>
+<thead>
+<tr>
+<th scope="col">Page or unit, tokens</th>
+<th scope="col">GPU memory unused at the end of a sequence, average</th>
+<th scope="col">A 300-token request occupies</th>
+<th scope="col">1,000 sequences in flight leave unused</th>
+<th scope="col">Most tokens to compute again after a partial hit</th>
+<th scope="col">Stored objects per TB of KV</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 (SGLang default)</td>
+<td>0</td>
+<td>300 tokens</td>
+<td>0</td>
+<td>0</td>
+<td>6.8 million</td>
+</tr>
+<tr>
+<td>16 (vLLM 0.33.0)</td>
+<td>1.1 MB</td>
+<td>304 tokens</td>
+<td>1.1 GB</td>
+<td>15 tokens</td>
+<td>424,000</td>
+</tr>
+<tr>
+<td>64 (vLLM 0.34.0)</td>
+<td>4.6 MB</td>
+<td>320 tokens, 6% unused</td>
+<td>4.6 GB</td>
+<td>63 tokens</td>
+<td>106,000</td>
+</tr>
+<tr>
+<td>128 (MAX)</td>
+<td>9.4 MB</td>
+<td>384 tokens, 22% unused</td>
+<td>9.4 GB</td>
+<td>127 tokens</td>
+<td>53,000</td>
+</tr>
+<tr>
+<td>256 (LMCache unit, on 16-token pages)</td>
+<td>as for 16</td>
+<td>as for 16</td>
+<td>as for 16</td>
+<td>255 tokens</td>
+<td>26,500</td>
+</tr>
+</tbody>
+</table></div>
+<p>Larger pages waste more space in the last page of each sequence. The
+fraction is small for long contexts, but the total can matter when many
+short requests share the GPU. Keeping 16-token GPU pages while storing
+256-token chunks retains the smaller allocation granularity. It still
+requires buffers and copies to assemble those chunks. vLLM 0.34.0 instead
+increased its default GPU page from 16 to 64 tokens.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-gpu-direct.html">← Direct storage-to-GPU transfers</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-device-traces.html">Device traces and shared prefixes →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

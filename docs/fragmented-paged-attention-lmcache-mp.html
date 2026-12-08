@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LMCache MP and SGLang overlap — knlp</title>
+<meta name="description" content="Serving configuration, request-level and per-layer waits, and the separate copy tests.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-lmcache-mp.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 04 / 17</p></div>
+<section id="lmcache-mp">
+<h1>Asynchronous restore in LMCache and SGLang</h1>
+<p><strong>Yes: the serving results already use LMCache MP.</strong>
+The <a href="https://github.com/mcgrof/knlp/blob/521b162836a23cd1c0c0156bebd80d507e35d7dd/tools/reproduce/paged_kv_offload/run_engine.sh#L170-L193">recorded launcher</a>
+starts LMCache 0.5.8 as a separate <code>lmcache server</code> with
+<code>--max-workers 4</code>, then connects vLLM 0.33.0 through
+<code>LMCacheMPConnector</code>. This applies to the host-only,
+<code>fs</code>, direct-I/O <code>fs</code> and native-file configurations.</p>
+<p>The connector selection was the following; the launcher also supplied
+the server port through <code>kv_connector_extra_config</code>:</p>
+<pre><code>{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both"}</code></pre>
+
+<h2>Other requests can run while a restore waits</h2>
+<p>The scheduler starts a lookup, which triggers background storage-to-host
+prefetch. Once that finishes, vLLM allocates GPU blocks and submits the
+host-to-GPU retrieve. LMCache queues the transfer on its own GPU stream.
+The request being restored waits for a completion event;
+<strong>other ready requests can continue running</strong>.</p>
+<div class="scroll">
+<table>
+<caption>Control-flow schematic; column widths do not represent measured time</caption>
+<thead><tr><th scope="col">Work</th><th scope="col">1. Prefetch</th><th scope="col">2. GPU restore</th><th scope="col">3. Ready</th></tr></thead>
+<tbody>
+<tr><th scope="row">Returning request A</th><td>Wait for cached prefix</td><td>Wait for KV transfer</td><td>Resume inference</td></tr>
+<tr><th scope="row">LMCache</th><td>Storage → host memory</td><td>Host memory → GPU</td><td>Report completion</td></tr>
+<tr><th scope="row">Other ready requests</th><td>Can run</td><td>Can run</td><td>Can run</td></tr>
+</tbody>
+</table>
+</div>
+<p>The completion check includes the GPU event, not only the RPC reply.
+This avoids making the engine wait synchronously for every restore.
+The gain depends on available work and shared GPU, link and memory
+resources; asynchronous submission does not make those resources free.</p>
+<p>There are two separate forms of overlap here. Restoring request A can
+overlap inference for request B. But MP does not by itself imply that
+A's first disk chunk is copied to the GPU while its next chunk is still
+being read. In this path, the lookup/prefetch finishes before the GPU
+retrieve stage. The connector's <code>wait_for_layer_load</code> is a
+no-op: it does not run A's attention layer by layer during A's restore.</p>
+
+<h2>SGLang also supports overlap, including per-layer loading</h2>
+<p>SGLang 0.5.23 has background storage prefetch and separate host-to-GPU
+transfer streams. Its scheduler leaves a request waiting while prefetch is
+unfinished and can run other eligible work. GPU loads record a completion
+event for each layer; attention waits for the layer it is about to use.
+This supports computing layer N while transferring layer N+1. See the
+<a href="https://github.com/sgl-project/sglang/blob/297e54fd105e974cdf401e5b4d20253a22c16f90/python/sglang/srt/managers/cache_controller.py#L1028-L1068">load submission</a>
+and <a href="https://github.com/sgl-project/sglang/blob/297e54fd105e974cdf401e5b4d20253a22c16f90/python/sglang/srt/mem_cache/memory_pool.py#L2852-L2879">per-layer access barrier</a>.</p>
+<p>Our SGLang storage runs used
+<code>--hicache-storage-prefetch-policy wait_complete</code>. This makes
+the returning request wait for storage-to-host prefetch before admission;
+it does not disable per-layer host-to-GPU overlap. The
+<a href="https://github.com/mcgrof/knlp/blob/521b162836a23cd1c0c0156bebd80d507e35d7dd/tools/reproduce/paged_kv_offload/gather/bench_sglang.py#L120-L150">SGLang copy microbenchmark</a>
+uses the real host-pool transfer methods and dedicated streams, but times
+completed copies without concurrent inference. It therefore does not
+measure the serving benefit of that overlap.</p>
+<div class="scroll"><table>
+<caption>Completion boundaries in the inspected versions; capability is not a measured speedup</caption>
+<thead><tr><th scope="col">Boundary</th><th scope="col">LMCache 0.5.8 MP with vLLM 0.33.0</th><th scope="col">SGLang 0.5.23 hierarchical cache</th></tr></thead>
+<tbody>
+<tr><th scope="row">Storage prefetch</th><td>Background lookup/prefetch; the returning request waits</td><td>Background prefetch; tested policy waits for completion</td></tr>
+<tr><th scope="row">GPU restore</th><td>Request-level completion event</td><td>Per-layer completion events</td></tr>
+<tr><th scope="row">Other ready requests</th><td>Can run while a restore is pending</td><td>Can run while prefetch is pending</td></tr>
+<tr><th scope="row">This request’s attention during GPU loading</th><td>No layer-wise wait path in the inspected connector</td><td>Can consume ready layers while later layers load</td></tr>
+</tbody></table></div>
+
+<h2>The copy test answers a narrower question</h2>
+<p>The standalone
+<a href="https://github.com/mcgrof/knlp/blob/521b162836a23cd1c0c0156bebd80d507e35d7dd/tools/reproduce/paged_kv_offload/gather/bench_lmcache.py#L3-L16">LMCache copy microbenchmark</a>
+calls the gather/scatter helpers directly and waits for GPU completion
+when timing them. It starts neither an MP server nor an inference
+scheduler, so it does not measure overlap with other requests.</p>
+<p>That test also excludes LMCache's batched driver-copy path, preferred
+for segments of at least 32 KiB when available. The serving layout has
+64 KiB per-layer segments, so its copy mechanism can differ from the
+standalone kernel row. The latter measures the kernel's cost, not total
+LMCache serving performance.</p>
+<p>The kernel measurements remain useful as measurements of that
+primitive. A comparison of the engines' selected copy paths needs a
+matched rerun through their actual dispatchers, with the same layout,
+selected bytes and completion boundary. Measuring overlap with inference
+is a separate experiment; an isolated copy benchmark cannot establish it.</p>
+<p><strong>No MP-versus-in-process speedup was measured.</strong> The
+serving comparisons vary storage backends, layout and host-memory policy
+with MP already enabled. Their gains and failures should not be attributed
+to turning MP on or off.</p>
+
+<details>
+<summary>Connector resolution and implementation evidence</summary>
+<p>The launcher does not set <code>kv_connector_module_path</code>.
+In vLLM 0.33.0, the
+<a href="https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/distributed/kv_transfer/kv_connector/factory.py#L171-L175">registered connector</a>
+loads a
+<a href="https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/distributed/kv_transfer/kv_connector/v1/lmcache_mp_connector.py#L1191-L1217">resolver</a>
+that normally selects the connector shipped by the installed LMCache
+package. The built-in fallback is used if that import fails or
+<code>LMCACHE_USE_UPSTREAM_MP</code> is set. The harness sets neither an
+explicit module path nor that override; startup logs identify the
+resolved class if a deployment differs.</p>
+<ul>
+<li><a href="https://github.com/LMCache/LMCache/blob/651617efcd556edf27387b646997869a2805fad2/lmcache/v1/multiprocess/modules/lookup.py#L420-L449">LMCache 0.5.8 lookup status</a> returns no hit count while prefetch is unfinished.</li>
+<li><a href="https://github.com/LMCache/LMCache/blob/651617efcd556edf27387b646997869a2805fad2/lmcache/integration/vllm/lmcache_mp_connector.py#L1077-L1133">start_load_kv and wait_for_layer_load</a> submit a request-level retrieve; the per-layer wait does no work.</li>
+<li><a href="https://github.com/LMCache/LMCache/blob/651617efcd556edf27387b646997869a2805fad2/lmcache/v1/multiprocess/modules/lmcache_driven_transfer.py#L1178-L1347">The server retrieve path</a> orders copies on its stream and records completion.</li>
+<li><a href="https://github.com/LMCache/LMCache/blob/651617efcd556edf27387b646997869a2805fad2/lmcache/v1/transport/futures.py#L415-L433">The transfer future</a> polls the device event as well as the server reply.</li>
+<li><a href="https://github.com/vllm-project/vllm/blob/4ba787ec9959e566d3b587a796dff07673324da5/vllm/v1/core/sched/scheduler.py#L3519-L3536">vLLM's scheduler</a> keeps the restoring request waiting until the receive completes.</li>
+</ul>
+</details>
+</section>
+
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-designs.html">← Three transfer approaches</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-setup.html">Test setup →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

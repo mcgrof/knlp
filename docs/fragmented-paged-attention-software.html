@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Software and kernel versions — knlp</title>
+<meta name="description" content="Pinned engines, connector, kernel, tracer and reproduction-tool versions.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-software.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 15 / 17</p></div>
+<section id="stack">
+<h1>Software and kernel</h1>
+<aside class="note"><strong>LMCache mode:</strong> separate <code>lmcache server</code> plus vLLM’s <code>LMCacheMPConnector</code>, with <code>kv_role="kv_both"</code>. The standalone copy-kernel benchmark is a different test. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
+<div class="scroll"><table>
+<caption>What the measurements used</caption>
+<thead>
+<tr>
+<th scope="col">Part</th>
+<th scope="col">Version</th>
+<th scope="col">What it does here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>vLLM</td>
+<td>0.34.0, and 0.33.0 under LMCache</td>
+<td>Native KV offload with its file tier</td>
+</tr>
+<tr>
+<td>LMCache</td>
+<td>0.5.8</td>
+<td>Multiprocess server with the <code>fs</code> adapter and the native file adapter</td>
+</tr>
+<tr>
+<td>SGLang</td>
+<td>0.5.23, and main at commit 96869231 for <code>fast_file</code></td>
+<td>Hierarchical cache with the <code>file</code>, <code>fast_file</code> and NIXL backends; NIXL 1.5.2 with its POSIX plugin</td>
+</tr>
+<tr>
+<td>Modular MAX</td>
+<td>26.7.0</td>
+<td>Its open-source tiered KV connector, built from source at the release tag</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Qwen3-4B, BF16</td>
+<td>36 layers, 8 KV heads, 147,456 bytes of KV per token</td>
+</tr>
+<tr>
+<td>Linux kernel</td>
+<td><a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/log/?h=2026-11-06-dmabuf-io-async-release">2026-11-06-dmabuf-io-async-release</a> at <a href="https://git.kernel.org/pub/scm/linux/kernel/git/mcgrof/linux.git/commit/?id=a7c2fb31d587738afec3fe514f0d2b87eedc80b9">a7c2fb31</a></td>
+<td>Linux 7.3-rc2 with the io_uring DMA-BUF series queued for Linux 7.4, file system support, and patches that let DMA-BUF reads use the drive's largest command, 2 MiB on the raw-device host. Both hosts ran this branch. The serving runs of the first day and the first object-size runs on the raw drive ran it without its last two patches, which release a DMA-BUF registration without a wait. Only the tests without host memory need it</td>
+</tr>
+<tr>
+<td>Tracers</td>
+<td><a href="https://github.com/SamsungDS/ebpf-syscall">ebpf-syscall</a>, main at <a href="https://github.com/SamsungDS/ebpf-syscall/commit/ef6f16958d12dd428f5b71319057189ae2f6778b">ef6f169</a></td>
+<td><code>syscall_monitor</code> records the file system calls of the serving processes. <code>nvme_tp_monitor</code> records every NVMe command with its opcode, size and completion time</td>
+</tr>
+<tr>
+<td>Test tools</td>
+<td>knlp <a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">tools/reproduce/paged_kv_offload</a> at commit <a href="https://github.com/mcgrof/knlp/commit/521b162836a23cd1c0c0156bebd80d507e35d7dd">521b1628</a></td>
+<td>The engine runner, the client, the analysis, the copy tests and the raw-device tools</td>
+</tr>
+</tbody>
+</table></div>
+<p>The authors of each design describe it in the vLLM post on
+<a href="https://vllm.ai/blog/2026-09-10-tiered-kv-offloading">tiered KV offloading</a>,
+the SGLang post on its
+<a href="https://www.sglang.io/blog/hicache">hierarchical cache</a>, the
+<a href="https://github.com/modular/modular/blob/34af1f28d8a/max/docs/site/releases/v26.7.md">MAX 26.7 release notes</a>
+and the
+<a href="https://www.usenix.org/conference/osdi26/presentation/xie-zhiqiang">Strata paper</a>.
+Implementation details on this page refer to the versions and run logs
+listed above.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-tradeoffs.html">← Engineering implications</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-reproduce.html">Reproduce and extend the tests →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

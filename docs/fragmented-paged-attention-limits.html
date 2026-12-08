@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Limits of the evidence — knlp</title>
+<meta name="description" content="Repeat counts, correctness checks and the hardware and workload coverage still missing.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-limits.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 17 / 17</p></div>
+<section id="limits">
+<h1>Limits</h1>
+<p class="note"><strong>Copy and overlap limits:</strong> the kernel-only LMCache microbenchmark does not measure its size-based dispatcher or MP scheduling. The serving tests include MP, but have no matched MP-on/off baseline or GPU timeline that isolates overlap gains.</p>
+<ul>
+<li>One model, one GPU per host and consumer NVMe drives. We did not test
+  multiple GPUs, a faster GPU link, enterprise drives, arrays or a
+  recorded production arrival trace.</li>
+<li>Each configuration used 24 conversations. The simplest-file-tier
+  tables have two repeats; the other tables have one.</li>
+<li>Direct GPU I/O was tested synthetically on a development kernel,
+  without an inference engine. The tensor-parallel tests used one GPU
+  with the transfer sizes of one rank in an 8-way split.</li>
+<li>The repeated-return test used one hot set of three conversations,
+  one access order and one repeat.</li>
+<li>Shared-prompt tests had one repeat. The no-sharing baseline ran a
+  day later and omitted the system message. The six- and twelve-prompt
+  tests used half-prompt prefixes, 12 GiB of host memory and one cyclic
+  access order unfavorable to last-use eviction. We did not determine
+  how much host memory would retain all twelve prompts.</li>
+<li>With sequential returns, each engine answered 23 of 24 unique-code
+  probes correctly. The same conversation also failed during the first
+  pass in every engine, so that failure does not isolate a restore error.
+  All engines answered 24 of 24 in the shared-prompt test, which used a
+  different prompt layout. Under overlapping requests, one engine changed
+  the exact code when requests shared a batch, even with caching disabled;
+  a batch of one restored the expected answer. Load tables therefore
+  report latency and restored volume, not answer correctness.</li>
+<li>We did not compare the restored GPU bytes against the bytes stored
+  by each engine. Answer checks, log-probabilities and file digests provide
+  partial evidence, not a byte-for-byte restore check. The corruption test
+  shows that the tested paths can silently consume damaged data.</li>
+<li>These results compare the stated configurations and mechanisms.
+  They do not establish an overall engine ranking or predict data-center
+  storage requirements.</li>
+</ul>
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-reproduce.html">← Reproduce and extend the tests</a><a href="fragmented-paged-attention.html">All sections</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

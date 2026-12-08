@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Load, host memory and repeated returns — knlp</title>
+<meta name="description" content="Concurrent restores, admission failures, staging-only buffers and retained host copies.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-load.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 08 / 17</p></div>
+<section id="load">
+<h1>Under load</h1>
+<aside class="note"><strong>LMCache uses MP in every serving row below.</strong> The comparisons change the storage adapter, host-cache policy, pool size or arrival rate. They do not switch MP on and off, so these differences are not measured MP speedups. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
+<p>The 24 stored conversations return at fixed arrival intervals. Rates below are requests per second; latency is median time to first token. Without a disk tier, this GPU serves about 1.3 of these requests per second.</p>
+<figure class="figure" id="fig-load-8">
+<figcaption><strong>Wait for the first token at 8 returning users per second</strong><span>Seconds, median of 24 stored conversations, with 12 GiB of host memory in front of the drive. With no disk tier the wait was 7.5 to 7.7 s at 6 per second.</span></figcaption>
+<svg class="viz" viewBox="0 0 1000 462" role="img" aria-labelledby="fig-load-8-t fig-load-8-d">
+<title id="fig-load-8-t">Wait for the first token at 8 returning users per second</title>
+<desc id="fig-load-8-d">Horizontal bars, one for each engine configuration, sorted by wait.</desc>
+<line class="grid" x1="330.0" y1="14" x2="330.0" y2="428"/>
+<text class="tick" x="330.0" y="452" text-anchor="middle">0 s</text>
+<line class="grid" x1="431.1" y1="14" x2="431.1" y2="428"/>
+<text class="tick" x="431.1" y="452" text-anchor="middle">2 s</text>
+<line class="grid" x1="532.2" y1="14" x2="532.2" y2="428"/>
+<text class="tick" x="532.2" y="452" text-anchor="middle">4 s</text>
+<line class="grid" x1="633.3" y1="14" x2="633.3" y2="428"/>
+<text class="tick" x="633.3" y="452" text-anchor="middle">6 s</text>
+<line class="grid" x1="734.4" y1="14" x2="734.4" y2="428"/>
+<text class="tick" x="734.4" y="452" text-anchor="middle">8 s</text>
+<g class="row"><title>MAX, two copy lanes: 0.215 s</title>
+<rect class="hit" x="0" y="14" width="1000" height="46"/>
+<text class="name" x="0" y="34.0">MAX</text>
+<text class="sub" x="0" y="50.0">two copy lanes</text>
+<path class="bar" d="M330,30.0 h6.9 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-6.9 z"/>
+<text class="val" x="349.9" y="41.0">0.215 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend: 0.245 s</title>
+<rect class="hit" x="0" y="60" width="1000" height="46"/>
+<text class="name" x="0" y="80.0">SGLang</text>
+<text class="sub" x="0" y="96.0">NIXL backend</text>
+<path class="bar" d="M330,76.0 h8.4 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-8.4 z"/>
+<text class="val" x="351.4" y="87.0">0.245 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, host memory as a staging buffer: 0.314 s</title>
+<rect class="hit" x="0" y="106" width="1000" height="46"/>
+<text class="name" x="0" y="126.0">LMCache</text>
+<text class="sub" x="0" y="142.0">fs adapter, host memory as a staging buffer</text>
+<path class="bar" d="M330,122.0 h11.9 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-11.9 z"/>
+<text class="val" x="354.9" y="133.0">0.314 s</text>
+</g>
+<g class="row"><title>vLLM, 32 read threads: 0.406 s</title>
+<rect class="hit" x="0" y="152" width="1000" height="46"/>
+<text class="name" x="0" y="172.0">vLLM</text>
+<text class="sub" x="0" y="188.0">32 read threads</text>
+<path class="bar" d="M330,168.0 h16.5 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-16.5 z"/>
+<text class="val" x="359.5" y="179.0">0.406 s</text>
+</g>
+<g class="row"><title>LMCache, native file adapter, host memory as a staging buffer: 0.435 s</title>
+<rect class="hit" x="0" y="198" width="1000" height="46"/>
+<text class="name" x="0" y="218.0">LMCache</text>
+<text class="sub" x="0" y="234.0">native file adapter, host memory as a staging buffer</text>
+<path class="bar" d="M330,214.0 h18.0 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-18.0 z"/>
+<text class="val" x="361.0" y="225.0">0.435 s</text>
+</g>
+<g class="row"><title>SGLang, file backend, host memory as a staging buffer: 3.76 s</title>
+<rect class="hit" x="0" y="244" width="1000" height="46"/>
+<text class="name" x="0" y="264.0">SGLang</text>
+<text class="sub" x="0" y="280.0">file backend, host memory as a staging buffer</text>
+<path class="bar" d="M330,260.0 h186.1 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-186.1 z"/>
+<text class="val" x="529.1" y="271.0">3.76 s</text>
+</g>
+<g class="row"><title>LMCache, native file adapter, default cache policies: 5.62 s</title>
+<rect class="hit" x="0" y="290" width="1000" height="46"/>
+<text class="name" x="0" y="310.0">LMCache</text>
+<text class="sub" x="0" y="326.0">native file adapter, default cache policies</text>
+<path class="bar" d="M330,306.0 h280.1 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-280.1 z"/>
+<text class="val" x="623.1" y="317.0">5.62 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, default cache policies: 5.7 s</title>
+<rect class="hit" x="0" y="336" width="1000" height="46"/>
+<text class="name" x="0" y="356.0">LMCache</text>
+<text class="sub" x="0" y="372.0">fs adapter, default cache policies</text>
+<path class="bar" d="M330,352.0 h284.2 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-284.2 z"/>
+<text class="val" x="627.2" y="363.0">5.7 s</text>
+</g>
+<g class="row"><title>SGLang, file backend, default cache mode: 7.9 and 8.5 s</title>
+<rect class="hit" x="0" y="382" width="1000" height="46"/>
+<text class="name" x="0" y="402.0">SGLang</text>
+<text class="sub" x="0" y="418.0">file backend, default cache mode</text>
+<path class="bar" d="M330,398.0 h410.6 a4.0,4.0 0 0 1 4.0,4.0 v6.0 a4.0,4.0 0 0 1 -4.0,4.0 h-410.6 z"/>
+<text class="val" x="753.6" y="409.0">7.9 and 8.5 s</text>
+</g>
+<line class="axis" x1="330" y1="14" x2="330" y2="428"/>
+</svg>
+</figure>
+<div class="scroll"><table>
+<caption>Median wait for the first token with each engine's simplest file tier, two repeats</caption>
+<thead>
+<tr>
+<th scope="col">Returning users per second</th>
+<th scope="col">MAX</th>
+<th scope="col">vLLM</th>
+<th scope="col">SGLang <code>file</code></th>
+<th scope="col">LMCache <code>fs</code></th>
+<th scope="col">No disk tier</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one at a time</td>
+<td>0.173 s</td>
+<td>0.232 s</td>
+<td>0.46 s</td>
+<td>0.22 s, 17 of 24 restored</td>
+<td>0.72 to 0.75 s</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0.18 s</td>
+<td>0.25 s</td>
+<td>1.4 and 4.6 s</td>
+<td>3.7 and 4.5 s</td>
+<td>6.7 s</td>
+</tr>
+<tr>
+<td>6</td>
+<td>0.19 s</td>
+<td>0.30 to 0.31 s</td>
+<td>6.6 and 7.4 s</td>
+<td>4.7 and 5.2 s</td>
+<td>7.5 to 7.7 s</td>
+</tr>
+<tr>
+<td>8</td>
+<td>0.20 to 0.21 s</td>
+<td>0.38 and 0.73 s</td>
+<td>7.9 and 8.5 s</td>
+<td>5.7 s</td>
+<td>not run</td>
+</tr>
+</tbody>
+</table></div>
+<div class="scroll"><table>
+<caption>Median wait for the first token with each engine at its documented settings, one repeat</caption>
+<thead>
+<tr>
+<th scope="col">Returning users per second</th>
+<th scope="col">MAX, two copy lanes</th>
+<th scope="col">vLLM, 32 read threads</th>
+<th scope="col">SGLang NIXL</th>
+<th scope="col">LMCache native file adapter</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one at a time</td>
+<td>0.173 s</td>
+<td>0.230 s</td>
+<td>0.192 s</td>
+<td>0.217 s, 16 of 24 restored</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0.180 s</td>
+<td>0.258 s</td>
+<td>0.205 s</td>
+<td>3.70 s</td>
+</tr>
+<tr>
+<td>6</td>
+<td>0.190 s</td>
+<td>0.304 s</td>
+<td>0.210 s</td>
+<td>4.63 s</td>
+</tr>
+<tr>
+<td>8</td>
+<td>0.215 s</td>
+<td>0.406 s</td>
+<td>0.245 s</td>
+<td>5.62 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>SGLang with NIXL stays close to MAX across these rates. With <code>file</code>, restores queue up and cache admission discards most cached tokens; NIXL drops none. The documented settings change little for MAX and vLLM. LMCache's native file adapter also changes little because host allocation remains the bottleneck.</p>
+<h2 id="staging">Host memory as a staging buffer</h2>
+<figure class="pkv-diagram" id="host-policy-diagram">
+<figcaption><strong>Host memory has two jobs: retain cached data and admit transfers</strong>
+<span>Illustrative buffer slots after a transfer completes. Retaining a copy can avoid a later disk read, but incoming restores still need space.</span></figcaption>
+<div class="pkv-policies">
+<div class="pkv-policy">
+<h2>Keep a host copy</h2>
+<div class="pkv-pool" aria-label="Illustrative host pool with three retained blocks and one free slot"><span class="pkv-slot pkv-kept">kept</span><span class="pkv-slot pkv-kept">kept</span><span class="pkv-slot pkv-kept">kept</span><span class="pkv-slot pkv-free">free</span></div>
+<p>Transferred blocks stay cached. Admission must reserve space or evict retained blocks when another restore arrives.</p>
+<p class="pkv-return"><strong>Next request reuses the data</strong>If the GPU has evicted the data: host → GPU. The drive can be skipped while the host copy remains cached.</p>
+</div>
+<div class="pkv-policy">
+<h2>Use host memory only for staging</h2>
+<div class="pkv-pool" aria-label="Illustrative host pool with all four slots released after transfer"><span class="pkv-slot pkv-free">free</span><span class="pkv-slot pkv-free">free</span><span class="pkv-slot pkv-free">free</span><span class="pkv-slot pkv-free">free</span></div>
+<p>Release each buffer after the transfer. More space is available for the next restore, without retaining a host copy.</p>
+<p class="pkv-return"><strong>Next request reuses the data</strong>Disk → host → GPU, if the GPU has also evicted it. The drive must read it again.</p>
+</div>
+</div>
+<p class="pkv-note">Both modes need enough memory for active transfers. Staging fixed LMCache's allocation failures in this workload; keeping copies reduced disk reads for repeated requests and shared prompts. The useful policy depends on reuse and admission pressure.</p>
+</figure>
+
+
+<p>LMCache's <code>skip_l1</code> store and prefetch policies and SGLang's <code>buffer_only</code> mode use host memory only for staging transfers. They release the host copy instead of retaining it for later cache hits. These runs use the same 12 GiB pool and one repeat. The <em>cache</em> columns repeat the earlier results. <em>Restored</em> counts conversations whose disk data was actually used; the rest were recomputed.</p>
+<div class="scroll"><table>
+<caption>Host memory as a staging buffer against host memory as a cache, 12 GiB, median wait for the first token</caption>
+<thead>
+<tr>
+<th scope="col">Returning users per second</th>
+<th scope="col">LMCache <code>fs</code>, staging</th>
+<th scope="col">LMCache <code>fs</code>, cache</th>
+<th scope="col">LMCache native adapter, staging</th>
+<th scope="col">SGLang <code>file</code>, staging</th>
+<th scope="col">SGLang <code>file</code>, cache</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>one at a time</td>
+<td>0.223 s</td>
+<td>0.22 s for the 17 of 24 restored</td>
+<td>0.215 s</td>
+<td>0.486 s</td>
+<td>0.46 s</td>
+</tr>
+<tr>
+<td>4</td>
+<td>0.250 s</td>
+<td>3.7 and 4.5 s</td>
+<td>0.237 s</td>
+<td>1.89 s</td>
+<td>1.4 and 4.6 s</td>
+</tr>
+<tr>
+<td>6</td>
+<td>0.264 s</td>
+<td>4.7 and 5.2 s</td>
+<td>0.257 s</td>
+<td>3.31 s</td>
+<td>6.6 and 7.4 s</td>
+</tr>
+<tr>
+<td>8</td>
+<td>0.314 s</td>
+<td>5.7 s</td>
+<td>0.435 s</td>
+<td>3.76 s</td>
+<td>7.9 and 8.5 s</td>
+</tr>
+<tr>
+<td>Restored under load, of 24</td>
+<td>24</td>
+<td>4 to 7</td>
+<td>24</td>
+<td>24</td>
+<td>1 to 6 in five cells, 21 in one</td>
+</tr>
+<tr>
+<td>Time to finish 24 requests at 8 per second</td>
+<td>3.82 s</td>
+<td>16.2 s</td>
+<td>3.84 s</td>
+<td>9.7 s</td>
+<td>18.7 and 19.4 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>With staging enabled, LMCache restores all 24 conversations, rejects no allocation, and handles 8 arrivals per second. The earlier failures depend on host-cache policy. SGLang's staging mode also restores all conversations at every tested rate. In cache mode it reads most of the data, but in five of six load tests uses only 1 to 6 of the 24 conversations. Its source describes that counter as data that "was no longer reusable when cache-mode admission ran".</p>
+<p>SGLang's <code>file</code> backend still limits restores to about 2.5 per second. With NIXL and 12 GiB of host memory, cache and staging modes both give 0.21 to 0.25 s at 4 to 8 arrivals per second. Smaller host pools separate them, as the next test shows. LMCache's native adapter keeps about 40 reads of 36 MiB in flight but does not beat a single reader on this otherwise idle drive.</p>
+<p>Staging gives up host-cache hits on repeated requests; <a href="#repeat-returns">the repeated-return test</a> measures that cost. LMCache's documented buffer-only configuration also sets <code>--eviction-policy noop</code>. The runs above did not set it; a separate run with both settings gave the same result at 12 GiB.</p>
+<h2 id="host-memory">How much host memory an engine needs</h2>
+<p>Each conversation occupies 1.38 GiB. The next test reduces the host pool until an engine can no longer sustain 4 arrivals per second.</p>
+<div class="scroll"><table>
+<caption>Host memory an engine needs to hold 4 returning users per second</caption>
+<thead>
+<tr>
+<th scope="col">Engine</th>
+<th scope="col">Needs</th>
+<th scope="col">Fails at</th>
+<th scope="col">How it fails</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX</td>
+<td>3 GiB</td>
+<td>2 GiB</td>
+<td>reads 53 to 69% of the stored data and computes the rest again</td>
+</tr>
+<tr>
+<td>vLLM</td>
+<td>4 GiB</td>
+<td>3 GiB</td>
+<td>median wait 2.6 s; blocks it cannot place are read a second time</td>
+</tr>
+<tr>
+<td>LMCache, default policies</td>
+<td>24 GiB</td>
+<td>12 and 16 GiB</td>
+<td>its host tier refuses allocations; it restores 6 to 16 of 24</td>
+</tr>
+<tr>
+<td>LMCache, buffer-only mode</td>
+<td>3 GiB; 6 GiB for 8 per second</td>
+<td>2 GiB; 4 GiB at 8 per second</td>
+<td>a restore that finds no room is refused as a whole and computed again; it restores 4 of 24 at 2 GiB</td>
+</tr>
+<tr>
+<td>SGLang NIXL, staging mode</td>
+<td>2 GB; 3 GB for 8 per second</td>
+<td>not found; 2 GB was the smallest pool run</td>
+<td>below 3 GB a restore waits: worst wait 0.42 s, all tokens loaded</td>
+</tr>
+<tr>
+<td>SGLang NIXL, cache mode (default)</td>
+<td>12 GB, also for 8 per second</td>
+<td>3, 4 and 6 GB</td>
+<td>loads 1% to 2% of the tokens and computes the rest again</td>
+</tr>
+</tbody>
+</table></div>
+<p>At 4 arrivals per second, MAX and vLLM need roughly (arrival rate × restore time + 1) conversations of host space. This estimate does not generalize across rates: at 8 per second, MAX still succeeds with 3 GiB, while vLLM fails with 6 GiB, reads 2.4 times the stored volume, and recomputes 54% of the tokens. Buffer lifetime matters. MAX starts copying as each block read completes; vLLM retains all files for a request until its reads finish.</p>
+<p>LMCache's default policies retain loaded data and reclaim it at a watermark, so the pool must cover more than in-flight restores. Buffer-only mode needs an estimated 2.7 GiB at 4 arrivals per second and 4.7 GiB at 8: 3 and 6 GiB succeed; 2 and 4 GiB fail. LMCache 0.5.8 rejects an entire restore when allocation fails. Recomputing and storing that prompt then adds pressure for the next restore. Below the required pool size, latency can exceed the no-disk case.</p>
+<p>SGLang's staging mode waits for space and sustains 4 arrivals per second with the smallest host pool tested successfully here. Its cache mode requires a pool larger than its GPU pool. At or below that size, it restores almost nothing under load. Its default host pool is twice the GPU pool.</p>
+<h2 id="repeat-returns">When a conversation returns again</h2>
+<p>Retaining a host copy can avoid a later disk read. To measure this, three of the 24 conversations return seven times each; the remaining 21 return once. The run alternates cold and hot conversations, with 12 GiB of host memory and 33 GiB of stored KV. The GPU holds four conversations, and each requested conversation has been evicted before its next return.</p>
+<p><em>Cold</em> is median time to first token for the 21 conversations that return once. <em>Repeat</em> covers the second through seventh returns of the other three. <em>Drive reads</em> divides total bytes read by the stored volume of all 24 conversations: 1.0 means one read of each conversation; 1.75 means a disk read for every return. This test has one repeat.</p>
+<figure class="figure" id="fig-repeat-returns">
+<figcaption><strong>A repeated return against a cold return</strong><span>Seconds to the first token, one returning user at a time, with 12 GiB of host memory in front of 33 GiB of stored KV. Three conversations return seven times each and 21 return once.</span></figcaption>
+<div class="legend"><span><i style="background:#9ec5f4"></i>Repeated return, median of 18</span><span><i style="background:#3987e5"></i>Cold return, median of 21</span></div>
+<svg class="viz" viewBox="0 0 1000 324" role="img" aria-labelledby="fig-repeat-returns-t fig-repeat-returns-d">
+<title id="fig-repeat-returns-t">A repeated return against a cold return</title>
+<desc id="fig-repeat-returns-d">For each engine and host memory mode, a dot for the wait of a repeated return and a dot for the wait of a cold return.</desc>
+<line class="grid" x1="330.0" y1="14" x2="330.0" y2="290"/>
+<text class="tick" x="330.0" y="314" text-anchor="middle">0 s</text>
+<line class="grid" x1="481.7" y1="14" x2="481.7" y2="290"/>
+<text class="tick" x="481.7" y="314" text-anchor="middle">0.1 s</text>
+<line class="grid" x1="633.3" y1="14" x2="633.3" y2="290"/>
+<text class="tick" x="633.3" y="314" text-anchor="middle">0.2 s</text>
+<line class="grid" x1="785.0" y1="14" x2="785.0" y2="290"/>
+<text class="tick" x="785.0" y="314" text-anchor="middle">0.3 s</text>
+<g class="row"><title>MAX, host tier keeps copies: 0.102 and 0.173 s</title>
+<rect class="hit" x="0" y="14" width="1000" height="46"/>
+<text class="name" x="0" y="34.0">MAX</text>
+<text class="sub" x="0" y="50.0">host tier keeps copies</text>
+<line class="link" x1="484.7" y1="37.0" x2="592.4" y2="37.0"/>
+<circle class="dot before" cx="484.7" cy="37.0" r="6.5"/>
+<circle class="dot after" cx="592.4" cy="37.0" r="6.5"/>
+<text class="val" x="606.4" y="41.0">0.102 and 0.173 s</text>
+</g>
+<g class="row"><title>vLLM, host tier keeps copies: 0.099 and 0.236 s</title>
+<rect class="hit" x="0" y="60" width="1000" height="46"/>
+<text class="name" x="0" y="80.0">vLLM</text>
+<text class="sub" x="0" y="96.0">host tier keeps copies</text>
+<line class="link" x1="480.1" y1="83.0" x2="687.9" y2="83.0"/>
+<circle class="dot before" cx="480.1" cy="83.0" r="6.5"/>
+<circle class="dot after" cx="687.9" cy="83.0" r="6.5"/>
+<text class="val" x="701.9" y="87.0">0.099 and 0.236 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend, cache mode, its default: 0.071 and 0.195 s</title>
+<rect class="hit" x="0" y="106" width="1000" height="46"/>
+<text class="name" x="0" y="126.0">SGLang, NIXL backend</text>
+<text class="sub" x="0" y="142.0">cache mode, its default</text>
+<line class="link" x1="437.7" y1="129.0" x2="625.8" y2="129.0"/>
+<circle class="dot before" cx="437.7" cy="129.0" r="6.5"/>
+<circle class="dot after" cx="625.8" cy="129.0" r="6.5"/>
+<text class="val" x="639.8" y="133.0">0.071 and 0.195 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend, staging mode: 0.188 and 0.193 s</title>
+<rect class="hit" x="0" y="152" width="1000" height="46"/>
+<text class="name" x="0" y="172.0">SGLang, NIXL backend</text>
+<text class="sub" x="0" y="188.0">staging mode</text>
+<line class="link" x1="615.1" y1="175.0" x2="622.7" y2="175.0"/>
+<circle class="dot before" cx="615.1" cy="175.0" r="6.5"/>
+<circle class="dot after" cx="622.7" cy="175.0" r="6.5"/>
+<text class="val" x="636.7" y="179.0">0.188 and 0.193 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, default policies; 4 of 21 cold returns computed again: 0.104 and 0.231 s</title>
+<rect class="hit" x="0" y="198" width="1000" height="46"/>
+<text class="name" x="0" y="218.0">LMCache, fs adapter</text>
+<text class="sub" x="0" y="234.0">default policies; 4 of 21 cold returns computed again</text>
+<line class="link" x1="487.7" y1="221.0" x2="680.4" y2="221.0"/>
+<circle class="dot before" cx="487.7" cy="221.0" r="6.5"/>
+<circle class="dot after" cx="680.4" cy="221.0" r="6.5"/>
+<text class="val" x="694.4" y="225.0">0.104 and 0.231 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, buffer-only mode: 0.229 and 0.229 s</title>
+<rect class="hit" x="0" y="244" width="1000" height="46"/>
+<text class="name" x="0" y="264.0">LMCache, fs adapter</text>
+<text class="sub" x="0" y="280.0">buffer-only mode</text>
+<line class="link" x1="677.3" y1="267.0" x2="677.3" y2="267.0"/>
+<circle class="dot before" cx="677.3" cy="267.0" r="6.5"/>
+<circle class="dot after" cx="677.3" cy="267.0" r="6.5"/>
+<text class="val" x="691.3" y="271.0">0.229 and 0.229 s</text>
+</g>
+<line class="axis" x1="330" y1="14" x2="330" y2="290"/>
+</svg>
+</figure>
+<div class="scroll"><table>
+<caption>Wait for the first token when three of 24 conversations return seven times each</caption>
+<thead>
+<tr>
+<th scope="col">Engine and host memory mode</th>
+<th scope="col">Cold, one at a time</th>
+<th scope="col">Repeat, one at a time</th>
+<th scope="col">Drive reads, one at a time</th>
+<th scope="col">Cold, 4 per second</th>
+<th scope="col">Repeat, 4 per second</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>MAX, keeps copies</td>
+<td>0.173 s</td>
+<td>0.102 s</td>
+<td>0.99</td>
+<td>0.180 s</td>
+<td>0.109 s</td>
+</tr>
+<tr>
+<td>vLLM, keeps copies</td>
+<td>0.236 s</td>
+<td>0.099 s</td>
+<td>0.99</td>
+<td>0.242 s</td>
+<td>0.142 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, cache mode (default)</td>
+<td>0.195 s</td>
+<td>0.071 s</td>
+<td>0.99</td>
+<td>0.197 s</td>
+<td>0.081 s</td>
+</tr>
+<tr>
+<td>SGLang NIXL, staging mode</td>
+<td>0.193 s</td>
+<td>0.188 s</td>
+<td>1.73</td>
+<td>0.197 s</td>
+<td>0.205 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, default policies</td>
+<td>0.231 s, and 4 of 21 computed again</td>
+<td>0.104 s</td>
+<td>0.83</td>
+<td>0.68 s</td>
+<td>0.58 s</td>
+</tr>
+<tr>
+<td>LMCache <code>fs</code>, buffer-only mode</td>
+<td>0.229 s</td>
+<td>0.229 s</td>
+<td>1.75</td>
+<td>0.231 s</td>
+<td>0.234 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>A host-cache hit takes 0.07 to 0.10 s; a disk restore takes 0.17 to 0.24 s. For these 10,000-token conversations, the host hit saves 0.07 s in MAX and 0.12 to 0.14 s in the other engines, or 41% to 64% of latency. MAX, vLLM and SGLang cache mode retain that benefit while restoring every cold conversation at their usual latency, including at 4 arrivals per second.</p>
+<p>LMCache's default policies give the same hot-request benefit but reject some cold restores. With serial requests, it recomputes 4 of 21 cold conversations. At 4 per second, it reads 0.67 of the stored volume and median latency rises to 0.65 s. Buffer-only mode restores every return, adding a disk read for each repeated request and 0.12 s of latency here. SGLang's staging mode has the same tradeoff.</p>
+<p>When the working set fits in host memory—8 conversations, 11 GiB of KV, and a 16 GiB pool—the caching modes issue no disk reads on return. Median latency is 0.07 s in SGLang and 0.10 s in MAX, vLLM and LMCache. Staging still reads every return from disk: 0.19 s in SGLang and 0.23 s in LMCache.</p>
+<p>Retained host copies reduce repeated disk reads if the allocator can still admit new restores. MAX, vLLM and SGLang do both with 12 GiB in this test. Staging helps when retained copies prevent admission, as with LMCache's default policies at this pool size and SGLang cache mode when its host pool is no larger than its GPU pool. The choice depends on reuse and allocation policy.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-storage.html">← Storage objects and restore latency</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-contention.html">Competing traffic on the drive →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

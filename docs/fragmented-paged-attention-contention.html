@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Competing traffic on the drive — knlp</title>
+<meta name="description" content="How object size and outstanding reads affect two streams sharing storage.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-contention.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 09 / 17</p></div>
+<section id="shared-drive">
+<h1>Sharing a drive with another read stream</h1>
+<aside class="note"><strong>Both LMCache file adapters run behind the same MP connector.</strong> Outstanding storage reads are a separate control from the process boundary and GPU-copy primitive. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
+<p>KV restores can share a drive with weight loading or on-demand expert loading. On the raw-device host, one stream reads a conversation directly into GPU memory while a second stream keeps one 36 MiB read outstanding on the same drive. The table gives seconds per conversation.</p>
+<div class="scroll"><table>
+<caption>Seconds to read one conversation into GPU memory, alone and beside a second read stream</caption>
+<thead>
+<tr>
+<th scope="col">Transfer size</th>
+<th scope="col">In flight</th>
+<th scope="col">Alone</th>
+<th scope="col">Beside the second stream</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>64 KiB</td>
+<td>16</td>
+<td>0.23</td>
+<td>8.45</td>
+</tr>
+<tr>
+<td>256 KiB</td>
+<td>4</td>
+<td>0.23</td>
+<td>8.62</td>
+</tr>
+<tr>
+<td>256 KiB</td>
+<td>64</td>
+<td>0.23</td>
+<td>0.75</td>
+</tr>
+<tr>
+<td>9 MiB</td>
+<td>1</td>
+<td>0.24</td>
+<td>1.17</td>
+</tr>
+<tr>
+<td>18 MiB</td>
+<td>1</td>
+<td>0.23</td>
+<td>0.80</td>
+</tr>
+<tr>
+<td>18 MiB</td>
+<td>4</td>
+<td>0.23</td>
+<td>0.34</td>
+</tr>
+<tr>
+<td>36 MiB</td>
+<td>1</td>
+<td>0.23</td>
+<td>0.46</td>
+</tr>
+</tbody>
+</table></div>
+<p>On this drive, saturated throughput is approximately proportional to each stream's outstanding bytes. That model is within 3% of the measurement in 17 of 20 cases. Small reads at low queue depth lose bandwidth to the competing 36 MiB read. Increasing outstanding bytes recovers the restore's share across the tested layouts. Weights and expert blocks are large contiguous tensors, but their reads compete with KV traffic in the same device queue. The tested engines do not coordinate their read depth with the second stream.</p>
+<h2 id="engines-shared">The engines beside a second stream</h2>
+<p>The serving-host test repeats this contention with the engines: one restore at a time alongside a process issuing one 36 MiB direct read at a time. <em>Wait</em> is median time to first token. <em>Read rate</em> is bytes read divided by time with an outstanding engine read. <em>The rule gives</em> estimates the engine's bandwidth as 12.6 GiB/s multiplied by its outstanding bytes divided by those bytes plus 36 MiB. A background read takes 2.7 ms without engine traffic.</p>
+<figure class="figure" id="fig-shared-drive">
+<figcaption><strong>A restore beside a second read stream on the same drive</strong><span>Seconds to the first token for one returning user, alone and while a second process keeps one 36 MiB read in flight. Under each engine: what its restore keeps in flight.</span></figcaption>
+<div class="legend"><span><i style="background:#9ec5f4"></i>Restore alone</span><span><i style="background:#3987e5"></i>Beside the second stream</span></div>
+<svg class="viz" viewBox="0 0 1000 324" role="img" aria-labelledby="fig-shared-drive-t fig-shared-drive-d">
+<title id="fig-shared-drive-t">A restore beside a second read stream on the same drive</title>
+<desc id="fig-shared-drive-d">For each engine, a dot for the wait alone and a dot for the wait beside the second stream.</desc>
+<line class="grid" x1="330.0" y1="14" x2="330.0" y2="290"/>
+<text class="tick" x="330.0" y="314" text-anchor="middle">0 s</text>
+<line class="grid" x1="481.7" y1="14" x2="481.7" y2="290"/>
+<text class="tick" x="481.7" y="314" text-anchor="middle">1 s</text>
+<line class="grid" x1="633.3" y1="14" x2="633.3" y2="290"/>
+<text class="tick" x="633.3" y="314" text-anchor="middle">2 s</text>
+<line class="grid" x1="785.0" y1="14" x2="785.0" y2="290"/>
+<text class="tick" x="785.0" y="314" text-anchor="middle">3 s</text>
+<g class="row"><title>MAX, 27 reads of 18 MiB in flight: 0.173 to 0.183 s</title>
+<rect class="hit" x="0" y="14" width="1000" height="46"/>
+<text class="name" x="0" y="34.0">MAX</text>
+<text class="sub" x="0" y="50.0">27 reads of 18 MiB in flight</text>
+<line class="link" x1="356.2" y1="37.0" x2="357.8" y2="37.0"/>
+<circle class="dot before" cx="356.2" cy="37.0" r="6.5"/>
+<circle class="dot after" cx="357.8" cy="37.0" r="6.5"/>
+<text class="val" x="371.8" y="41.0">0.173 to 0.183 s</text>
+</g>
+<g class="row"><title>SGLang, NIXL backend, all pages of a restore in flight: 0.191 to 0.205 s</title>
+<rect class="hit" x="0" y="60" width="1000" height="46"/>
+<text class="name" x="0" y="80.0">SGLang, NIXL backend</text>
+<text class="sub" x="0" y="96.0">all pages of a restore in flight</text>
+<line class="link" x1="359.0" y1="83.0" x2="361.1" y2="83.0"/>
+<circle class="dot before" cx="359.0" cy="83.0" r="6.5"/>
+<circle class="dot after" cx="361.1" cy="83.0" r="6.5"/>
+<text class="val" x="375.1" y="87.0">0.191 to 0.205 s</text>
+</g>
+<g class="row"><title>LMCache, native file adapter, 31 reads of 36 MiB in flight: 0.223 to 0.218 s</title>
+<rect class="hit" x="0" y="106" width="1000" height="46"/>
+<text class="name" x="0" y="126.0">LMCache, native file adapter</text>
+<text class="sub" x="0" y="142.0">31 reads of 36 MiB in flight</text>
+<line class="link" x1="363.1" y1="129.0" x2="363.8" y2="129.0"/>
+<circle class="dot before" cx="363.8" cy="129.0" r="6.5"/>
+<circle class="dot after" cx="363.1" cy="129.0" r="6.5"/>
+<text class="val" x="377.8" y="133.0">0.223 to 0.218 s</text>
+</g>
+<g class="row"><title>LMCache, fs adapter, 1 read of 36 MiB in flight: 0.224 to 0.328 s</title>
+<rect class="hit" x="0" y="152" width="1000" height="46"/>
+<text class="name" x="0" y="172.0">LMCache, fs adapter</text>
+<text class="sub" x="0" y="188.0">1 read of 36 MiB in flight</text>
+<line class="link" x1="364.0" y1="175.0" x2="379.7" y2="175.0"/>
+<circle class="dot before" cx="364.0" cy="175.0" r="6.5"/>
+<circle class="dot after" cx="379.7" cy="175.0" r="6.5"/>
+<text class="val" x="393.7" y="179.0">0.224 to 0.328 s</text>
+</g>
+<g class="row"><title>vLLM, file tier, 1 read of 9 MiB in flight: 0.252 to 0.657 s</title>
+<rect class="hit" x="0" y="198" width="1000" height="46"/>
+<text class="name" x="0" y="218.0">vLLM, file tier</text>
+<text class="sub" x="0" y="234.0">1 read of 9 MiB in flight</text>
+<line class="link" x1="368.2" y1="221.0" x2="429.6" y2="221.0"/>
+<circle class="dot before" cx="368.2" cy="221.0" r="6.5"/>
+<circle class="dot after" cx="429.6" cy="221.0" r="6.5"/>
+<text class="val" x="443.6" y="225.0">0.252 to 0.657 s</text>
+</g>
+<g class="row"><title>SGLang, file backend, 1 buffered read of 9 MiB in flight: 0.502 to 2.81 s</title>
+<rect class="hit" x="0" y="244" width="1000" height="46"/>
+<text class="name" x="0" y="264.0">SGLang, file backend</text>
+<text class="sub" x="0" y="280.0">1 buffered read of 9 MiB in flight</text>
+<line class="link" x1="406.1" y1="267.0" x2="756.2" y2="267.0"/>
+<circle class="dot before" cx="406.1" cy="267.0" r="6.5"/>
+<circle class="dot after" cx="756.2" cy="267.0" r="6.5"/>
+<text class="val" x="770.2" y="271.0">0.502 to 2.81 s</text>
+</g>
+<line class="axis" x1="330" y1="14" x2="330" y2="290"/>
+</svg>
+</figure>
+<div class="scroll"><table>
+<caption>Each engine beside a second read stream on the same drive, one returning user at a time</caption>
+<thead>
+<tr>
+<th scope="col">Measure</th>
+<th scope="col">MAX</th>
+<th scope="col">SGLang NIXL</th>
+<th scope="col">LMCache native adapter</th>
+<th scope="col">LMCache <code>fs</code></th>
+<th scope="col">vLLM file tier</th>
+<th scope="col">SGLang <code>file</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>In flight while it reads</td>
+<td>27 reads of 18 MiB</td>
+<td>all pages of a restore at once</td>
+<td>31 reads of 36 MiB</td>
+<td>1 read of 36 MiB</td>
+<td>1 read of 9 MiB</td>
+<td>1 buffered read of 9 MiB</td>
+</tr>
+<tr>
+<td>Wait, alone</td>
+<td>0.173 s</td>
+<td>0.191 s</td>
+<td>0.223 s</td>
+<td>0.224 s</td>
+<td>0.252 s</td>
+<td>0.502 s</td>
+</tr>
+<tr>
+<td>Wait, beside the second stream</td>
+<td>0.183 s</td>
+<td>0.205 s</td>
+<td>0.218 s</td>
+<td>0.328 s</td>
+<td>0.657 s</td>
+<td>2.81 s</td>
+</tr>
+<tr>
+<td>Read rate beside the second stream</td>
+<td>10.3 GiB/s</td>
+<td>10.7 GiB/s, from the device trace</td>
+<td>12.3 GiB/s</td>
+<td>6.6 GiB/s</td>
+<td>2.5 GiB/s</td>
+<td>0.56 GiB/s</td>
+</tr>
+<tr>
+<td>The rule gives</td>
+<td>11.7 GiB/s</td>
+<td></td>
+<td>12.2 GiB/s</td>
+<td>6.3 GiB/s</td>
+<td>2.5 GiB/s</td>
+<td></td>
+</tr>
+<tr>
+<td>Longest read of the second stream</td>
+<td>91 ms</td>
+<td>67 ms</td>
+<td>109 ms</td>
+<td>78 ms</td>
+<td>14 ms</td>
+<td>9 ms</td>
+</tr>
+<tr>
+<td>Device trace: engine's share of the drive while it reads</td>
+<td>93%</td>
+<td>83%</td>
+<td>95%</td>
+<td>51%</td>
+<td>20%</td>
+<td>5%</td>
+</tr>
+<tr>
+<td>Device trace: second stream's rate while the engine reads</td>
+<td>0.72 GiB/s</td>
+<td>2.2 GiB/s</td>
+<td>0.65 GiB/s</td>
+<td>6.2 GiB/s</td>
+<td>9.8 GiB/s</td>
+<td>11.1 GiB/s</td>
+</tr>
+</tbody>
+</table></div>
+<p>The same approximation fits the engine results. With one object read at a time, vLLM latency increases 2.6 times, leaving it only 11% faster than recomputing the prompt. SGLang's <code>file</code> latency increases 5.6 times. MAX, SGLang NIXL and LMCache's native adapter keep more bytes outstanding; their restore latency changes by at most 7%. That protection costs the competing stream: its longest read grows to 67 to 109 ms. Both object size and read concurrency determine the bytes competing for the drive. LMCache uses its default policies here and restores only 15 to 17 of 24 conversations; the reported latencies cover successful restores.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-load.html">← Load, host memory and repeated returns</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-gpu-direct.html">Direct storage-to-GPU transfers →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

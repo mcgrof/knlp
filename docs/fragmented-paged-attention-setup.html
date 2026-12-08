@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Test setup — knlp</title>
+<meta name="description" content="The model, memory budgets, storage configurations and scope of the serving comparison.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-setup.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 05 / 17</p></div>
+<section id="setup">
+<h1>Evaluating the three approaches as the workload grows</h1>
+<aside class="note"><strong>MP was enabled in the LMCache serving tests.</strong> The runner starts a separate LMCache 0.5.8 server with four workers and connects vLLM 0.33.0 through <code>LMCacheMPConnector</code>. Both file adapters and both host-cache policies use that setup. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
+<p>We set out to evaluate the pros and cons of all three solutions at
+increasing load. The comparison covers vLLM, SGLang and MAX, plus
+LMCache's chunking implementation. We use each implementation's own
+code and vary the conditions that can expose its costs:</p>
+<div class="study-grid">
+<a href="fragmented-paged-attention-storage.html#stored-object"><strong>Longer contexts</strong><span>vLLM and MAX at 10,000 and 30,000 tokens: restore latency versus recomputation.</span></a>
+<a href="fragmented-paged-attention-load.html#load"><strong>Overlapping restores</strong><span>One at a time, then 4, 6 and 8 returning requests per second.</span></a>
+<a href="fragmented-paged-attention-load.html#host-memory"><strong>Host-memory pressure</strong><span>Reduce the host pool; compare retained copies with staging-only buffers.</span></a>
+<a href="fragmented-paged-attention-contention.html#shared-drive"><strong>Competing I/O</strong><span>Add a second stream that keeps a 36 MiB read outstanding.</span></a>
+<a href="fragmented-paged-attention-copy.html#one-head"><strong>Smaller per-GPU transfers</strong><span>Emulate the sizes of one rank in an eight-way tensor-parallel split.</span></a>
+<a href="fragmented-paged-attention-device-traces.html#many-prompts"><strong>Cache reuse</strong><span>Repeat conversations and vary shared prefixes, including more prefixes than the GPU holds.</span></a>
+</div>
+<p>We measure time to first token, copy and read throughput, CPU cost,
+memory requirements and whether the engine actually uses the restored
+cache. These are controlled scaling tests on one GPU per host;
+the eight-way case emulates transfer sizes on one GPU.</p>
+<div class="decision"><b>Measured result</b><span>With suitable storage
+settings, successful restores of 10,000-token conversations took
+0.17–0.23 s, versus 0.72–0.75 s to recompute them. The larger differences
+appeared under load, host-memory pressure and competing I/O. The tables
+below show the configuration and failure mode behind each result.</span></div>
+<h2>Test setup</h2>
+<div class="scroll"><table>
+<caption>Test setup</caption>
+<thead>
+<tr>
+<th scope="col">Part</th>
+<th scope="col">What ran</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Engines, simplest file tier</td>
+<td>vLLM 0.34.0 offloading connector with its file tier; LMCache 0.5.8 multiprocess server with the <code>fs</code> adapter and direct I/O, behind vLLM 0.33.0; SGLang 0.5.23 with the <code>file</code> backend and a 64-token page; MAX 26.7.0 with its open-source tiered connector built at the release tag</td>
+</tr>
+<tr>
+<td>Engines, documented settings</td>
+<td>vLLM with the 32 read threads of its documentation example; LMCache with its native file adapter; SGLang with its NIXL backend (POSIX plugin, io_uring, direct I/O); MAX with two host-to-GPU copy lanes. Also SGLang main at commit 96869231 with its <code>fast_file</code> backend</td>
+</tr>
+<tr>
+<td>Model</td>
+<td>Qwen3-4B, BF16, 36 layers, 8 KV heads, head dimension 128</td>
+</tr>
+<tr>
+<td>Serving host</td>
+<td>one 24 GiB NVIDIA GPU on a PCIe 4.0 x16 link; an NVMe SSD on PCIe 5.0, XFS, 512-byte blocks, 512 KiB per-command limit</td>
+</tr>
+<tr>
+<td>Raw-device host</td>
+<td>one 48 GiB AMD GPU; a PCIe 4.0 x4 NVMe SSD used as a raw device, 128 KiB per-command limit for ordinary I/O and 2 MiB for registered dma-buf I/O</td>
+</tr>
+<tr>
+<td>Workload</td>
+<td>24 conversations of about 10,000 tokens, 1.38 GiB of KV each. Each starts with a code found nowhere else and ends with a question for it. A first pass stores every conversation. A second pass resumes each one after the GPU and host tiers have evicted it</td>
+</tr>
+<tr>
+<td>Host memory</td>
+<td>every engine has 12 GiB of host memory in front of the drive unless a table says otherwise</td>
+</tr>
+<tr>
+<td>Tracing</td>
+<td>eBPF records of every file system call of the serving processes and of every NVMe command, from the tracers of the <a href="https://github.com/SamsungDS/ebpf-syscall">ebpf-syscall</a> project. No records were lost in any run</td>
+</tr>
+<tr>
+<td>Kernel</td>
+<td>Linux 7.3-rc2 with the io_uring DMA-BUF series on both hosts, <a href="fragmented-paged-attention-software.html#stack">named below</a>. The engines use ordinary file I/O. Only the tests <a href="fragmented-paged-attention-gpu-direct.html#gpu-direct">without host memory</a> use the DMA-BUF support</td>
+</tr>
+</tbody>
+</table></div>
+<p>The answer check requires the conversation's unique code. For buffered
+file I/O, we wrote back and dropped the Linux page cache between passes
+to force storage reads. This page uses time to first token (TTFT) as the
+restore-latency metric; it includes the work before the first generated
+token, not just the read or copy.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-lmcache-mp.html">← LMCache MP and SGLang overlap</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-copy.html">GPU and host-memory copies →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Direct storage-to-GPU transfers — knlp</title>
+<meta name="description" content="Synthetic DMA-BUF tests, small segments and the cost of avoiding host staging.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-gpu-direct.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 10 / 17</p></div>
+<section id="gpu-direct">
+<h1>Without host memory in the path</h1>
+<p>All four tested engines stage storage I/O through host memory. A direct
+NVMe-to-GPU path can remove that buffer and the host-to-GPU copy. We tested
+this path separately, without an inference engine, using a development
+kernel that lets io_uring register GPU memory exported as a dma-buf. See
+the <a href="fragmented-paged-attention-software.html#stack">kernel branch</a> and the
+<a href="io-uring-dmabuf.html">io_uring + DMA-BUF guide</a>.
+The test read one conversation (1.41 GiB) from a raw drive into scattered
+regions of one registered GPU buffer, then checked every region against
+the drive contents. The table reports seconds per conversation.</p>
+<div class="scroll"><table>
+<caption>Seconds to read one conversation (1.41 GiB) straight into GPU memory, by piece size and reads in flight</caption>
+<thead>
+<tr>
+<th scope="col">Transfer read in place</th>
+<th scope="col">Reads</th>
+<th scope="col">1 in flight</th>
+<th scope="col">4</th>
+<th scope="col">16</th>
+<th scope="col">64</th>
+<th scope="col">256</th>
+<th scope="col">CPU time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4 KiB: a 1-token page of one layer</td>
+<td>368,640</td>
+<td></td>
+<td></td>
+<td></td>
+<td>0.414</td>
+<td>0.327</td>
+<td>0.28 s</td>
+</tr>
+<tr>
+<td>64 KiB: a 16-token page of one layer</td>
+<td>23,040</td>
+<td>0.471</td>
+<td>0.415</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.032 s</td>
+</tr>
+<tr>
+<td>256 KiB: a 64-token page of one layer</td>
+<td>5,760</td>
+<td>0.420</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.009 s</td>
+</tr>
+<tr>
+<td>18 MiB: a 128-token block of all layers</td>
+<td>80</td>
+<td>0.235</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.001 s</td>
+</tr>
+<tr>
+<td>36 MiB: a 256-token chunk, needs a scatter after</td>
+<td>40</td>
+<td>0.232</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.001 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>The fastest measured transfer took 0.229 s. Scattered and contiguous GPU
+destinations had the same throughput; writes from scattered GPU pages
+showed the same pattern. Large blocks approached this rate with one read
+outstanding. Transfers of 64 to 256 KiB needed 4 to 16 reads outstanding
+on an otherwise idle drive. The <a href="fragmented-paged-attention-contention.html#shared-drive">shared-drive test</a>
+measures contention. Transfers of 4 KiB remained slower and consumed
+roughly one CPU core.</p>
+<h2 id="split-pieces">Transfer sizes for an 8-way tensor-parallel model</h2>
+<p>For this model, 8-way tensor parallelism puts one KV head on each GPU
+and reduces each transfer segment to one eighth of its original size.
+We tested those sizes on <strong>one GPU</strong>, reading 1.51 GB: one rank's
+KV for 81,920 tokens. This was not an eight-GPU serving run.
+<em>Reads</em> counts read calls, <em>N in flight</em> is the number of
+outstanding reads, and <em>CPU time</em> is the reading process's CPU time.
+Transfer times are in seconds.</p>
+<div class="scroll"><table>
+<caption>Seconds to read 1.51 GB straight into GPU memory at the piece sizes of an 8-way split</caption>
+<thead>
+<tr>
+<th scope="col">Transfer per GPU</th>
+<th scope="col">Reads</th>
+<th scope="col">1 in flight</th>
+<th scope="col">4</th>
+<th scope="col">16</th>
+<th scope="col">64</th>
+<th scope="col">256</th>
+<th scope="col">CPU time</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8 KiB: a 16-token page of one layer</td>
+<td>184,320</td>
+<td>2.06</td>
+<td>0.443</td>
+<td>0.414</td>
+<td>0.232</td>
+<td>0.232</td>
+<td>0.16 to 0.26 s</td>
+</tr>
+<tr>
+<td>32 KiB: a 64-token page of one layer</td>
+<td>46,080</td>
+<td>1.92, not steady</td>
+<td>0.416</td>
+<td>0.237</td>
+<td>0.230</td>
+<td>0.230</td>
+<td>0.05 to 0.06 s</td>
+</tr>
+<tr>
+<td>2.25 MiB: a 128-token block of all layers</td>
+<td>640</td>
+<td>0.269</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.003 s</td>
+</tr>
+<tr>
+<td>4.5 MiB: a 256-token chunk, needs a scatter after</td>
+<td>320</td>
+<td>0.249</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.229</td>
+<td>0.002 s</td>
+</tr>
+</tbody>
+</table></div>
+<p>An all-layer block reached 0.229 s with four reads outstanding and about
+1% of a CPU core. Per-layer transfers needed deeper queues: 16 reads at
+32 KiB and 64 reads at 8 KiB. The reader used 0.05 to 0.06 CPU-seconds at 32 KiB and
+0.16 to 0.26 CPU-seconds at 8 KiB, for the single simulated rank. In these runs, total bytes outstanding
+explained much of the throughput. With at least four reads and 32 to
+256 KiB outstanding, transfers from 4 to 64 KiB took 0.41 to 0.44 s.
+Transfers of at least 8 KiB reached the measured drive limit with
+512 KiB outstanding.</p>
+<p>
+The 32 KiB result at queue depth one was unstable across three runs:
+0.84 to 1.93 s into a dma-buf, versus a steady 0.72 s into a host buffer.
+A 2-microsecond delay before each read removed the slowdown. The host-buffer
+path showed the same slow state at 36 and 40 KiB. For sequential reads
+of 32 to 48 KiB at queue depth one, command latency clustered around
+15 or 45 microseconds depending on arrival timing. This points to
+drive behavior; the queue-depth-one results should not be treated as a
+general DMA-BUF penalty.</p>
+<h2 id="gather">A gather inside GPU memory</h2>
+<p>A GPU staging buffer trades extra GPU memory and a local copy for fewer
+storage requests. Gathering scattered pages into a contiguous GPU buffer
+ran at 300 to 450 GB/s on both GPUs: 3 to 5 ms per conversation.
+Scattering the data back took 4 to 12 ms. The GPU kernels performed this
+step much faster than the tested batched driver copy, which fell to
+2.7 GB/s for 4 KiB segments. LMCache and SGLang already have GPU staging
+steps. The tested vLLM native offload path uses per-layer pages without
+such a GPU staging step and routes storage transfers through host memory.</p>
+<h2 id="kernel-limits">Kernel limits on small transfers</h2>
+<p>The tested kernel has two relevant DMA-BUF restrictions. The block layer
+does not merge these reads and writes: the 4 KiB sweep issued 2.2 million
+NVMe commands, versus 426,000 with an ordinary registered buffer.
+Vectored reads into a dma-buf are also rejected, so the test cannot use
+one vectored request to fill separate GPU pages.</p>
+<p>
+For transfers of at least 64 KiB, the DMA-BUF path used less CPU time.
+It could issue NVMe commands up to 2 MiB, while the ordinary path on this
+system was limited to 128 KiB. With large transfers and a deep queue,
+the ordinary path took 0.29 to 0.30 s; DMA-BUF took 0.229 s.</p>
+
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-contention.html">← Competing traffic on the drive</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-page-cost.html">The cost of larger pages →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>

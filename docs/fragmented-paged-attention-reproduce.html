@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reproduce and extend the tests — knlp</title>
+<meta name="description" content="GPU-free stress tests, serving commands and the next matched copy/overlap comparison.">
+<link rel="canonical" href="https://knlp.io/fragmented-paged-attention-reproduce.html">
+<link rel="stylesheet" href="io-uring-dmabuf.css">
+<link rel="stylesheet" href="fragmented-paged-attention.css">
+</head><body>
+<a class="skip" href="#content">Skip to content</a>
+<header><nav aria-label="Related pages"><a class="logo" href="https://knlp.io/">knlp</a>
+<a href="fragmented-paged-attention.html">Paged attention overview</a>
+<a href="d-paged-bench.html">Synthetic benchmark</a>
+<a href="io-uring-dmabuf.html">GPU storage</a></nav></header>
+<main id="content">
+<div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 16 / 17</p></div>
+<section id="reproduce">
+<h1>Reproduce</h1>
+<aside class="note"><strong>The LMCache runner already enables MP.</strong> It starts the cache server and vLLM separately; no additional MP flag is needed for the listed LMCache configurations. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
+<p><strong>Start without a GPU:</strong>
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/d-paged-bench">d-paged-bench</a>
+provides a native CPU/file replay, a layout planner and a configurable
+restore model. Change context length, selected-page locality, KV bytes
+per token, return timing and host-memory limits. The
+<a href="d-paged-bench.html">charts show the preliminary measurements
+and sensitivity sweeps</a>, with measured and assumed costs kept separate.
+Use actual GPU copy measurements to calibrate a hardware projection.</p>
+<p>The benchmark harness is in
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">tools/reproduce/paged_kv_offload</a>.
+Its <a href="https://github.com/mcgrof/knlp/blob/main/tools/reproduce/paged_kv_offload/README.md">README</a>
+lists commands for each test. Host-specific paths have been replaced with
+environment variables. After the final serving-tool change, the
+six-system-prompt test was rerun in six configurations; volumes, counters
+and latencies agreed with this page. The preceding version was checked
+in twelve configurations with one shared prompt or no sharing. The
+raw-device tools are unchanged since their validation run.</p>
+<p>
+Serving tests need a Python environment for each engine,
+<code>Qwen/Qwen3-4B</code>, a built ebpf-syscall tree and sudo for the two
+tracers. The engines run as the invoking user with ordinary file I/O;
+these tests do not require the development kernel.</p>
+<p>The runner starts both tracers and an engine, then stores 24 conversations
+to exceed the GPU and host-cache capacity. It drops the filesystem page
+cache for buffered backends before resuming the conversations.</p>
+<pre><code>git clone https://github.com/mcgrof/knlp
+cd knlp/tools/reproduce/paged_kv_offload
+export PKV_ROOT=/mnt/test-nvme/pkv PKV_DISK=nvme1n1
+export PKV_TRACER_DIR=$HOME/ebpf-syscall
+export PKV_CLIENT_PY=$HOME/venv/client/bin/python
+export PKV_ENV_VLLM=$HOME/venv/vllm PKV_ENV_SGLANG=$HOME/venv/sglang
+PKV_SESSIONS=24 PKV_HOST_GB=12 PKV_DISK_GB=60 PKV_OUT=/mnt/results/pkv/seq \
+    ./run_engines.sh vllm-fs sglang-nixl64
+python3 tab.py /mnt/results/pkv/seq
+</code></pre>
+<p><code>PKV_ROOT</code> selects a work directory on the test drive.
+<code>PKV_DISK</code> selects the device to trace.
+<code>PKV_RESUME_RATE=4</code> schedules four returning conversations per
+second. The other scripts vary host-memory size and policy, GPU page
+size, stored-object size, competing reads, restarts, repeated returns
+and shared system prompts. <code>gather/run_gather.sh</code> runs the
+GPU/host copy benchmark without a model or drive.</p>
+<h2>Repeat the comparison on your GPU and model</h2>
+<p>The serving harness passes <code>PKV_MODEL</code> to each engine. Choose
+a model and GPU supported by the engine builds you install, with enough
+memory for the weights and KV pool. The serving runner currently records
+GPU metadata with <code>nvidia-smi</code>; adapt that step for other vendors. The measurements to compare remain the
+same: time to first token, bytes restored, file calls, NVMe commands and
+the engine's cache-hit counters.</p>
+<p>After the environment setup above, this runs one sequential comparison.
+Replace the model and adjust the budgets before running; the values below
+are the starting values for the published workload. Keep both work and
+results directories outside the repository.</p>
+<pre><code>export PKV_RESULTS_ROOT=/mnt/results/pkv-other
+export PKV_MODEL=Qwen/Qwen3-4B
+export PKV_ENV_LMCACHE=$HOME/venv/lmcache PKV_ENV_MAX=$HOME/venv/max
+export PKV_SESSIONS=24 PKV_FILLER_WORDS=9000 PKV_MAXLEN=16384
+export PKV_HOST_GB=12 PKV_GPU_KV_GIB=6 PKV_GPU_KV_TOKENS=40000
+export PKV_MAX_UTIL=0.6 PKV_DISK_GB=60
+mkdir -p "$PKV_ROOT" "$PKV_RESULTS_ROOT"
+
+# Check both tracers before capturing engine runs on this host.
+python3 tracer_control.py --dir "$PKV_ROOT/control" \
+    --tracers "$PKV_TRACER_DIR" --out "$PKV_RESULTS_ROOT/tracer-control"
+
+PKV_OUT="$PKV_RESULTS_ROOT/seq" \
+    ./run_engines.sh vllm-fs sglang-nixl64 max-direct lmcache-fsdirect
+python3 tab.py "$PKV_RESULTS_ROOT/seq"
+</code></pre>
+<p><code>PKV_GPU_KV_GIB</code> sets vLLM's KV budget in GiB, including its
+LMCache frontend; <code>PKV_GPU_KV_TOKENS</code> sets SGLang's token capacity.
+MAX uses <code>PKV_MAX_UTIL</code>, a fraction of GPU memory. Use the
+reported KV capacities to make the budgets comparable.
+Keep the cache dtype, prompt token counts and arrival schedule comparable.
+Resize the workload and host tier so the conversations exceed both memory
+tiers, then check the counters and device trace for actual disk restores.
+A larger GPU can otherwise turn a storage comparison into a memory-hit
+comparison. Check answers against each model's first pass, and repeat
+useful cells before extending the load sweep.</p>
+<p>The copy microbenchmarks need a separate geometry check:
+<code>GATHER_LAYERS</code> and <code>GATHER_HEADS</code> are configurable,
+but the current tests use head dimension 128 and two-byte KV elements;
+the engine tensor tests use BF16. Other layouts need code changes. For
+another model, pass its KV bytes per token to
+<code>shared_tab.py --kv-bytes-per-token N</code> when normalizing storage
+volume. These settings do not change the platform requirements of the
+raw-device tests below.</p>
+<p>To extend this analysis, share the harness commit, engine versions,
+model and cache geometry, actual memory budgets, workload settings,
+<code>summary.json</code>, request timings, phase markers and engine
+metrics, including failed cells. Include sanitized tracer summaries and
+the tracer-control result. Keep original traces, logs and
+<code>meta.txt</code> for checking; remove hostnames, paths, serial numbers
+and device identity before publishing. Describe memory capacities, link
+properties and device queue limits so others can compare the mechanism
+without identifying the machine.</p>
+
+<p>The <code>smallobj/</code> tools exercise raw NVMe I/O into GPU memory.
+They require the kernel branch above, an AMD GPU with HIP and a spare
+drive. <strong>The sweeps overwrite the drive's first 8 GiB</strong> and
+restore those bytes at the end. The guard refuses a device with a
+partition, filesystem signature, mount or open handle. The drive's serial
+number must be supplied both in the environment and on the command line.</p>
+
+
+<h2 id="copy-overlap-retest">A matched copy and overlap comparison</h2>
+<p>The existing primitive measurements remain useful. To compare the
+copy paths selected during serving, extend the LMCache test to call its
+normal size-based dispatcher and record which path it selects. Include
+both sides of the 32 KiB threshold and the 64 KiB segments used here.
+Apply the same logical KV geometry, useful bytes, directions, warmup and
+GPU completion boundary across implementations. Report layout and any
+extra transferred bytes explicitly; verify restored bytes after timing.</p>
+<p>Measure CPU submission time separately from GPU completion time.
+An asynchronous API returning early is not a completed transfer. This
+isolated test answers which selected copy path moves the data efficiently.</p>
+<p>Then run a separate serving comparison with ready requests doing
+inference while other requests restore. Include LMCache MP and SGLang
+hierarchical caching, with equal model, cache-hit workload, memory budgets
+and arrival trace. Capture storage, host-to-GPU and compute timelines;
+report TTFT, inter-token latency, throughput, allocation failures and
+actually reused tokens. Hold the storage backend and host-cache policy
+fixed when isolating overlap. Record the resolved connector and transfer
+backend, rather than inferring them from a package version.</p>
+<p>No new GPU measurements are reported here. The current results do not
+isolate an MP speedup or either engine’s benefit from concurrent copying
+and inference.</p>
+</section>
+<nav class="pager" aria-label="Study sections"><a rel="prev" href="fragmented-paged-attention-software.html">← Software and kernel versions</a><a href="fragmented-paged-attention.html">All sections</a><a rel="next" href="fragmented-paged-attention-limits.html">Limits of the evidence →</a></nav><footer><a href="fragmented-paged-attention-setup.html">Test setup</a> ·
+<a href="fragmented-paged-attention-software.html">Versions and sources</a> ·
+<a href="fragmented-paged-attention-limits.html">Limits</a> ·
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">Test tools</a>
+<p>Measurements apply to the recorded configurations. Source review updated 8 December 2026.</p>
+</footer></main></body></html>
