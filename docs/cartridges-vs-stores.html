@@ -871,6 +871,321 @@
           </div>
         </details>
       </section>
+      <section class="section" id="seed-oss-36b" aria-labelledby="seed-title">
+        <div class="section-heading">
+          <p class="eyebrow">A fourth reader · Seed-OSS-36B</p>
+          <h2 id="seed-title">The cartridge wins once, over one scorer.</h2>
+          <p>
+            Seed-OSS-36B-Instruct is the first reader outside the Qwen family
+            with a trained cartridge, built with the same recipe. At equal
+            bytes the coded cartridge beats the KVzip+ store by
+            <strong>19.8 points</strong>. Against the repeat-pass store of the
+            same size, built in 46 seconds instead of 10 hours, the difference
+            is inconclusive. From 50% of the budget the store ties both
+            cartridges, and at 77% it ties the whole record.
+          </p>
+        </div>
+        <div class="answer-chart goss-chart">
+          <p class="chart-title">Accuracy at actual saved-memory sizes</p>
+          <div class="answer-row store">
+            <div class="answer-label">
+              <strong>62.1 MB store</strong
+              ><span class="answer-detail">KVzip+ · K8/V4 · 38.5% budget</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 55.60%"></span>
+            </div>
+            <strong class="answer-value">55.6%</strong>
+          </div>
+          <div class="answer-row store">
+            <div class="answer-label">
+              <strong>62.1 MB store</strong
+              ><span class="answer-detail">KVzip repeat pass · K8/V4 · 38.5% budget</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 72.10%"></span>
+            </div>
+            <strong class="answer-value">72.1%</strong>
+          </div>
+          <div class="answer-row cartridge">
+            <div class="answer-label">
+              <strong>62.3 MB cartridge</strong
+              ><span class="answer-detail">K8/V4 · seed 42</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 75.40%"></span>
+            </div>
+            <strong class="answer-value">75.4%</strong>
+          </div>
+          <div class="answer-row store">
+            <div class="answer-label">
+              <strong>80.6 MB store</strong
+              ><span class="answer-detail">KVzip+ · K8/V4 · 50% budget</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 78.50%"></span>
+            </div>
+            <strong class="answer-value">78.5%</strong>
+          </div>
+          <div class="answer-row store">
+            <div class="answer-label">
+              <strong>124.1 MB store</strong
+              ><span class="answer-detail">KVzip+ · K8/V4 · 77% budget</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 86.70%"></span>
+            </div>
+            <strong class="answer-value">86.7%</strong>
+          </div>
+          <div class="answer-row cartridge">
+            <div class="answer-label">
+              <strong>161.7 MB cartridge</strong
+              ><span class="answer-detail">K16/V16 · seed 42 · 100% budget</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 76.90%"></span>
+            </div>
+            <strong class="answer-value">76.9%</strong>
+          </div>
+          <div class="answer-row whole">
+            <div class="answer-label">
+              <strong>3,224 MB whole record</strong
+              ><span class="answer-detail">Full-record reference</span>
+            </div>
+            <div class="answer-track" aria-hidden="true">
+              <span style="width: 86.00%"></span>
+            </div>
+            <strong class="answer-value">86.0%</strong>
+          </div>
+          <div class="answer-axis" aria-hidden="true">
+            <span>0%</span><span>25%</span><span>50%</span><span>75%</span
+            ><span>100%</span>
+          </div>
+          <p class="axis-label">Answer accuracy · higher is better</p>
+        </div>
+        <p class="caption">
+          Patient 01 sizes; all four records contribute to accuracy. The
+          cartridge budget is 161.7 MB at 16 bits, so 38.5% of it is 62 MB.
+          At 124 MB the store leads the whole record by 0.6 points with a 95%
+          interval from −3.5 to +5.0: inconclusive, not proof of equivalence.
+          No-record accuracy is 45.4%. Added December 8, 2026 from that
+          day’s readout; not part of the December 6 review.
+        </p>
+        <details>
+          <summary>All fourth-model scores and what did not run</summary>
+          <div class="details-body">
+            <div
+              class="table-scroll"
+              role="region"
+              tabindex="0"
+              aria-label="All Seed-OSS-36B scores"
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Memory method</th>
+                    <th scope="col">Size (MB)</th>
+                    <th scope="col">Accuracy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">No record</th>
+                    <td>0.0</td>
+                    <td>45.4%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Whole record</th>
+                    <td>3,224 (full cache)</td>
+                    <td>86.0%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K16/V16 · seed 42</th>
+                    <td>161.7</td>
+                    <td>76.9%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Cartridge · K8/V4 · seed 42</th>
+                    <td>62.3</td>
+                    <td>75.4%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 38.5% budget</th>
+                    <td>62.1</td>
+                    <td>55.6%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 50% budget</th>
+                    <td>80.6</td>
+                    <td>78.5%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ store · K8/V4 · 77% budget</th>
+                    <td>124.1</td>
+                    <td>86.7%</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip store · K8/V4 · 38.5% budget</th>
+                    <td>62.1</td>
+                    <td>72.1%</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Seed-OSS-36B-Instruct is a dense 36B open-weight thinking model:
+              64 layers, 8 key-value heads of width 128, biases on the query,
+              key and value projections and no query or key norm. One key-value
+              row is 262,144 bytes, so the whole record of patient 01 is 3.22
+              GB and the 615-row K16/V16 cartridge 161.7 MB. The cartridge
+              used the Qwen recipe: 15,500 synthesized answers, a fitted start
+              and 1,440 training updates, one seed.
+            </p>
+            <p>
+              Eight of fourteen planned arms ran; the run ended early.
+              <strong>Not run:</strong> the native-start cartridge, a second
+              cartridge seed, the KVzip+ store at 20% and 100%, and the
+              repeat-pass store at 77%. The crossing where the store first
+              matches the K16/V16 cartridge is located only between 38.5% and
+              50%, against 38.5% on both Qwen readers.
+            </p>
+            <p>
+              Per record (01, 03, 05, 06) the KVzip+ store at 38.5% scores
+              73.3, 56.7, 31.7 and 60.8%; on patient 05 it is under the
+              no-record 43.3%. Its selection passed the read check on every
+              record (top-1 agreement 0.98 to 1.00), so the loss is in which
+              cells were kept, not in the coding. On both Qwen readers KVzip+
+              led the repeat pass at every budget; here it trails by 16.5
+              points at 38.5%, and on gpt-oss-20b it trailed by 19.6 points at
+              77%. A reading, not a demonstrated mechanism: the KVzip+ factor
+              weights each attention score by the norm of the source row’s
+              value output over the norm of the query’s input, tuned on Qwen’s
+              normed attention; this reader’s projection biases and missing
+              query-key norm change the scale of both terms.
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary>Statistical comparisons and build time</summary>
+          <div class="details-body">
+            <div
+              class="table-scroll"
+              role="region"
+              tabindex="0"
+              aria-label="Statistical comparisons on Seed-OSS-36B"
+            >
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Comparison</th>
+                    <th scope="col">Gain</th>
+                    <th scope="col">95% interval</th>
+                    <th scope="col">Sign-test p</th>
+                    <th scope="col">Reading</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Whole record vs no record</th>
+                    <td>+40.6 pp</td>
+                    <td>+30.2 to +51.2</td>
+                    <td>4e-9</td>
+                    <td>Reader check</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ 38.5% vs K8/V4 cartridge</th>
+                    <td>−19.8 pp</td>
+                    <td>−28.7 to −10.8</td>
+                    <td>0.0002</td>
+                    <td>Cartridge wins</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip repeat 38.5% vs K8/V4 cartridge</th>
+                    <td>−3.3 pp</td>
+                    <td>−11.0 to +4.4</td>
+                    <td>0.74</td>
+                    <td>Inconclusive</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip repeat 38.5% vs KVzip+ 38.5%</th>
+                    <td>+16.5 pp</td>
+                    <td>+8.3 to +24.8</td>
+                    <td>0.0002</td>
+                    <td>Repeat pass wins at the small budget</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ 50% vs K16/V16 cartridge</th>
+                    <td>+1.7 pp</td>
+                    <td>−5.0 to +8.5</td>
+                    <td>1</td>
+                    <td>Inconclusive</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ 77% vs K16/V16 cartridge</th>
+                    <td>+9.8 pp</td>
+                    <td>+2.1 to +17.7</td>
+                    <td>0.071</td>
+                    <td>Not decided: sign test above 0.05</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ 77% vs whole record</th>
+                    <td>+0.6 pp</td>
+                    <td>−3.5 to +5.0</td>
+                    <td>0.63</td>
+                    <td>Inconclusive</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Whole record vs K16/V16 cartridge</th>
+                    <td>+9.2 pp</td>
+                    <td>+1.3 to +17.3</td>
+                    <td>0.020</td>
+                    <td>Record wins</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ 50% vs 38.5%</th>
+                    <td>+22.9 pp</td>
+                    <td>+15.4 to +30.4</td>
+                    <td>8e-8</td>
+                    <td>The step</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">KVzip+ 77% vs 50%</th>
+                    <td>+8.1 pp</td>
+                    <td>+3.7 to +12.9</td>
+                    <td>0.004</td>
+                    <td>Store gains</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">K8/V4 cartridge vs K16/V16 cartridge</th>
+                    <td>−1.5 pp</td>
+                    <td>−4.8 to +1.9</td>
+                    <td>0.36</td>
+                    <td>Inconclusive</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Same method as the Qwen comparisons: six samples aggregated per
+              question, a sign test and a 10,000-draw bootstrap across 80
+              questions, no multiple-comparison correction. A reading needs
+              both p under 0.05 and an interval that excludes zero.
+            </p>
+            <p>
+              Every stage ran on one H200 GPU. A cartridge took 10.2 to 10.6
+              hours per record: its share of the 15,500-answer synthesis (5.1
+              GPU-hours for all four records), the fitted start (19 to 24
+              minutes) and 1,440 training updates at 22.0 to 22.4 seconds each.
+              A four-record store build took 303 to 311 seconds with KVzip+
+              and 184 seconds with the repeat pass, model load included: 46 to
+              78 seconds per record, about 500 times less than a cartridge.
+              The 480-answer panels took 3.3 hours with no record, 4.6 to 4.7
+              hours per cartridge, 8.3 to 10.1 hours per store and 14.8 hours
+              with the whole record; this reader thinks long.
+            </p>
+          </div>
+        </details>
+      </section>
       <section class="section" id="method" aria-labelledby="method-title">
         <div class="section-heading">
           <p class="eyebrow">Scope and method</p>
@@ -908,7 +1223,8 @@
               <strong>Data:</strong> LongHealth patients 01, 03, 05 and 06; 20
               questions each. Qwen3-8B and Qwen3-14B in bfloat16 with thinking
               enabled; gpt-oss-20b with MXFP4 experts dequantized to bfloat16
-              and medium reasoning effort.
+              and medium reasoning effort; Seed-OSS-36B-Instruct in bfloat16
+              with thinking enabled, one cartridge seed.
             </p>
             <p>
               <strong>Sampling:</strong> six answers per question; temperature
@@ -953,8 +1269,9 @@
           <h2 id="sources-title">The numbers stay available.</h2>
           <p>
             The Qwen scores and tests were checked against the saved machine
-            readouts. The third-model results were checked separately. This
-            presentation update did not rerun training.
+            readouts. The third-model and fourth-model results were checked
+            separately against their own readouts. This presentation update
+            did not rerun training.
           </p>
         </div>
         <div class="source-grid">
@@ -1028,8 +1345,8 @@
     <footer class="site-footer page-width">
       <a href="index.html">knlp research</a>
       <p>
-        Presentation reviewed December 7, 2026 · Experiment scope shown with
-        results
+        Presentation reviewed December 7, 2026 · Seed-OSS-36B added December
+        8, 2026 · Experiment scope shown with results
       </p>
     </footer>
     <script id="comparison-records" type="application/json">
