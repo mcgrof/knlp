@@ -509,12 +509,20 @@ def _sweep_chart(sweep):
 def _sweep_table(sweep):
     x_label = sweep.get("x_label", "Setting")
     parts = [
-        f'<div class="table-scroll"><table><caption>{esc(sweep.get("title", "Measured sweep"))}: median time in ms, with the range of the per-seed medians, and the reads and bytes of one repetition</caption><thead><tr><th scope="col">{esc(x_label)}</th>'
+        f'<div class="table-scroll"><table><caption>{esc(sweep.get("title", "Measured sweep"))}: median time in ms, with the range of the per-seed medians, and the reads and bytes of one repetition{", with the read requests that the block device completed" if any(numeric((row.get(path) or {}).get("device_requests")) for row in sweep.get("rows", []) for path in NATIVE_POLICIES) else ""}</caption><thead><tr><th scope="col">{esc(x_label)}</th>'
     ]
     for policy, numeral, label, _ in POLICIES:
         parts.append(f'<th scope="col" class="{policy}">{numeral}. {esc(label)}</th>')
+    # Requests that the block device completed, when the runs counted them.
+    counted = any(
+        numeric((row.get(path) or {}).get("device_requests"))
+        for row in sweep.get("rows", [])
+        for path in NATIVE_POLICIES
+    )
     parts.append(
-        '<th scope="col">Reads, paths 1 / 2 / 3</th><th scope="col">Bytes read, paths 1 and 2 / path 3</th></tr></thead><tbody>'
+        '<th scope="col">Reads, paths 1 / 2 / 3</th>'
+        + ('<th scope="col">Device requests, paths 1 / 2 / 3</th>' if counted else "")
+        + '<th scope="col">Bytes read, paths 1 and 2 / path 3</th></tr></thead><tbody>'
     )
     for row in sweep.get("rows", []):
         cells = [row.get(path) or {} for path in NATIVE_POLICIES]
@@ -537,7 +545,11 @@ def _sweep_table(sweep):
         volume = (
             f'{byte_size(cells[0].get("bytes"))} / {byte_size(cells[2].get("bytes"))}'
         )
-        parts.append(f"<td>{esc(reads)}</td><td>{esc(volume)}</td></tr>")
+        parts.append(f"<td>{esc(reads)}</td>")
+        if counted:
+            requests = " / ".join(number(c.get("device_requests")) for c in cells)
+            parts.append(f"<td>{esc(requests)}</td>")
+        parts.append(f"<td>{esc(volume)}</td></tr>")
     parts.append("</tbody></table></div>")
     return "".join(parts)
 
