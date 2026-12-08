@@ -121,6 +121,14 @@ for qd in 1 4 16 64; do
 done
 ```
 
+`--blockdev-stat /sys/block/DEV/stat` (or a partition's `stat` file)
+adds the read requests and bytes that the block device completed
+during each timed run, as `device_reads` and `device_bytes`. They show
+what the block layer made of the reads: adjacent small reads into host
+memory that are submitted together can merge into one request, and one
+large read splits at the device's request limit. Other readers of the
+same device are counted too, so use a quiet device and the median.
+
 Run this sweep before reading a direct-I/O result. With one read at a
 time, a path that issues fewer and larger reads can win although it
 reads ten times the bytes; with enough reads in flight the order of the

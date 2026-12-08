@@ -153,7 +153,14 @@ class NativeReplayTests(unittest.TestCase):
         self.assertEqual(
             [s["after"] for s in rows[names[0]]], [names[2], names[2], names[2]]
         )
+        with tempfile.TemporaryDirectory(prefix="d-paged-stat-test-") as stats:
+            stat = Path(stats) / "stat"
+            stat.write_text("       7        0     4096        1\n")
+            counted = self.run_cell("--blockdev-stat", stat)
+            self.assertEqual(counted["results"][0]["samples"][0]["device_reads"], 0)
+            self.assertEqual(counted["results"][0]["samples"][0]["device_bytes"], 0)
         random = self.run_cell("--iterations", 6, "--seed", 3, "--idle-ms", 1)
+        self.assertNotIn("device_reads", random["results"][0]["samples"][0])
         self.assertEqual(random["order"], "random")
         self.assertEqual(random["config"]["idle_ms"], 1)
         self.assertEqual(random["read_protocol"], "reused_blocks")

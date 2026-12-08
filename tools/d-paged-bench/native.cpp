@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -198,6 +199,8 @@ struct Config {
   bool reuse_blocks = false;
   size_t spoil = 32 * 1024 * 1024;
   size_t idle_ms = 0;
+  // A block device statistics file, to count the requests of each run.
+  std::string stat_path;
   // Paced mode: restores of one path at an offered rate for a set time.
   double pace_gib_s = 0;
   size_t pace_seconds = 0;
@@ -292,7 +295,7 @@ Config parse(int argc, char **argv) {
                    "  [--iterations N] [--seed N] [--directory DIR]\n"
                    "  [--direct | --drop-cache-hint | --memory]\n"
                    "  [--order random|rotate] [--reuse-blocks] [--spoil-bytes N]\n"
-                   "  [--idle-ms N]\n"
+                   "  [--idle-ms N] [--blockdev-stat /sys/block/DEV/stat]\n"
                    "  [--pace-gib-s R --pace-seconds T [--pace-path descriptor|staged|block]\n"
                    "   [--pace-regions N]]\n"
                    "  [--io sync|uring] [--queue-depth N]\n"
@@ -308,6 +311,9 @@ Config parse(int argc, char **argv) {
                    "just before. --reuse-blocks restores one shared copy and one\n"
                    "selection; drives can answer such repeated reads much faster.\n"
                    "--idle-ms waits before each timed run, for a drive that was idle.\n"
+                   "--blockdev-stat reads the named statistics file around each timed\n"
+                   "run and reports the read requests and bytes that the device\n"
+                   "completed; other readers of the same device are counted too.\n"
                    "--pace-gib-s with --pace-seconds runs one path as a stream of\n"
                    "restores at an offered rate of useful bytes and reports the\n"
                    "achieved rate and the time of each restore from its due time.\n"
@@ -342,6 +348,7 @@ Config parse(int argc, char **argv) {
       if (end != value.size()) throw std::runtime_error("invalid pace rate");
     }
     else if (key == "--directory") c.directory = value;
+    else if (key == "--blockdev-stat") c.stat_path = value;
     else if (key == "--selection") c.selection = value;
     else if (key == "--io") c.io = value;
     else if (key == "--dest") c.dest = value;
@@ -394,6 +401,8 @@ Config parse(int argc, char **argv) {
     throw std::runtime_error("--reuse-blocks applies to --direct only");
   if (c.spoil % alignment || c.spoil > max_bytes)
     throw std::runtime_error("spoil bytes must be a multiple of 4096 and at most 2 GiB");
+  if (!c.stat_path.empty() && c.memory)
+    throw std::runtime_error("--blockdev-stat applies to file reads");
   if (c.idle_ms > 10000 || (c.idle_ms && c.memory))
     throw std::runtime_error("idle time is at most 10000 ms and applies to file reads");
   if (c.pace_path != "descriptor" && c.pace_path != "staged" && c.pace_path != "block")
@@ -493,6 +502,9 @@ struct Sample {
   uint64_t checksum = 0;
   uint64_t selected = 0;
   uint64_t touched = 0;
+  // Read requests and bytes that the block device completed, if asked.
+  int64_t device_reads = -1;
+  int64_t device_bytes = -1;
   int position = -1;
   int after = -1;
 };
@@ -534,6 +546,21 @@ void read_vector(int fd, std::vector<iovec> &iov, size_t offset, Sample &s) {
       iov[head].iov_len -= remaining;
     }
   }
+}
+
+// The read requests and the 512-byte sectors read, from a block device
+// statistics file (fields 1 and 3).
+bool device_stat(const std::string &path, uint64_t &reads, uint64_t &sectors) {
+  if (path.empty()) return false;
+  FILE *f = std::fopen(path.c_str(), "r");
+  if (!f) fail_errno("open the block device statistics file");
+  unsigned long long r = 0, merged = 0, sec = 0;
+  int got = std::fscanf(f, "%llu %llu %llu", &r, &merged, &sec);
+  std::fclose(f);
+  if (got != 3) throw std::runtime_error("the block device statistics file has an unknown layout");
+  reads = r;
+  sectors = sec;
+  return true;
 }
 
 double cpu_seconds() {
@@ -925,11 +952,17 @@ struct Experiment {
         region_index != std::numeric_limits<size_t>::max() ? region_index * c.bytes
         : c.cold() ? method * c.bytes : 0;
     const auto &work = method == 2 ? p.coarse_runs : p.fine_runs;
+    uint64_t reads_before = 0, sectors_before = 0, reads_after = 0, sectors_after = 0;
+    bool counted = device_stat(c.stat_path, reads_before, sectors_before);
     double cpu_start = cpu_seconds();
     auto start = std::chrono::steady_clock::now();
     if (c.io == "uring") execute_uring(method, work, region, result);
     else execute_sync(method, work, region, result);
     auto end = std::chrono::steady_clock::now();
+    if (counted && device_stat(c.stat_path, reads_after, sectors_after)) {
+      result.device_reads = static_cast<int64_t>(reads_after - reads_before);
+      result.device_bytes = static_cast<int64_t>((sectors_after - sectors_before) * 512);
+    }
     result.wall_ms = std::chrono::duration<double, std::milli>(end - start).count();
     result.cpu_ms = (cpu_seconds() - cpu_start) * 1000;
     return result;
@@ -1162,8 +1195,11 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
                 << ", \"submissions\": " << s.submissions
                 << ", \"descriptors\": " << s.descriptors << ", \"memcpy_calls\": " << s.memcpy_calls
                 << ", \"memcpy_bytes\": " << s.memcpy_bytes
-                << ", \"kernel_launches\": " << s.kernel_launches
-                << ", \"position\": " << s.position << ", \"after\": ";
+                << ", \"kernel_launches\": " << s.kernel_launches;
+      if (s.device_reads >= 0)
+        std::cout << ", \"device_reads\": " << s.device_reads
+                  << ", \"device_bytes\": " << s.device_bytes;
+      std::cout << ", \"position\": " << s.position << ", \"after\": ";
       if (s.after < 0) std::cout << "null";
       else std::cout << "\"" << names[static_cast<size_t>(s.after)] << "\"";
       std::cout << ", \"checksum\": \"" << s.checksum << "\"}";
