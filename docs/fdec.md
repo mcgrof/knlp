@@ -1023,6 +1023,21 @@ separate cartridge test. The cartridge cells cover one model. The rule for
 a new brick asks for two model families, so the cartridge is a candidate
 brick and is not in the matrix.
 
+A second candidate for the same pool now exists. A *store* keeps selected
+cells of the record's own cache and codes them at 8-bit keys and 4-bit
+values, with no training ([cartridges against
+stores](cartridges-vs-stores.html)). On the LongHealth records it builds in
+22 to 78 seconds per record, where a cartridge takes about 5 to 10
+GPU-hours. From half of the cartridge's 16-bit bytes, the accuracy of the
+store is equal to or above the accuracy of the cartridge on the three
+readers that have one: the difference is inconclusive on two of them, and it
+is 10 to 12.5 points in favour of the store on Qwen3-14B. At the coded size
+of the cartridge the comparison is open: on Seed-OSS-36B the cartridge is
+19.8 points ahead of the store with one selector, and the difference from
+the store with another selector is inconclusive. Like the cartridge, the
+store is a candidate and is not in the matrix: no store has been read by a
+reader with int8 weights.
+
 ## What the measurements corrected
 
 Each stricter measurement found an error in an earlier result. Both
