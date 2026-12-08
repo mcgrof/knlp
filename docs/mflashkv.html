@@ -6,7 +6,7 @@
     <meta content="width=device-width, initial-scale=1" name="viewport" />
     <title>MFlashKV: transport, model and parity tests | knlp</title>
     <meta
-      content="MFlashKV serves MiniMax-M4's sparse attention from SSD. On an unchanged reader only its transport applies. This page keeps the earlier estimate as history, splits the question in three, and lists the parity tests a measurement must pass first."
+      content="MFlashKV serves MiniMax-M4's sparse attention from SSD. The model weights are not released and the transport needs hardware this project does not have. This page states what is measured, what is modeled, and which released model fits the comparison."
       name="description"
     />
     <link href="https://knlp.io/mflashkv.html" rel="canonical" />
@@ -634,15 +634,21 @@
         </div>
         <h1>MFlashKV.<br />Is the transport worth it without the model?</h1>
         <p class="lead">
-          <strong
-            >No measured comparison of MFlashKV against a KVzip+ store exists
-            yet.</strong
-          >
-          The MFlashKV row that stood on the
-          <a href="cartridges-vs-stores.html">cartridges-vs-stores page</a>
-          was an estimate from the paper&rsquo;s transfer rates, not a run. It
-          now lives here as history, with its corrections, next to the tests a
-          real comparison has to pass first.
+          <strong>MFlashKV cannot be measured in this project today.</strong>
+          MiniMax-M4&rsquo;s weights are not released. The MFlashKV repository
+          holds the block transport alone, without the trained selection, the
+          index or the planner. The native transport needs a Hopper-class GPU
+          and a RoCEv2 NIC, and no machine in this project has them. Every
+          MFlashKV number on this page is therefore the paper&rsquo;s, or a
+          model built from it, and is labeled so.
+        </p>
+        <p class="lead">
+          Two things are measured here: the parity tests a restored store
+          passes, and the memory a store holds once decoded. One thing is
+          modeled: the restore time per turn at the paper&rsquo;s transfer
+          rates. One thing is proposed: DeepSeek-V4.1-Flash as the released
+          model for the question MFlashKV exists to answer, which a KVzip+
+          store on a dense reader cannot answer.
         </p>
         <p class="intro">
           MFlashKV is three things. A <strong>block transport</strong>: GPU
@@ -655,8 +661,8 @@
           a time.
         </p>
         <p class="scope">
-          One reader so far, Qwen3-14B, modeled only · No GPU run · Parity
-          tests run on a CPU today
+          No MFlashKV run · Parity and decoded memory measured on real
+          Qwen3-14B and gpt-oss-20b stores · Restore time modeled
         </p>
         <div class="summary">
           <div>
@@ -684,7 +690,8 @@
       </header>
       <nav aria-label="On this page" class="subnav">
         <a href="#what-it-is">What it is</a
-        ><a href="#modeled">The earlier estimate</a
+        ><a href="#compare">Which model</a
+        ><a href="#modeled">Modeled restore</a
         ><a href="#questions">Three questions</a
         ><a href="#parity">Parity tests</a
         ><a href="#rules">Decision rules</a
@@ -735,15 +742,95 @@
           MFlashKV and a store meet on an unchanged reader.
         </p>
       </section>
-      <section id="modeled">
-        <h2>The earlier estimate, kept as history.</h2>
+      <section id="compare">
+        <h2>Which model the comparison needs.</h2>
         <p class="intro">
-          This table stood on the cartridges-vs-stores page from December 7,
-          2026. The rates are the paper&rsquo;s measured transport rates,
-          about 115 GB/s over eight remote SSDs and 14.6 GB/s over one,
-          applied to this project&rsquo;s own byte counts. Nothing in it was
-          run. The accuracies are the measured LongHealth panel scores over
-          four patient records and 80 questions; the sizes are patient 01.
+          MFlashKV exists for one workload: a model whose attention names the
+          cache blocks it will read before it reads them, so the blocks can
+          be fetched from SSD during decode. KVzip and the KVzip+ store do not
+          give a reader that property. They select rows once after prefill,
+          and the dense reader then attends to every retained row at every
+          step. A store meets MFlashKV at one point only: the restore of a
+          session&rsquo;s cache between turns. The store rows on this page
+          answer that restore question and nothing else.
+        </p>
+        <p>
+          The decode-time fetch question needs a released model with a learned
+          index. MiniMax-M4 is not released. DeepSeek-V4.1-Flash is. Its
+          weights were published on Hugging Face in September 2026 with a
+          weight update on October 17, 2026. It is a 552B-parameter
+          mixture-of-experts model with 16B parameters active per decode
+          token. Its attention, Compressed Sparse Attention 2, keeps one
+          global key-value cache of 890 bytes per token across all layers,
+          stored as 4-bit values with cross-layer reuse. Its indexer, carried
+          over from DeepSeek-V3.2-Exp, first narrows each query to 2,048
+          candidate blocks of 8 tokens and then keeps the 512 best entries.
+          The 512 entries a step reads are known before the attention that
+          reads them, which is the property the fetch test needs.
+        </p>
+        <div aria-label="Models for the two questions" class="table-scroll" role="region" tabindex="0">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Question</th>
+                <th scope="col">Model</th>
+                <th scope="col">Why</th>
+                <th scope="col">Hardware</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Restore between turns</th><td>Qwen3-14B, whole cache and KVzip+ store</td><td>Dense reader; the transport moves bytes it cannot change</td><td>One 48 GB GPU, local</td></tr>
+              <tr><th scope="row">Fetch during decode</th><td>DeepSeek-V4.1-Flash</td><td>Released weights; indexer names 512 entries per query before attention</td><td>Eight-GPU Hopper node; 511 GB of weights, 614 GB memory floor</td></tr>
+              <tr><th scope="row">Fetch during decode, as published</th><td>MiniMax-M4</td><td>The paper&rsquo;s model; indexer runs two layers ahead</td><td>Weights not released</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="finding">
+          DeepSeek-V4.1-Flash is the comparison model for the fetch question.
+          It is a stand-in, and three differences from M4 are stated before
+          any run.
+        </p>
+        <details open>
+          <summary>Differences from the paper&rsquo;s model</summary>
+          <p>
+            <strong>Selection timing.</strong> M4&rsquo;s indexer picks blocks
+            two layers before the attention that reads them, which gives the
+            fetch two layers of compute to hide behind. V4.1-Flash selects in
+            the layer that reads. On V4.1-Flash a fetch from SSD sits on that
+            layer&rsquo;s path unless the serving stack prefetches by another
+            rule, and the test measures that cost rather than assuming it
+            away.
+          </p>
+          <p>
+            <strong>Cache size.</strong> At 890 bytes per token a one-million
+            token session holds under 1 GB of global cache, and a decode step
+            reads about 456 KB for its 512 entries, computed from the
+            per-token figure. The pressure MFlashKV relieves on M4 is a
+            many-session pressure on V4.1-Flash: one thousand long sessions
+            hold about 890 GB. The fetch test is therefore a session-capacity
+            test at a fixed GPU-memory cap, not a one-session test.
+          </p>
+          <p>
+            <strong>Block shape.</strong> M4 fetches 128 blocks of 16 tokens.
+            V4.1-Flash selects 512 entries out of candidate blocks of 8. The
+            4 KiB read that the transport issues holds about four tokens of
+            V4.1-Flash cache. Read amplification is measured per step, not
+            taken from the paper.
+          </p>
+        </details>
+      </section>
+      <section id="modeled">
+        <h2>Modeled restore time per turn.</h2>
+        <p class="intro">
+          Nothing in this table was run through MFlashKV. The restore times
+          divide each representation&rsquo;s file bytes by the paper&rsquo;s
+          measured transport rates, about 115 GB/s over eight remote SSDs and
+          14.6 GB/s over one. The accuracies are the measured LongHealth panel
+          scores over four patient records and 80 questions. The bytes are
+          patient 01: the file bytes are what the transport moves, the reader
+          memory is what the GPU holds while decoding. The store&rsquo;s
+          reader memory is measured below; the whole record and the cartridge
+          are dense 16-bit rows, so their file and reader bytes are the same.
         </p>
         <div aria-label="Modeled restore cost per turn on Qwen3-14B" class="table-scroll" role="region" tabindex="0">
           <table>
@@ -751,32 +838,30 @@
               <tr>
                 <th scope="col">Qwen3-14B, patient 01</th>
                 <th scope="col">Accuracy</th>
-                <th scope="col">Packed bytes in the file</th>
-                <th scope="col">Restore per turn, 8 remote SSDs / 1 SSD</th>
+                <th scope="col">File bytes</th>
+                <th scope="col">Reader memory</th>
+                <th scope="col">Modeled restore, 8 remote SSDs / 1 SSD</th>
               </tr>
             </thead>
             <tbody>
-              <tr><th scope="row">Whole record, prefilled</th><td>87.3%</td><td>2.01 GB</td><td>prefill, 0.5 to 0.9 s on one H100</td></tr>
-              <tr><th scope="row">Whole record on SSD, MFlashKV transport</th><td>87.3%</td><td>2.01 GB</td><td>17 ms / 138 ms</td></tr>
-              <tr><th scope="row">KVzip+ store · K8/V4 · 77% budget, on SSD</th><td>87.1%</td><td>77.5 MB</td><td>0.7 ms / 5.3 ms</td></tr>
-              <tr><th scope="row">Cartridge · K16/V16, on SSD</th><td>75.2%</td><td>100.8 MB</td><td>0.9 ms / 6.9 ms</td></tr>
+              <tr><th scope="row">Whole record, prefilled</th><td>87.3%</td><td>none</td><td>2,011 MB</td><td>prefill, 0.5 to 0.9 s on one H100</td></tr>
+              <tr><th scope="row">Whole record on SSD, MFlashKV transport</th><td>87.3%</td><td>2,011 MB</td><td>2,011 MB</td><td>17 ms / 138 ms</td></tr>
+              <tr><th scope="row">KVzip+ store · K8/V4 · 77% budget, on SSD</th><td>87.1%</td><td>76.2 MB</td><td>809.5 MB</td><td>0.7 ms / 5.2 ms, plus decode</td></tr>
+              <tr><th scope="row">Cartridge · K16/V16, on SSD</th><td>75.2%</td><td>100.8 MB</td><td>100.8 MB</td><td>0.9 ms / 6.9 ms</td></tr>
             </tbody>
           </table>
         </div>
         <p class="finding">
-          Four corrections govern what this table may be used for.
+          Four rules govern what this table may be used for.
         </p>
         <details open>
-          <summary>The corrections</summary>
+          <summary>How to read the table</summary>
           <p>
-            <strong>Packed bytes are not GPU memory.</strong> The earlier
-            column was titled &ldquo;in GPU memory while decoding&rdquo;. The
-            77.5 MB is the store&rsquo;s file. The loader decodes the 8-bit
-            keys and 4-bit values to the reader&rsquo;s 16-bit dtype and pads
-            every head to the longest head of its layer, so the store holds
-            more memory than its file once decoded. How much is a measurement
-            the parity tests below report; the whole-record row and the
-            cartridge row are 16-bit already and expand only by padding.
+            <strong>File bytes are not GPU memory.</strong> The loader widens
+            the store&rsquo;s 8-bit keys and 4-bit values to the reader&rsquo;s
+            16-bit dtype and pads every head to the longest head of its layer.
+            The 76.2 MB file is 809.5 MB in reader memory. The time to decode
+            it is not in the table and is not measured.
           </p>
           <p>
             <strong>87.1% against 87.3% is not equivalence.</strong> The
@@ -786,20 +871,18 @@
             estimates on four records, nothing stronger.
           </p>
           <p>
-            <strong>The per-layer window was counted for one record.</strong>
-            The earlier text set one record&rsquo;s per-layer bytes against the
-            compute window of a batch of eight. A batch of eight distinct
-            sessions reads eight times the blocks unless the runtime truly
-            shares them. The window arithmetic must sum the missing blocks over
-            every active session after real deduplication.
+            <strong>Per-layer traffic sums over sessions.</strong> A batch of
+            eight distinct sessions reads eight times the blocks unless the
+            runtime shares them. Any window arithmetic sums the missing blocks
+            over every active session after real deduplication, never one
+            record against a batch&rsquo;s compute window.
           </p>
           <p>
-            <strong>Restore and active offload are different.</strong>
+            <strong>Restore and active offload are different workloads.</strong>
             Restoring once per turn, then decoding from GPU memory, keeps the
-            active cache resident. Fetching layer blocks during every decode
-            step is what the paper does on its own model, with a different
-            traffic and scheduling cost. The earlier text mixed the two in one
-            paragraph.
+            active cache resident. Fetching blocks during every decode step is
+            what the paper does on its own model, with its own traffic and
+            scheduling cost. This table models the first only.
           </p>
         </details>
       </section>
@@ -968,14 +1051,13 @@ python -m research.kv_compactor.parity STORE.safetensors --model Qwen/Qwen3-14B 
           written bytes and decoded bit for bit to the resident tensors.
           Three patient 01 stores then continued the real reader, with its
           experts widened to 16 bits on the CPU: identical greedy tokens and
-          a logit difference of exactly zero. The Qwen3-14B stores behind the
-          historical table above were not kept after their run, so the
-          patient 01 stores were rebuilt with the same command, model
-          revision and inputs on a 48 GB GPU, and checked the same way,
-          with the real Qwen3-14B reader for the continuation: five of five
-          pass. The memory column is the new number. The decoded store is
-          1.7 to 5.3 times the packed file on gpt-oss-20b and 9.8 to 11.9
-          times on Qwen3-14B.
+          a logit difference of exactly zero. The Qwen3-14B patient 01 stores
+          are rebuilt from the same command, model revision and inputs on a
+          48 GB GPU; the files from the quality run were not kept. They were
+          checked the same way, with the real Qwen3-14B reader for the
+          continuation: five of five pass. The decoded store is 1.7 to 5.3
+          times the packed file on gpt-oss-20b and 9.8 to 11.9 times on
+          Qwen3-14B.
         </p>
         <div aria-label="Packed and decoded bytes of real gpt-oss-20b stores" class="table-scroll" role="region" tabindex="0">
           <table>
@@ -1009,17 +1091,16 @@ python -m research.kv_compactor.parity STORE.safetensors --model Qwen/Qwen3-14B 
           head of its layer and adds the template and window rows. Two
           factors multiply on Qwen3-14B: the 8-bit keys and 4-bit values
           widen about 2.7 times, and the kept cells spread so unevenly over
-          the 8 heads of each layer that padding adds 4.4 times more. So the
-          77.5 MB figure in the historical table is 809.5 MB in reader
-          memory, 40 percent of the 2,011 MB whole-record cache rather than
-          4 percent, and the store saves 2.5 times the memory in this
-          loader, not 26. The padding is the loader&rsquo;s dense row layout,
+          the 8 heads of each layer that padding adds 4.4 times more. The 77%
+          store, 76.2 MB in its file, holds 809.5 MB in reader memory: 40
+          percent of the 2,011 MB whole-record cache, not 4 percent. In this
+          loader the store saves 2.5 times the memory, not 26. The padding
+          is the loader&rsquo;s dense row layout,
           not the selection: a ragged per-head layout would hold the same
           360,000 cells in about 184 MB at 16 bits. The gpt-oss-20b stores
-          expand about 4 times for the same reasons in smaller measure. On
-          both readers the first rebuild attempt matters less than this
-          number: a serving comparison that charges the store its packed
-          bytes undercounts its memory by an order of magnitude.
+          expand about 4 times for the same reasons in smaller measure. A
+          serving comparison that charges a store its file bytes undercounts
+          its memory by an order of magnitude.
         </p>
         <div class="note">
           <p>
@@ -1096,10 +1177,12 @@ python -m research.kv_compactor.parity STORE.safetensors --model Qwen/Qwen3-14B 
           runs only on a disposable SSD whose namespaces are all offline and
           whose identity was verified by hand. Local io_uring and DMA-BUF
           measurements can guide the decision, but they are not measurements
-          of MFlashKV. Status on December 8, 2026: no run, no rental, no
-          model download. The next step is the one that costs nothing: audit
-          the saved stores and the loader, recount the earlier quality
-          intervals, and run the parity module on the real patient stores.
+          of MFlashKV. Status on December 8, 2026: no MFlashKV run and no
+          rental. The parity tests and the decoded-memory measurement are
+          done. The next step is the fetch test on DeepSeek-V4.1-Flash: name
+          the eight-GPU node, take its capability receipt by live
+          inspection, and write the decision rule for fetch bytes per step
+          and sessions per GPU-memory cap before the first run.
         </p>
       </section>
       <section id="related">
@@ -1111,7 +1194,9 @@ python -m research.kv_compactor.parity STORE.safetensors --model Qwen/Qwen3-14B 
           ><a href="https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf">MFlashKV technical report</a
           ><a href="https://arxiv.org/abs/2612.07395">MSA2 sparse attention</a
           ><a href="https://github.com/MiniMax-AI/MiniMax-M4">MiniMax-M4</a
-          ><a href="https://arxiv.org/abs/2505.23416">KVzip</a>
+          ><a href="https://arxiv.org/abs/2505.23416">KVzip</a
+          ><a href="https://arxiv.org/abs/2609.19969">DeepSeek-V4.1-Flash report</a
+          ><a href="https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash">DeepSeek-V4.1-Flash serving recipe</a>
         </div>
       </section>
       <footer>
