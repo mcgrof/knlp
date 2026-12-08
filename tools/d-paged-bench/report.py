@@ -426,11 +426,144 @@ def _trend_chart(axis, cases):
     return "".join(parts)
 
 
+def _sweep_chart(sweep):
+    """Median time of the three paths against one swept setting.
+
+    Both axes are logarithmic: the question is the ratio between the paths
+    and where it reverses, not an area. Every plotted value is in the table.
+    """
+    rows = [row for row in sweep.get("rows", []) if numeric(row.get("x"))]
+    points = {
+        policy: [
+            (float(row["x"]), float(row[path]["ms"]))
+            for row in rows
+            if isinstance(row.get(path), dict)
+            and numeric(row[path].get("ms"))
+            and row[path]["ms"] > 0
+        ]
+        for path, policy in NATIVE_POLICIES.items()
+    }
+    xs = sorted({x for series in points.values() for x, _ in series})
+    ys = [y for series in points.values() for _, y in series]
+    if len(xs) < 2 or min(xs) <= 0 or not ys:
+        return ""
+    width, height, left, right, top, bottom = 720, 300, 76, 24, 25, 55
+    low, high = math.log10(min(ys)), math.log10(max(ys))
+    low, high = low - 0.08 * (high - low + 0.2), high + 0.08 * (high - low + 0.2)
+    xmin, xmax = math.log2(xs[0]), math.log2(xs[-1])
+    xcoord = lambda x: left + (math.log2(x) - xmin) / (xmax - xmin) * (
+        width - left - right
+    )
+    ycoord = (
+        lambda y: height
+        - bottom
+        - (math.log10(y) - low) / (high - low) * (height - top - bottom)
+    )
+    x_label = sweep.get("x_label", "Setting")
+    title = sweep.get("title", "Measured sweep")
+    parts = [
+        f'<figure class="chart trend"><figcaption><strong>{esc(title)}</strong></figcaption>',
+        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="Median time against {esc(x_label)}, {esc(title)}"><title>Median time against {esc(x_label)}: {esc(title)}</title>',
+    ]
+    ticks = [
+        m * 10**e
+        for e in range(math.floor(low) - 1, math.ceil(high) + 1)
+        for m in (1, 2, 5)
+        if low <= math.log10(m * 10**e) <= high
+    ]
+    for y in ticks:
+        pixel = ycoord(y)
+        parts.append(
+            f'<line x1="{left}" x2="{width-right}" y1="{pixel:.3f}" y2="{pixel:.3f}" class="grid"/><text x="{left-9}" y="{pixel+4:.3f}" class="tick" text-anchor="end">{esc(number(y))}</text>'
+        )
+    for x in xs:
+        parts.append(
+            f'<text x="{xcoord(x):.3f}" y="{height-bottom+21}" class="tick" text-anchor="middle">{esc(number(x))}</text>'
+        )
+    for policy, _, label, color in POLICIES:
+        series = sorted(points.get(policy, []))
+        if len(series) > 1:
+            coordinates = " ".join(
+                f"{xcoord(a):.3f},{ycoord(b):.3f}" for a, b in series
+            )
+            parts.append(
+                f'<polyline points="{coordinates}" stroke="{color}" stroke-width="2" fill="none"/>'
+            )
+        for x, y in series:
+            parts.append(
+                f'<circle cx="{xcoord(x):.3f}" cy="{ycoord(y):.3f}" r="4" fill="{color}" stroke="var(--panel)" stroke-width="2"><title>{esc(label)}: {esc(x_label)} {esc(number(x))}, {esc(number(y))} ms</title></circle>'
+            )
+    parts.append(
+        f'<text x="{left}" y="14" class="tick">Median time · ms · log scale</text><text x="{(width+left-right)/2}" y="{height-6}" class="tick" text-anchor="middle">{esc(x_label)} · log scale</text></svg>'
+    )
+    if sweep.get("note"):
+        parts.append(f'<p class="caption">{esc(sweep["note"])}</p>')
+    parts.append("</figure>")
+    return "".join(parts)
+
+
+def _sweep_table(sweep):
+    x_label = sweep.get("x_label", "Setting")
+    parts = [
+        f'<div class="table-scroll"><table><caption>{esc(sweep.get("title", "Measured sweep"))}: median time in ms, with the range of the per-seed medians, and the reads and bytes of one repetition</caption><thead><tr><th scope="col">{esc(x_label)}</th>'
+    ]
+    for policy, numeral, label, _ in POLICIES:
+        parts.append(f'<th scope="col" class="{policy}">{numeral}. {esc(label)}</th>')
+    parts.append(
+        '<th scope="col">Reads, paths 1 / 2 / 3</th><th scope="col">Bytes read, paths 1 and 2 / path 3</th></tr></thead><tbody>'
+    )
+    for row in sweep.get("rows", []):
+        cells = [row.get(path) or {} for path in NATIVE_POLICIES]
+        times = [c.get("ms") for c in cells if numeric(c.get("ms"))]
+        best = min(times) if times else None
+        parts.append(f'<tr><th scope="row">{esc(number(row.get("x")))}</th>')
+        for cell in cells:
+            if not numeric(cell.get("ms")):
+                parts.append("<td>—</td>")
+                continue
+            text = number(cell["ms"])
+            if numeric(cell.get("lo")) and numeric(cell.get("hi")):
+                text += f' ({number(cell["lo"])} to {number(cell["hi"])})'
+            if cell["ms"] == best:
+                text = f"<strong>{esc(text)}</strong>"
+            else:
+                text = esc(text)
+            parts.append(f"<td>{text}</td>")
+        reads = " / ".join(number(c.get("reads")) for c in cells)
+        volume = (
+            f'{byte_size(cells[0].get("bytes"))} / {byte_size(cells[2].get("bytes"))}'
+        )
+        parts.append(f"<td>{esc(reads)}</td><td>{esc(volume)}</td></tr>")
+    parts.append("</tbody></table></div>")
+    return "".join(parts)
+
+
+def _sweep_section(sweeps):
+    """Measured sweeps pooled from native replay results outside this tool."""
+    if not sweeps:
+        return ""
+    parts = [
+        '<section id="measured"><span class="eyebrow">Measured · every selected byte checked</span><h2>Measured sweeps</h2><p>Each point is the median over the seeds of the median time of one replay cell. The three paths move the same selected bytes. The fastest path of each row is in bold. A range is the spread of the per-seed medians, not a confidence interval.</p><div class="legend">'
+    ]
+    for _, numeral, label, color in POLICIES:
+        parts.append(
+            f'<span><i style="background:{color}"></i>{numeral}. {esc(label)}</span>'
+        )
+    parts.append("</div>")
+    for sweep in sweeps:
+        if not isinstance(sweep, dict):
+            continue
+        parts.append(_sweep_chart(sweep))
+        parts.append(_sweep_table(sweep))
+    parts.append("</section>")
+    return "".join(parts)
+
+
 def _native_section(native):
     if not native:
         return '<section id="cpu"><h2>CPU measurements</h2><p>No local CPU replay results were included in this report. The figures above remain projections.</p></section>'
     parts = [
-        '<section id="cpu"><span class="eyebrow">Measured locally · no GPU</span><h2>CPU replay results</h2><p>These runs execute host-memory copies or regular-file reads. They check every selected byte. The staged path scatters on the CPU; it does not measure a GPU kernel. POSIX calls are not NVMe commands.</p>'
+        '<section id="cpu"><span class="eyebrow">Measured locally</span><h2>Replay results</h2><p>These runs execute host-memory copies or regular-file reads. They check every selected byte. With a host destination the staged path scatters on the CPU; it does not measure a GPU kernel. A run marked DMA-BUF reads with io_uring straight into a registered buffer; with GPU memory its staged path scatters on the GPU. Reads submitted are not NVMe commands.</p>'
     ]
     for index, entry in enumerate(native):
         run = entry.get("result", entry) if isinstance(entry, dict) else {}
@@ -442,12 +575,19 @@ def _native_section(native):
             "direct": "Direct regular-file reads",
             "memory": "Host-memory copies",
         }
-        headline = (
-            entry.get("name")
-            or f"{mode_labels.get(mode, mode)} · {config.get('selection', 'unspecified')} selection"
+        destinations = {
+            "dmabuf-heap": "DMA-BUF in host memory",
+            "dmabuf-gpu": "DMA-BUF in GPU memory",
+        }
+        destination = destinations.get(run.get("destination"))
+        headline = entry.get(
+            "name"
+        ) or f"{mode_labels.get(mode, mode)} · {config.get('selection', 'unspecified')} selection" + (
+            f" · {destination}" if destination else ""
         )
+        io = "io_uring" if run.get("io") == "uring" else "one read at a time"
         parts.append(
-            f'<article class="native-run"><h3>{esc(headline)}</h3><div class="chips"><span>{esc(byte_size(config.get("bytes")))} dataset</span><span>{esc(byte_size(config.get("fragment_bytes")))} fragments</span><span>{esc(byte_size(config.get("block_bytes")))} blocks</span><span>{esc(fraction(config.get("active_fraction")))} selected</span><span>{esc(number(config.get("iterations")))} repetitions</span><span>Queue depth {esc(number(run.get("queue_depth")))}</span><span>{esc(mode_labels.get(mode, mode))}</span><span>Filesystem: {esc(run.get("filesystem_class", "not classified"))}</span></div>'
+            f'<article class="native-run"><h3>{esc(headline)}</h3><div class="chips"><span>{esc(byte_size(config.get("bytes")))} dataset</span><span>{esc(byte_size(config.get("fragment_bytes")))} fragments</span><span>{esc(byte_size(config.get("block_bytes")))} blocks</span><span>{esc(fraction(config.get("active_fraction")))} selected</span><span>{esc(number(config.get("iterations")))} repetitions</span><span>{esc(io)}, queue depth {esc(number(run.get("queue_depth")))}</span><span>{esc(destination or "Host memory destination")}</span><span>{esc(mode_labels.get(mode, mode))}</span><span>Filesystem: {esc(run.get("filesystem_class", "not classified"))}</span></div>'
         )
         if mode == "buffered_warm":
             parts.append(
@@ -457,9 +597,13 @@ def _native_section(native):
             parts.append(
                 '<p class="notice">Cache eviction was requested, not proven. A drop hint does not establish that every read reached the device.</p>'
             )
+        elif mode == "direct" and run.get("read_protocol") == "fresh_blocks":
+            parts.append(
+                '<p class="notice">Direct I/O bypasses the filesystem page cache. Each path read its own copy of the data and each repetition new fragments, after a read of unrelated blocks, so no path gained from blocks that the drive had just read.</p>'
+            )
         elif mode == "direct":
             parts.append(
-                '<p class="notice">Direct I/O bypasses the filesystem page cache. Device caches, controller behavior and the storage medium still need separate measurement.</p>'
+                '<p class="notice">Direct I/O bypasses the filesystem page cache. All paths and repetitions read the same blocks; a drive can answer such repeated reads faster, so the order of the paths can decide this result.</p>'
             )
         rows = {}
         for row in run.get("results", []):
@@ -468,7 +612,14 @@ def _native_section(native):
                 continue
             rows[policy] = dict(row)
             samples = row.get("samples", [])
-            for key in ("syscalls", "descriptors", "memcpy_calls", "memcpy_bytes"):
+            for key in (
+                "syscalls",
+                "submissions",
+                "descriptors",
+                "memcpy_calls",
+                "memcpy_bytes",
+                "kernel_launches",
+            ):
                 values = [sample[key] for sample in samples if numeric(sample.get(key))]
                 rows[policy][key] = median(values) if values else row.get(key)
         parts.append('<div class="chart-grid">')
@@ -480,7 +631,7 @@ def _native_section(native):
                     for key, _, _, _ in POLICIES
                 ],
                 "ms",
-                "Includes descriptor construction and CPU scatter. Selection, buffer clearing and correctness checks are outside timing.",
+                "Includes descriptor construction and the scatter. Selection, buffer clearing and correctness checks are outside timing.",
             )
         )
         parts.append(
@@ -515,19 +666,29 @@ def _native_section(native):
                         "max_wall_ms",
                         lambda x: f"{number(x)} ms" if numeric(x) else "—",
                     ),
-                    ("POSIX calls per repetition (median)", "syscalls", number),
+                    ("Reads submitted per repetition (median)", "submissions", number),
+                    ("System calls per repetition (median)", "syscalls", number),
                     ("Descriptors per repetition (median)", "descriptors", number),
                     ("Host memcpy bytes (median)", "memcpy_bytes", byte_size),
+                    ("GPU kernel launches (median)", "kernel_launches", number),
                     ("Staging allocation", "staging_bytes", byte_size),
                 ),
-                "Measured CPU/POSIX work; no GPU timing is included",
+                (
+                    "Measured reads into GPU memory; the scatter runs on the GPU"
+                    if run.get("gpu_measured")
+                    else "Measured CPU/POSIX work; no GPU timing is included"
+                ),
             )
         )
         correctness = run.get("correctness", "not supplied")
         if correctness == "all_selected_bytes_verified":
             correctness = "all selected bytes matched"
+        control = run.get("repeat_control")
+        repeated = ""
+        if isinstance(control, dict) and control.get("repeated_wall_ms"):
+            repeated = f' Repeat control: the descriptor path took {number(control.get("fresh_wall_ms"))} ms on fresh blocks and {number(median(control["repeated_wall_ms"]))} ms when the same reads followed at once.'
         parts.append(
-            f'<p class="caption">Correctness: {esc(correctness)}. Useful payload: {esc(byte_size(run.get("useful_bytes")))}. The report preserves the observed timing range; a few repetitions do not establish a stable tail-latency estimate.</p></article>'
+            f'<p class="caption">Correctness: {esc(correctness)}. Useful payload: {esc(byte_size(run.get("useful_bytes")))}.{esc(repeated)} The report preserves the observed timing range; a few repetitions do not establish a stable tail-latency estimate.</p></article>'
         )
     parts.append("</section>")
     return "".join(parts)
@@ -549,8 +710,13 @@ def render_report(bundle: dict, title="d-paged-bench") -> str:
     """
     cases = bundle.get("cases", [])
     native = bundle.get("native", [])
-    if not isinstance(cases, list) or not isinstance(native, list):
-        raise ValueError("cases and native must be lists")
+    sweeps = bundle.get("sweeps", [])
+    if (
+        not isinstance(cases, list)
+        or not isinstance(native, list)
+        or not isinstance(sweeps, list)
+    ):
+        raise ValueError("cases, native and sweeps must be lists")
     parts = [
         '<!doctype html><html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -559,9 +725,9 @@ def render_report(bundle: dict, title="d-paged-bench") -> str:
         '<span class="eyebrow">Synthetic KV offload experiments</span>',
         f"<h1>{esc(title)}</h1>",
         '<p class="lead">Find where fragmented copies, staging buffers and contiguous blocks become expensive. The same logical requests pass through three transfer policies, with context size, locality, reuse and arrival timing held under explicit control.</p>',
-        "<p>A GPU is not needed to count bytes, test capacity limits or measure host-side file operations. GPU transfer rates and engine latency still need calibration on real hardware. This report keeps CPU measurements separate from model projections.</p>",
+        "<p>A GPU is not needed to count bytes, test capacity limits or measure host-side file operations. GPU transfer rates and engine latency still need calibration on real hardware. This report keeps measurements separate from model projections.</p>",
         '<div class="overview">',
-        f"<div><b>{len(cases)}</b><span>synthetic scenarios</span></div><div><b>{len(native)}</b><span>local CPU replay cases</span></div><div><b>3</b><span>transfer primitives, not an engine ranking</span></div></div>",
+        f"<div><b>{len(cases)}</b><span>synthetic scenarios</span></div><div><b>{len(native) + len(sweeps)}</b><span>measured replay cases and sweeps</span></div><div><b>3</b><span>transfer primitives, not an engine ranking</span></div></div>",
         '<div class="policies" aria-label="Three transfer primitives">',
     ]
     descriptions = {
@@ -589,8 +755,9 @@ def render_report(bundle: dict, title="d-paged-bench") -> str:
     summary = bundle.get("summary")
     if isinstance(summary, dict) and summary.get("text"):
         parts.append(
-            f'<section id="finding"><span class="eyebrow">Preliminary finding</span><h2>{esc(summary.get("heading", "What this run shows"))}</h2><p class="lead">{esc(summary["text"])}</p><p><a href="#cpu">Measured CPU replay</a> · <a href="#projections">Configured projections</a> · <a href="#trends">Sensitivity sweeps</a></p></section>'
+            f'<section id="finding"><span class="eyebrow">Finding</span><h2>{esc(summary.get("heading", "What this run shows"))}</h2><p class="lead">{esc(summary["text"])}</p><p>{'<a href="#measured">Measured sweeps</a> · ' if sweeps else ""}<a href="#cpu">Replay results</a> · <a href="#projections">Configured projections</a> · <a href="#trends">Sensitivity sweeps</a></p></section>'
         )
+    parts.append(_sweep_section(sweeps))
     if cases:
         parts.append(
             '<section id="projections"><span class="eyebrow">Projection · configured costs</span><h2>Explore the failure boundaries</h2><p>Choose a scenario to compare work counts, modeled latency and memory pressure. Rejected restores stay visible. A shorter projected wait does not establish a faster GPU kernel.</p><div class="select-row"><label for="scenario">Scenario</label><select id="scenario">'
