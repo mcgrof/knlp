@@ -116,7 +116,7 @@ section > p { line-height: 1.75; }
 .solution-set{margin:30px 0}
 .solution{padding:28px 0;border-top:1px solid var(--line)}
 .solution h3{display:flex;align-items:baseline;gap:12px;margin:0 0 14px;font-size:22px;line-height:1.35}
-.solution-num{flex:0 0 30px;display:inline-grid;place-items:center;width:30px;height:30px;border:1px solid var(--cyan);border-radius:50%;font:600 15px var(--mono);color:var(--cyan)}
+.solution-num{flex:0 0 30px;display:inline-grid;place-items:center;width:30px;height:30px;border:1px solid currentColor;border-radius:50%;font:600 15px var(--mono);color:var(--approach-color,var(--cyan))}
 .solution>p{max-width:84ch}
 .solution-figure{margin:22px 0;padding:22px;background:var(--card2);border:1px solid var(--line);border-radius:10px}
 .solution-figure figcaption{font-weight:650;font-size:16px;margin-bottom:20px}
@@ -202,6 +202,16 @@ section > p { line-height: 1.75; }
 @media(max-width:800px){.paging-panels{grid-template-columns:1fr;gap:16px}.paging-panel{padding:18px}.paging-pool{gap:6px}.paging-cell{height:50px}}
 @media(max-width:420px){.paging-ab{padding:16px;scroll-margin-top:130px}.paging-panel{padding:13px}.paging-pool{gap:4px}.paging-cell{height:43px;font-size:11px}.paging-cell small{font-size:7px;left:2px}.paging-counts{gap:8px}.paging-counts strong{font-size:22px}.paging-counts span{font-size:10px}.paging-legend{gap:8px 14px}}
 
+.engine-vllm{--approach-color:var(--cyan)}
+.engine-sglang{--approach-color:var(--violet)}
+.engine-max{--approach-color:var(--amber)}
+.approach-list{list-style:none;padding:0;display:grid;gap:10px;margin:18px 0 24px;max-width:92ch}
+.approach-list li{margin:0}
+.approach-list a{display:flex;align-items:center;gap:14px;padding:14px 16px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--muted);line-height:1.65}
+.approach-list a:hover{border-color:var(--approach-color);text-decoration:none}
+.approach-list strong{color:var(--text)}
+.solution{scroll-margin-top:90px}
+@media(max-width:700px){.approach-list a{padding:12px;gap:12px;align-items:flex-start}.solution{scroll-margin-top:130px}}
 </style>
 </head>
 <body>
@@ -382,12 +392,15 @@ reduce the other.</p>
 
 <section id="designs">
 <h2>Three ways to handle fragmented KV transfers</h2>
-<p>We set out to compare three approaches: batch the copy descriptors,
-move the gather/scatter work onto the GPU, or allocate larger contiguous
-blocks. vLLM, SGLang and MAX provide examples of each. The tests below
-increase context length, concurrent restores, host-memory pressure and
-competing drive traffic to find where each approach helps and what it
-costs.</p>
+<p>We set out to compare three approaches:</p>
+<ol class="approach-list" aria-label="Three engines and their transfer approaches">
+<li class="engine-vllm"><a href="#solution-batch"><span class="solution-num">1</span><span><strong>vLLM — batch the copy descriptors.</strong> Submit many scattered copies in one driver call.</span></a></li>
+<li class="engine-sglang"><a href="#solution-kernel"><span class="solution-num">2</span><span><strong>SGLang — move gather/scatter work onto the GPU.</strong> A GPU kernel walks the pages and moves their data.</span></a></li>
+<li class="engine-max"><a href="#solution-layout"><span class="solution-num">3</span><span><strong>MAX — keep each token block contiguous across layers.</strong> Copy the whole block without per-layer gather/scatter.</span></a></li>
+</ol>
+<p>The tests below increase context length, concurrent restores,
+host-memory pressure and competing drive traffic to find where each
+approach helps and what it costs.</p>
 <p>The sizes below use Qwen3-4B in BF16: 36 layers and 144 KiB of KV per
 token. These techniques overlap in real engines. All three diagrams
 show restores from host memory to the GPU.
@@ -396,7 +409,7 @@ here use host memory between GPU and NVMe; improving the GPU copy does
 not by itself reduce the number of storage operations.</p>
 
 <div id="engine-paths" class="solution-set">
-<article class="solution" id="solution-batch">
+<article class="solution engine-vllm" id="solution-batch">
 <h3><span class="solution-num">1</span> vLLM: submit the scattered copies as a batch</h3>
 <p>The pages stay in their per-layer GPU allocations. vLLM builds a list
 of source and destination ranges and submits the list in one driver call.
@@ -416,7 +429,7 @@ number of descriptors needed for a sequence.</p>
 <p class="solution-detail">In the tested Qwen3-4B layout, one 64-token page has 36 layer segments of 256 KiB and becomes a 9 MiB file. Loads below 28 KiB per segment use a GPU kernel instead. <a href="#copy">Copy measurements</a> · <a href="#page-cost">Page-size costs</a></p>
 </article>
 
-<article class="solution" id="solution-kernel">
+<article class="solution engine-sglang" id="solution-kernel">
 <h3><span class="solution-num">2</span> SGLang: let a GPU kernel walk the pages</h3>
 <p>SGLang's <a href="https://www.sglang.io/blog/hicache">hierarchical cache</a>
 uses a GPU kernel to process many small ranges without submitting a driver
@@ -441,7 +454,7 @@ V data to the host.</p>
 <p class="solution-detail">The 1-token default page contains 144 KiB across all layers. With NIXL it produces two 72 KiB files. The documented 64-token setting produces two 4.5 MiB files. <a href="#copy">Kernel-copy measurements</a> · <a href="#page-per-file">Storage-backend results</a></p>
 </article>
 
-<article class="solution" id="solution-layout">
+<article class="solution engine-max" id="solution-layout">
 <h3><span class="solution-num">3</span> MAX: make the allocation the transfer unit</h3>
 <p>MAX allocates every layer of a token block in one contiguous GPU
 region. It can copy that block directly to one host-buffer row. The
