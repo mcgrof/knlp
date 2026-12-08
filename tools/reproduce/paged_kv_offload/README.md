@@ -431,6 +431,77 @@ page patterns. With `GATHER_DEVICE=cpu` and no GPU, the dispatcher
 test runs through LMCache's CPU context. That checks the test's own
 logic and gives no copy rate of a GPU.
 
+### The size, layout and submission of SGLang's copies
+
+`bench_sglang.py` runs four cells of SGLang 0.5.23's HiCache, named
+by host layout and copy backend: `page_first / kernel` (the default),
+`layer_first / kernel`, `layer_first / direct` and
+`page_first_direct / direct`. The two layer-first cells differ only
+in the backend. The two page-first cells differ in the host layout
+too. The kernel backend moves token rows with a GPU kernel. The
+direct backend of the layer-first layout makes one PyTorch copy for
+each run of tokens that are adjacent in host memory and in the GPU
+pool, for each K or V layer. The direct backend of the
+page-first-direct layout gives the driver one entry for each page,
+layer and K or V in a batched call, and does not join adjacent
+pages. It makes one copy for each entry instead when the build, the
+driver, the runtime or the stream does not allow the batched call.
+
+The placement of the sequence's pages in the GPU pool decides how
+long those runs are. `GATHER_PATTERNS` names the placements of a
+run: `contiguous` (adjacent pages), `clustered` (runs of
+`GATHER_CLUSTER_PAGES` adjacent pages, 8 unless set, at random
+places) and `scattered`. The default is `contiguous,scattered`.
+`GATHER_SEEDS` repeats the clustered and the scattered placement
+with each seed of a list:
+
+```
+GATHER_TRIALS=20 GATHER_PATTERNS=contiguous,clustered,scattered \
+GATHER_SEEDS=1,7,19,41,97 GATHER_CELLS_sglang=1,16,64,128 \
+PKV_OUT=$OUT/copy-sglang ./gather/run_gather.sh sglang
+```
+
+`GATHER_HEADS=1 GATHER_SEQ_TOKENS=81920` runs the same cells with
+the row size of one KV head and the same volume. That is the size
+of a copy on one GPU of an 8-way split, on one GPU; it is not a run
+on 8 GPUs. `GATHER_SGLANG_COMBOS=layer_first/direct` limits a run to
+the cells it names, and `GATHER_CELL_BUDGET_S` ends a slow cell: it
+starts no new seed after that many seconds and writes a skipped line
+for each seed it left out.
+
+Each line is one cell, placement, seed and direction. It gives the
+time of the transfer alone with the indices prepared before, the
+time until the calls returned, the time between two GPU events on
+the transfer stream, the time of the controller's index preparation
+alone, and the time of preparation and transfer in one span. For the
+direct cells the time until the calls returned holds the walk over
+the indices, the building of the copy entries and their submission;
+SGLang's code does not expose these apart. A line also gives the
+copy entries that the index lists imply by the rules of SGLang's
+source: their number, the smallest, median, 95th percentile and
+largest size, a histogram by size class, the number of batched
+calls, and the run lengths, with K and V counted apart as SGLang
+moves them. It says whether the batched driver copy can run, and
+names the fallback and its reason when not. It lists the SGLang
+functions that the host pool called, the streams, the time to build
+the two pools, the pinned host memory, the GPU staging buffer of the
+staged store, and the GPU memory that one transfer allocated.
+
+Outside the timed part every GPU token row and every host row has a
+fill value of its own. The test compares every byte of the sequence
+after a store and after a load, and checks that all other host rows
+and GPU rows did not change. A check that fails marks the line. A
+last pass for each cell, not timed, runs a store and a load of the
+first `GATHER_PROFILE_PAGES` pages (64 unless set) under
+`torch.profiler` and writes one line for each direction with the
+CUDA calls of the calling thread and the driver-copy and kernel
+records of the GPU. That tells a driver copy from a kernel launch.
+It does not tell which unit of the GPU carried out a driver copy,
+and one record is not one transfer on the bus. The same line gives
+the time of SGLang's copy functions on the calling thread and the
+time inside the CUDA calls; the difference is the walk over the
+indices and the building of the entries, as the profiler slows them.
+
 ## A raw drive read straight into GPU memory
 
 The tools in [`smallobj/`](smallobj/) test the drive side of a path

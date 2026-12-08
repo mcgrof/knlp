@@ -11,7 +11,10 @@
 # GATHER_SEED sets the scattered pages of every test. The lmcache test
 # also reads GATHER_LMCACHE_TESTS, GATHER_LMCACHE_CASES,
 # GATHER_DISPATCH_CELLS and GATHER_SEEDS; bench_lmcache.py describes
-# them.
+# them. The sglang test also reads GATHER_SEEDS, GATHER_SGLANG_COMBOS,
+# GATHER_CELL_BUDGET_S and GATHER_PROFILE_PAGES; bench_sglang.py
+# describes them. GATHER_PATTERNS and GATHER_CLUSTER_PAGES set the
+# page placements; gcommon.py describes them.
 set -u
 OUT=${PKV_OUT:?set PKV_OUT to the output directory of this run}
 H=$(cd "$(dirname "$0")" && pwd)
