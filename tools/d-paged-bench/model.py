@@ -998,6 +998,7 @@ ASSUMPTIONS = [
     "Active fraction selects pages to RESTORE. It does not claim sparse attention frees inactive KV or reduces the full allocated cache footprint.",
     "Host LRU stores per-session prefix objects; complete prefix objects survive append-only growth. Epoch changes invalidate them, partial tails and fixed state change as the context grows. No cross-session shared-prefix deduplication is modeled.",
     "Host cache and staging budgets are separate. Cache hits stay pinned until copy completion. Whole restore misses reserve staging until completion; an oversized restore is rejected. Streaming within a restore is not modeled.",
+    "A restore counts as done when its last byte is copied. An engine that starts attention on the first layers while later layers still load can answer earlier than this model says; that overlap with inference is not modeled for any path.",
     "Arrivals are open-loop and do not slow when restores queue. Output and fresh tool-result growth are separate inputs. Tool and user waits are separate independent distributions, not a measured joint trace.",
     "Prefetch notice defaults to zero. Positive notice is an assumed/oracle look-ahead capped by the idle gap. Idle time alone does not provide that notice.",
     "Only restore reads and copies are modeled. Initial offload, writes, writeback, computation/recomputation, attention quality, prefix lookup, page migration, network transfer and persistence are not modeled. No complete offload-hiding claim follows from these results.",
