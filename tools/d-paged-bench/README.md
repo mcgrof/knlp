@@ -126,6 +126,21 @@ time, a path that issues fewer and larger reads can win although it
 reads ten times the bytes; with enough reads in flight the order of the
 paths reverses. The serving engines do not read one piece at a time.
 
+### A stream of restores at an offered rate
+
+`--pace-gib-s R --pace-seconds T` turns one path into a load: restores
+of the cell's selection arrive at R GiB/s of useful bytes for T
+seconds (`--pace-path descriptor`, `staged` or `block`). Arrivals are
+open loop. A restore is due at its time whether or not the one before
+it is done, and its time counts from when it was due, so a path that
+cannot keep up shows a growing delay and an achieved rate below the
+offered one. The file holds `--pace-regions` copies of the data, read
+in turn. The first and the last restore are byte checked. The output
+gives the achieved rate, the quantiles of the time from due, and one
+entry per restore. This mode makes restore traffic beside another
+workload on the same drive or GPU; it measures nothing about that
+workload itself.
+
 ### DMA-BUF destinations
 
 `--dest dmabuf-heap` and `--dest dmabuf-gpu` register one DMA-BUF with

@@ -249,8 +249,51 @@ class NativeReplayTests(unittest.TestCase):
         self.assertEqual(reused["config"]["file_regions"], 1)
         self.assertNotIn("repeat_control", reused)
 
+    def test_paced_stream_reports_offered_and_achieved_rates(self):
+        with tempfile.TemporaryDirectory(prefix="d-paged-data-test-") as directory:
+            result = subprocess.run(
+                [
+                    str(self.binary),
+                    "--bytes",
+                    "1048576",
+                    "--active-fraction",
+                    "0.25",
+                    "--directory",
+                    directory,
+                    "--pace-gib-s",
+                    "0.0625",
+                    "--pace-seconds",
+                    "1",
+                    "--pace-path",
+                    "block",
+                    "--pace-regions",
+                    "4",
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        data = json.loads(result.stdout)
+        self.assertEqual(data["measurement_kind"], "paced_replay")
+        self.assertEqual(data["path"], "block_contiguous")
+        self.assertEqual(data["correctness"], "first_and_last_restore_verified")
+        self.assertEqual(data["useful_bytes_per_restore"], 262144)
+        paced = data["paced"]
+        # 0.0625 GiB/s of 256 KiB restores: one every 3.90625 ms for 1 s.
+        self.assertEqual(paced["restores_due"], 256)
+        self.assertEqual(paced["restores_served"], 256)
+        self.assertEqual(len(data["restores"]), 256)
+        self.assertLessEqual(paced["achieved_gib_s"], 0.0625)
+        self.assertGreater(paced["achieved_gib_s"], 0.05)
+        self.assertGreaterEqual(paced["time_from_due_ms"]["p50"], 0)
+
     def test_invalid_options_fail_without_fallback(self):
         for args in [
+            ["--pace-gib-s", "1"],
+            ["--pace-seconds", "2"],
+            ["--pace-gib-s", "1", "--pace-seconds", "2", "--memory"],
+            ["--pace-gib-s", "1", "--pace-seconds", "2", "--pace-path", "all"],
             ["--queue-depth", "4"],
             ["--io", "uring", "--memory"],
             ["--dest", "dmabuf-heap"],

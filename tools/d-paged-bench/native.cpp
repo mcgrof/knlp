@@ -198,10 +198,16 @@ struct Config {
   bool reuse_blocks = false;
   size_t spoil = 32 * 1024 * 1024;
   size_t idle_ms = 0;
+  // Paced mode: restores of one path at an offered rate for a set time.
+  double pace_gib_s = 0;
+  size_t pace_seconds = 0;
+  size_t pace_regions = 8;
+  std::string pace_path = "descriptor";
+  bool paced() const { return pace_seconds > 0; }
   // Direct reads use fresh blocks for every timed run unless told otherwise.
   bool cold() const { return direct && !reuse_blocks; }
   bool dmabuf() const { return dest != "host"; }
-  size_t regions() const { return cold() ? 3 : 1; }
+  size_t regions() const { return paced() ? pace_regions : cold() ? 3 : 1; }
 };
 
 [[noreturn]] void fail_errno(const std::string &what) {
@@ -287,6 +293,8 @@ Config parse(int argc, char **argv) {
                    "  [--direct | --drop-cache-hint | --memory]\n"
                    "  [--order random|rotate] [--reuse-blocks] [--spoil-bytes N]\n"
                    "  [--idle-ms N]\n"
+                   "  [--pace-gib-s R --pace-seconds T [--pace-path descriptor|staged|block]\n"
+                   "   [--pace-regions N]]\n"
                    "  [--io sync|uring] [--queue-depth N]\n"
                    "  [--dest host|dmabuf-heap|dmabuf-gpu]\n"
                    "  [--descriptor-reads vector|single] [--gpu-scatter kernel|memcpy]\n"
@@ -300,6 +308,9 @@ Config parse(int argc, char **argv) {
                    "just before. --reuse-blocks restores one shared copy and one\n"
                    "selection; drives can answer such repeated reads much faster.\n"
                    "--idle-ms waits before each timed run, for a drive that was idle.\n"
+                   "--pace-gib-s with --pace-seconds runs one path as a stream of\n"
+                   "restores at an offered rate of useful bytes and reports the\n"
+                   "achieved rate and the time of each restore from its due time.\n"
                    "--io uring keeps --queue-depth reads in flight (needs a build\n"
                    "with -DDPB_URING). --dest dmabuf-heap and dmabuf-gpu read with\n"
                    "io_uring straight into a registered DMA-BUF and need --direct,\n"
@@ -322,6 +333,14 @@ Config parse(int argc, char **argv) {
     else if (key == "--queue-depth") c.queue_depth = parse_uint(value);
     else if (key == "--spoil-bytes") c.spoil = parse_uint(value);
     else if (key == "--idle-ms") c.idle_ms = parse_uint(value);
+    else if (key == "--pace-seconds") c.pace_seconds = parse_uint(value);
+    else if (key == "--pace-regions") c.pace_regions = parse_uint(value);
+    else if (key == "--pace-path") c.pace_path = value;
+    else if (key == "--pace-gib-s") {
+      size_t end = 0;
+      c.pace_gib_s = std::stod(value, &end);
+      if (end != value.size()) throw std::runtime_error("invalid pace rate");
+    }
     else if (key == "--directory") c.directory = value;
     else if (key == "--selection") c.selection = value;
     else if (key == "--io") c.io = value;
@@ -377,6 +396,15 @@ Config parse(int argc, char **argv) {
     throw std::runtime_error("spoil bytes must be a multiple of 4096 and at most 2 GiB");
   if (c.idle_ms > 10000 || (c.idle_ms && c.memory))
     throw std::runtime_error("idle time is at most 10000 ms and applies to file reads");
+  if (c.pace_path != "descriptor" && c.pace_path != "staged" && c.pace_path != "block")
+    throw std::runtime_error("pace-path must be descriptor, staged or block");
+  if ((c.pace_gib_s > 0) != (c.pace_seconds > 0))
+    throw std::runtime_error("--pace-gib-s and --pace-seconds go together");
+  if (c.paced() && (c.memory || !std::isfinite(c.pace_gib_s) || c.pace_seconds > 3600 ||
+                    !c.pace_regions || c.pace_regions > 4096 || c.active_fraction <= 0))
+    throw std::runtime_error("paced mode reads a file for at most 3600 s over 1 to 4096 regions, with a selection");
+  if (c.paced() && c.pace_regions * c.bytes > size_t{64} * 1024 * 1024 * 1024)
+    throw std::runtime_error("paced mode: regions times bytes must stay within 64 GiB");
   if (c.dmabuf() && (c.io != "uring" || !c.direct))
     throw std::runtime_error("a DMA-BUF destination needs --io uring and --direct; it has no buffered path");
   if (c.dmabuf() && c.fragment % 8)
@@ -878,7 +906,8 @@ struct Experiment {
     }
   }
 
-  Sample execute(size_t method, const Plan &p, bool prepare) {
+  Sample execute(size_t method, const Plan &p, bool prepare,
+                 size_t region_index = std::numeric_limits<size_t>::max()) {
     if (prepare) {
       dest->clear();
       if (c.drop) {
@@ -892,7 +921,9 @@ struct Experiment {
     Sample result;
     result.selected = p.selected.size();
     result.touched = method == 2 ? p.coarse_fragments : p.selected.size();
-    const size_t region = c.cold() ? method * c.bytes : 0;
+    const size_t region =
+        region_index != std::numeric_limits<size_t>::max() ? region_index * c.bytes
+        : c.cold() ? method * c.bytes : 0;
     const auto &work = method == 2 ? p.coarse_runs : p.fine_runs;
     double cpu_start = cpu_seconds();
     auto start = std::chrono::steady_clock::now();
@@ -1141,6 +1172,103 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
   }
   std::cout << "  ]\n}\n";
 }
+double quantile(std::vector<double> values, double q) {
+  // Nearest rank: no value that was not observed.
+  std::sort(values.begin(), values.end());
+  size_t rank = static_cast<size_t>(std::ceil(q * double(values.size())));
+  return values[std::min(values.size() - 1, rank ? rank - 1 : 0)];
+}
+
+// One path as a stream of restores at an offered rate. Arrivals are open
+// loop: a restore is due at its time whether or not the one before it is
+// done, and its time counts from when it was due.
+int run_paced(const Config &c, Experiment &e) {
+  const size_t method = c.pace_path == "descriptor" ? 0 : c.pace_path == "staged" ? 1 : 2;
+  const std::array<const char *, 3> names = {"descriptor_batch", "staged_scatter", "block_contiguous"};
+  std::vector<Plan> plans;
+  for (uint64_t i = 0; i < 16; ++i) plans.push_back(e.plan(mix(c.seed, i)));
+  // One checked restore first: a wrong byte stops the run before it starts.
+  e.execute(method, plans[0], true, 0);
+  verify(c, e.dest->readable(), plans[0].selected, e.slots, method == 2);
+  const double useful = double(e.count * c.fragment);
+  const double interval = useful / (c.pace_gib_s * 1073741824.0);
+  const double window = double(c.pace_seconds);
+  std::vector<double> latency, waited, service;
+  double cpu_start = cpu_seconds();
+  auto start = std::chrono::steady_clock::now();
+  auto elapsed = [&] {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  };
+  size_t due = 0, last = 0;
+  uint64_t read_bytes = 0, submissions = 0;
+  for (;; ++due) {
+    double at = double(due) * interval;
+    if (at >= window) break;
+    double now = elapsed();
+    // Restores that are still due after 1.5 windows count as not served.
+    if (now > 1.5 * window) break;
+    if (now < at) {
+      struct timespec pause {};
+      double wait = at - now;
+      pause.tv_sec = static_cast<time_t>(wait);
+      pause.tv_nsec = static_cast<long>((wait - double(pause.tv_sec)) * 1e9);
+      nanosleep(&pause, nullptr);
+    }
+    double begin = elapsed();
+    last = due % plans.size();
+    Sample s = e.execute(method, plans[last], false, due % c.pace_regions);
+    double end = elapsed();
+    latency.push_back((end - at) * 1e3);
+    waited.push_back((begin - at) * 1e3);
+    service.push_back(s.wall_ms);
+    read_bytes += s.read_bytes;
+    submissions += s.submissions;
+  }
+  double total = elapsed();
+  double cpu = cpu_seconds() - cpu_start;
+  size_t scheduled = static_cast<size_t>(std::ceil(window / interval));
+  size_t served = latency.size();
+  size_t in_window = 0;
+  for (size_t i = 0; i < served; ++i)
+    if (double(i) * interval + latency[i] / 1e3 <= window) ++in_window;
+  if (served) verify(c, e.dest->readable(), plans[last].selected, e.slots, method == 2);
+  std::cout << std::setprecision(10);
+  std::cout << "{\n  \"schema_version\": 2,\n  \"measurement_kind\": \"paced_replay\",\n"
+            << "  \"gpu_measured\": " << (e.dest->gpu() ? "true" : "false") << ",\n"
+            << "  \"cache_mode\": \"" << (c.direct ? "direct" : "buffered_warm") << "\",\n"
+            << "  \"io\": \"" << c.io << "\",\n  \"queue_depth\": " << c.queue_depth << ",\n"
+            << "  \"destination\": \"" << c.dest << "\",\n  \"path\": \"" << names[method] << "\",\n"
+            << "  \"correctness\": \"first_and_last_restore_verified\",\n"
+            << "  \"config\": {\"bytes\": " << c.bytes << ", \"fragment_bytes\": " << c.fragment
+            << ", \"block_bytes\": " << c.block << ", \"active_fraction\": " << c.active_fraction
+            << ", \"selection\": \"" << c.selection << "\", \"seed\": " << c.seed
+            << ", \"file_regions\": " << c.pace_regions << "},\n"
+            << "  \"useful_bytes_per_restore\": " << static_cast<uint64_t>(useful) << ",\n"
+            << "  \"paced\": {\"offered_gib_s\": " << c.pace_gib_s
+            << ", \"window_s\": " << window << ", \"interval_ms\": " << interval * 1e3
+            << ", \"restores_due\": " << scheduled << ", \"restores_served\": " << served
+            << ", \"restores_done_in_window\": " << in_window
+            << ", \"achieved_gib_s\": " << double(in_window) * useful / 1073741824.0 / window
+            << ", \"elapsed_s\": " << total << ", \"cpu_s\": " << cpu
+            << ", \"read_bytes\": " << read_bytes << ", \"reads_submitted\": " << submissions;
+  if (served) {
+    std::cout << ", \"time_from_due_ms\": {\"p50\": " << quantile(latency, 0.5)
+              << ", \"p90\": " << quantile(latency, 0.9);
+    if (served >= 100) std::cout << ", \"p99\": " << quantile(latency, 0.99);
+    std::cout << ", \"max\": " << quantile(latency, 1.0) << "}"
+              << ", \"wait_before_start_ms\": {\"p50\": " << quantile(waited, 0.5)
+              << ", \"max\": " << quantile(waited, 1.0) << "}"
+              << ", \"service_ms\": {\"p50\": " << quantile(service, 0.5)
+              << ", \"p90\": " << quantile(service, 0.9) << ", \"max\": " << quantile(service, 1.0) << "}";
+  }
+  std::cout << "},\n  \"restores\": [";
+  for (size_t i = 0; i < served; ++i)
+    std::cout << (i ? ", " : "") << "[" << double(i) * interval << ", " << latency[i] << ", " << service[i] << "]";
+  std::cout << "],\n  \"notes\": [\"Open-loop arrivals; each restore is timed from when it was due\", "
+               "\"restores holds due time in s, time from due in ms and service time in ms\", "
+               "\"The regions of the file are read in turn; the first and the last restore are byte checked\"]\n}\n";
+  return 0;
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1153,6 +1281,7 @@ int main(int argc, char **argv) {
       initialize_file(file->fd, c);
     }
     Experiment e(c, file ? file->fd : -1);
+    if (c.paced()) return run_paced(c, e);
     std::array<std::vector<Sample>, 3> results;
     std::mt19937_64 order_rng(c.seed ^ UINT64_C(0x6a09e667f3bcc909));
     // With fresh blocks, repetition r selects from its own seed. Otherwise
