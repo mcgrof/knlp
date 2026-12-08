@@ -23,8 +23,8 @@
 <p class="scope"><strong>When to choose it:</strong> choose K16/V8 when it passes your quality checks and K8/V8 does not. When symmetric FP8 also passes, it can save more memory—as the <a href="#recent-models">Qwen3.8 reference comparison</a> shows.</p>
 </section>
 <aside class="callout" aria-label="December TurboQuant comparison" style="margin:28px 0">
-<strong>December 7 update: TurboQuant, symmetric FP8 and asymmetric KV</strong>
-<p>The new comparison covers three models, seven quality tasks, measured GPU memory and contexts through 128K. Optimized prefix-cached serving attempted all 24 trials: ten reached diagnostic timing and fourteen failed the prefix-output check, including two fixed K16/V8 trials. All 24 also failed mixed-batch output agreement. It establishes no serving winner. These conditions differ from the earlier results below. <a href="turboquant-comparison.html">Read the full comparison and serving analysis →</a></p>
+<strong>December 8 update: TurboQuant, symmetric FP8 and asymmetric KV</strong>
+<p>The new comparison covers three models, seven quality tasks, measured GPU memory and contexts through 128K. The repaired Qwen3-8B prefix-cached serving comparison completed 24 new processes with controlled cache-state checks and measured latency and GPU memory. Results depend on workload and cache budget. The original strict-output failures remain documented; these timings do not certify quality equivalence. These conditions differ from the earlier results below. <a href="turboquant-comparison.html">Read the full comparison and serving analysis →</a></p>
 </aside>
 <section id="decision" aria-labelledby="decision-title">
 <p class="eyebrow">Precision and scaling · two Qwen checkpoints</p>

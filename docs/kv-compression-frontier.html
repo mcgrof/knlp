@@ -47,16 +47,17 @@
       </section>
       <aside class="latest" aria-labelledby="latest-title">
         <div>
-          <span class="eyebrow">December 7, 2026 · Separate experiment</span>
+          <span class="eyebrow">December 8, 2026 · Separate experiment</span>
           <h2 id="latest-title">
             Looking for the newer TurboQuant comparison?
           </h2>
         </div>
         <p>
           It covers three models, seven quality tasks and contexts through 128K.
-          All 24 optimized prefix-cached serving trials failed mixed-batch
-          output agreement; ten reached diagnostic timing. It establishes no
-          serving winner.
+          A new Qwen3-8B serving comparison completed all 24 processes with
+          controlled cache-state checks, latency and GPU-memory measurements.
+          Results depend on workload; the original strict-output failures and
+          separate quality limits remain documented.
         </p>
         <a href="turboquant-comparison.html">Read the TurboQuant results</a>
       </aside>
@@ -568,8 +569,9 @@
             guarantee.</strong
           >
           They combine cache capacity, scheduling and the tested runtime.
-          Quality was checked separately. They do not override the failed
-          agreement checks in the newer prefix-cached TurboQuant experiment.
+          Quality was checked separately. These older measurements use a
+          different protocol from the newer prefix-cached TurboQuant comparison.
+          Neither establishes a universal quality-equivalent serving winner.
         </div>
         <p class="note">
           Runtime: modified vLLM and FlashInfer on their July 6 mixed-precision

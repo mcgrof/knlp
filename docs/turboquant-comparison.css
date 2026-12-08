@@ -241,6 +241,13 @@ main > section:not(.hero) {
   max-width: 850px;
   color: #c6cfdd;
 }
+#serving > p + p {
+  margin-top: 16px;
+}
+#serving > h3 {
+  margin-top: 36px;
+  margin-bottom: 14px;
+}
 .chart-panel {
   --label: 210px;
   --result: 120px;

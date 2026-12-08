@@ -4,11 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>
-      TurboQuant vs asymmetric KV: less memory, no serving winner — knlp
+      TurboQuant vs asymmetric KV: measured quality, memory and serving — knlp
     </title>
     <meta
       name="description"
-      content="A readable comparison of TurboQuant and asymmetric KV: measured memory savings, quality across three models and seven tasks, and why none of 24 serving trials qualified."
+      content="Measured TurboQuant and asymmetric KV comparisons: quality across three models, GPU memory, and 24 completed serving processes with controlled cache-state checks."
     />
     <link rel="canonical" href="https://knlp.io/turboquant-comparison.html" />
     <meta name="theme-color" content="#10151e" />
@@ -28,15 +28,15 @@
     </header>
     <main id="main" class="page-width">
       <section class="hero" aria-labelledby="page-title">
-        <p class="eyebrow">TurboQuant vs asymmetric KV · December 7, 2026</p>
+        <p class="eyebrow">TurboQuant vs asymmetric KV · December 8, 2026</p>
         <h1 id="page-title">
-          Less cache memory.<br /><em>No serving winner.</em>
+          Less cache memory.<br /><em>Measured serving tradeoffs.</em>
         </h1>
         <p class="hero-copy">
-          TurboQuant 4-bit used much less cache memory than fixed K16/V8 in
-          these tests. Quality depended on the model and task. The serving tests
-          failed output checks, so they cannot tell us which method is faster in
-          a reliable deployment.
+          Fixed K16/V8 saved 25% of KV-cache memory and met both latency targets
+          for all 5,750 Qwen3-8B test requests. TurboQuant 4-bit saved more
+          memory but missed most 8K latency targets. Answer quality still
+          depends on the model and task.
         </p>
         <p class="definition">
           The <strong>KV cache</strong> stores keys and values from text a model
@@ -60,10 +60,10 @@
             <span class="takeaway-link">Compare the scores </span></a
           >
           <a href="#serving"
-            ><span class="takeaway-label">Reliable serving</span
-            ><strong class="orange-text">0 / 24 qualified</strong>
-            <p>Every trial failed a mixed-batch output check.</p>
-            <span class="takeaway-link">Understand the failure </span></a
+            ><span class="takeaway-label">Optimized serving</span
+            ><strong class="orange-text">24 / 24 measured</strong>
+            <p>Six recipes, two cache budgets, latency and GPU memory.</p>
+            <span class="takeaway-link">See the measurements </span></a
           >
         </div>
         <p class="scope">
@@ -1562,384 +1562,1701 @@
         <div class="section-heading">
           <span class="section-number" aria-hidden="true">04</span>
           <div>
-            <p class="eyebrow">Serving · Qwen3-8B</p>
+            <p class="eyebrow">Serving · Qwen3-8B · updated December 8, 2026</p>
             <h2 id="serving-title">
-              The speed comparison<br />stopped at correctness.
+              Serving measurements are complete.<br />Quality remains a separate
+              question.
             </h2>
           </div>
         </div>
         <p class="section-copy">
-          All 24 trials failed exact output agreement when changed inputs were
-          repeated in mixed batches. That includes both native controls. None
-          qualified for the primary performance comparison.
+          All 24 new comparison processes completed, covering six recipes, two
+          cache budgets and two process blocks. They recorded 96 timed workloads
+          with prefix caching, chunked prefill and CUDA graphs. The original
+          strict-equality failures remain recorded below; these measurements use
+          a separate protocol that controls cache state.
+        </p>
+        <p class="section-copy">
+          At equal token capacity, fixed K16/V8 used 7.595 GiB of KV backing
+          versus 10.127 GiB for its native control. Its sampled GPU device peak
+          was 25.163–25.678 GiB versus 27.981 GiB. At the 8K pressure load, it
+          met both targets for 897/897 and 973/973 requests; its matched native
+          control achieved 897/897 and 935/973. These are two descriptive
+          blocks, not a statistical superiority certificate.
+        </p>
+        <p class="section-copy">
+          TurboQuant 4-bit used 3.482 GiB of KV backing at equal capacity, a
+          65.6% reduction from native, and 21.610–21.671 GiB of sampled device
+          memory. Its 8K pressure cohorts met both targets for 0/897 and 14/973
+          requests. Protected TurboQuant K8/V4 achieved 256/897 and 256/973.
+          Compression saved memory, but these presets had substantially more
+          latency-target misses under this load.
+        </p>
+        <p class="section-copy">
+          The long-context result varied between blocks. At equal cache bytes,
+          first-block TurboQuant 4-bit p95 TTFT was 2.672 s versus 14.024 s for
+          its native control; in the second block it was 1.915 s versus 1.360 s.
+          Both second-block cohorts met all six requests. The small cohorts and
+          changing reuse pattern do not establish a general long-context serving
+          win. These forced-output timings do not measure answer correctness.
         </p>
         <div class="serving-result">
           <div class="serving-total">
-            <strong>0<span> / 24</span></strong>
-            <p>qualified trials</p>
-            <div class="trial-dots" aria-hidden="true">
-              <span></span><span></span><span></span><span></span><span></span
-              ><span></span><span></span><span></span><span></span><span></span
-              ><span></span><span></span><span></span><span></span><span></span
-              ><span></span><span></span><span></span><span></span><span></span
-              ><span></span><span></span><span></span><span></span>
-            </div>
+            <strong>24<span> / 24</span></strong>
+            <p>new processes completed</p>
           </div>
           <div class="serving-explanation">
             <h3>
-              Some trials reached timing.<br />They still failed qualification.
+              Measure runtime validity, numerical differences and quality
+              separately.
             </h3>
             <p>
-              All 24 passed controlled serial repeats, which allowed diagnostic
-              continuation. A separate check then compared a fresh prompt with
-              the same prompt served from its cached prefix.
+              Every process passed controlled serial cold/cold and warm/warm
+              output checks, cache accounting, graph-replay observation and
+              prefix-hit checks. Exact text can still differ across mixed
+              batches or between fresh and cached execution. Completed
+              measurements do not certify quality equivalence.
             </p>
-            <div class="diagnostic-counts">
-              <div>
-                <strong>10</strong
-                ><span
-                  >passed the prefix check;<br />diagnostic timing only</span
-                >
-              </div>
-              <div>
-                <strong>14</strong
-                ><span
-                  >failed the prefix check;<br />stopped before timing</span
-                >
-              </div>
-            </div>
           </div>
         </div>
         <p class="chart-note">
-          These failures belong to the tested execution path. They do not
-          identify the cause or invalidate the separate fresh-prompt quality
-          results. There is no qualified latency or throughput winner to plot.
+          The tables show both process blocks as ranges. These are finite
+          offered cohorts with a drain period, not sustainable-throughput
+          estimates or statistically established superiority. SLO counts mean
+          requests meeting both latency targets; they do not mean correct
+          answers.
+        </p>
+        <h3>Measured GPU memory</h3>
+        <p>
+          The capacity comparison has 73,728 usable token slots. The byte
+          comparison has an 8 GiB cache-pool limit, allowing compressed recipes
+          to hold more tokens. Actual storage includes metadata and reserved
+          allocator blocks. NVML device peaks cover startup, qualification and
+          timing on the dedicated GPU, including driver overhead; timed
+          allocator peaks cover the four measured workloads in each process.
+        </p>
+        <div
+          class="table-wrap"
+          tabindex="0"
+          role="region"
+          aria-label="Equal usable token capacity"
+        >
+          <table id="serving-repaired-memory-slots">
+            <caption>
+              Equal usable token capacity
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Recipe</th>
+                <th scope="col">KV backing · GiB</th>
+                <th scope="col">Usable tokens</th>
+                <th scope="col">GPU device peak · GiB</th>
+                <th scope="col">Timed allocated peak · GiB</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Native · asymmetric runtime</th>
+                <td>10.127</td>
+                <td>73,728</td>
+                <td>27.981</td>
+                <td>26.436</td>
+              </tr>
+              <tr>
+                <th scope="row">Fixed K16/V8</th>
+                <td>7.595</td>
+                <td>73,728</td>
+                <td>25.163–25.678</td>
+                <td>23.613</td>
+              </tr>
+              <tr>
+                <th scope="row">Native · TurboQuant runtime</th>
+                <td>10.127</td>
+                <td>73,728</td>
+                <td>27.536–27.797</td>
+                <td>25.628–25.632</td>
+              </tr>
+              <tr>
+                <th scope="row">Symmetric FP8</th>
+                <td>5.222</td>
+                <td>73,728</td>
+                <td>22.081–22.596</td>
+                <td>20.699</td>
+              </tr>
+              <tr>
+                <th scope="row">TurboQuant K8/V4 (protected)</th>
+                <td>4.572</td>
+                <td>73,728</td>
+                <td>22.569–23.084</td>
+                <td>20.254–20.262</td>
+              </tr>
+              <tr>
+                <th scope="row">TurboQuant 4-bit NC</th>
+                <td>3.482</td>
+                <td>73,728</td>
+                <td>21.610–21.671</td>
+                <td>19.223–19.231</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div
+          class="table-wrap"
+          tabindex="0"
+          role="region"
+          aria-label="Equal 8 GiB KV-pool limit"
+        >
+          <table id="serving-repaired-memory-bytes">
+            <caption>
+              Equal 8 GiB KV-pool limit
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Recipe</th>
+                <th scope="col">KV backing · GiB</th>
+                <th scope="col">Usable tokens</th>
+                <th scope="col">GPU device peak · GiB</th>
+                <th scope="col">Timed allocated peak · GiB</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Native · asymmetric runtime</th>
+                <td>7.998</td>
+                <td>58,224</td>
+                <td>26.317</td>
+                <td>24.324</td>
+              </tr>
+              <tr>
+                <th scope="row">Fixed K16/V8</th>
+                <td>7.999</td>
+                <td>77,648</td>
+                <td>25.514</td>
+                <td>24.033</td>
+              </tr>
+              <tr>
+                <th scope="row">Native · TurboQuant runtime</th>
+                <td>7.998</td>
+                <td>58,224</td>
+                <td>25.055–25.106</td>
+                <td>23.503</td>
+              </tr>
+              <tr>
+                <th scope="row">Symmetric FP8</th>
+                <td>8.000</td>
+                <td>112,960</td>
+                <td>24.858–25.373</td>
+                <td>23.476</td>
+              </tr>
+              <tr>
+                <th scope="row">TurboQuant K8/V4 (protected)</th>
+                <td>7.998</td>
+                <td>128,992</td>
+                <td>26.508</td>
+                <td>23.680–23.688</td>
+              </tr>
+              <tr>
+                <th scope="row">TurboQuant 4-bit NC</th>
+                <td>7.999</td>
+                <td>169,408</td>
+                <td>26.637–26.645</td>
+                <td>23.739–23.747</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="chart-note">
+          GPU memory is sampled every 100 ms; very short peaks may be missed.
+          Cache storage, allocated tensors and device-level GPU memory are
+          different quantities. NVML reports device usage here, not memory
+          attributed exclusively to one process.
+        </p>
+        <figure class="chart-panel">
+          <figcaption>
+            <strong
+              >GPU memory and first-token latency at the pilot-selected pressure
+              rates</strong
+            ><span
+              >Both process blocks are shown. These are descriptive
+              measurements, not a quality-equivalent frontier.</span
+            >
+          </figcaption>
+          <img
+            src="assets/turboquant-serving-memory-latency.svg"
+            width="1300"
+            height="900"
+            style="width: 100%; height: auto"
+            loading="lazy"
+            alt="Four scatter plots compare measured GPU device peaks and p95 first-token latency for six recipes, at equal capacity and equal cache bytes, for 8K and 31K workloads. Exact values and request failures are listed in the tables below."
+          />
+        </figure>
+        <h3>Latency and SLO results</h3>
+        <p>
+          The targets remain TTFT ≤ 15 seconds and mean time per output token ≤
+          50 ms. The native-only pilots selected the highest common offered rate
+          with at least 95% of requests meeting both targets, plus the next rate
+          that failed for either native control. Candidate recipes did not
+          select the loads.
+        </p>
+        <p>
+          “Healthy” and “pressure” name those pilot-selected rates. A later
+          comparison can pass every request at the pressure rate because its
+          arrival pattern or cache budget differs from the pilot. The tables
+          retain the actual offered counts.
+        </p>
+        <p>
+          Pooled counts are accompanied by each block's counts so differences
+          between blocks remain visible. Latencies and cohort goodput show the
+          two block values as ranges. The latter counts SLO completions through
+          the drain period per arrival second; it must not be read as maximum
+          steady-state throughput. Latency percentiles include valid completions
+          only. Failures remain in the offered denominator.
+        </p>
+        <p class="chart-note">
+          The long-context cohorts contain few requests. Their percentile and
+          pass-rate estimates are descriptive and can change substantially with
+          a single request.
         </p>
         <details>
-          <summary>Which trials passed the separate prefix check?</summary>
+          <summary>
+            8 GiB pool · 8K input / 128 output tokens · healthy · 16 requests/s
+          </summary>
           <div class="detail-body">
-            <p>
-              Six recipes × two memory budgets × two process blocks = 24
-              attempts. The budgets were equal usable capacity (73,728 tokens)
-              and an 8 GiB KV pool.
-              <strong
-                >Every entry below had already failed mixed-batch
-                agreement.</strong
-              >
-              A prefix pass allowed diagnostic timing only.
-            </p>
             <div
               class="table-wrap"
               tabindex="0"
               role="region"
-              aria-label="Separate prefix-check outcomes · all trials failed primary qualification"
+              aria-label="8 GiB pool · 8K input / 128 output tokens · healthy · 16 requests/s"
             >
-              <table id="serving-matrix">
+              <table id="serving-repaired-bytes-reuse8k-healthy">
                 <caption>
-                  Prefix-check matrix only · 24 attempts, 10 prefix passes, 14
-                  prefix failures
+                  8 GiB pool · 8K input / 128 output tokens · healthy · 16
+                  requests/s
                 </caption>
                 <thead>
                   <tr>
                     <th scope="col">Recipe</th>
-                    <th scope="col">Block 1<br />equal tokens</th>
-                    <th scope="col">Block 1<br />8 GiB</th>
-                    <th scope="col">Block 2<br />equal tokens</th>
-                    <th scope="col">Block 2<br />8 GiB</th>
-                    <th scope="col">Prefix passed</th>
+                    <th scope="col">Met both targets · pooled</th>
+                    <th scope="col">SLO counts · blocks 1; 2</th>
+                    <th scope="col">Request failures</th>
+                    <th scope="col">p95 TTFT · seconds</th>
+                    <th scope="col">p95 TPOT · ms</th>
+                    <th scope="col">Cohort SLO completions / arrival second</th>
+                    <th scope="col">Prefix-hit tokens · counter</th>
+                    <th scope="col">Preemptions</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <th scope="row">Native · asymmetric stack</th>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td>4/4</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">Native · TurboQuant stack</th>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td>4/4</td>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>984/984 (100.0%)</td>
+                    <td>505/505; 479/479</td>
+                    <td>0</td>
+                    <td>0.137–0.214</td>
+                    <td>18.56–20.39</td>
+                    <td>15.9667–16.8333</td>
+                    <td>7,979,776</td>
+                    <td>0</td>
                   </tr>
                   <tr>
                     <th scope="row">Fixed K16/V8</th>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-pass">Prefix pass</span></td>
-                    <td>2/4</td>
+                    <td>984/984 (100.0%)</td>
+                    <td>505/505; 479/479</td>
+                    <td>0</td>
+                    <td>0.144–0.226</td>
+                    <td>20.05–20.13</td>
+                    <td>15.9667–16.8333</td>
+                    <td>7,979,776</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>984/984 (100.0%)</td>
+                    <td>505/505; 479/479</td>
+                    <td>0</td>
+                    <td>0.074–0.085</td>
+                    <td>15.62–16.47</td>
+                    <td>15.9667–16.8333</td>
+                    <td>7,979,776</td>
+                    <td>0</td>
                   </tr>
                   <tr>
                     <th scope="row">Symmetric FP8</th>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td>0/4</td>
+                    <td>984/984 (100.0%)</td>
+                    <td>505/505; 479/479</td>
+                    <td>0</td>
+                    <td>7.050–9.012</td>
+                    <td>37.78–38.08</td>
+                    <td>15.9667–16.8333</td>
+                    <td>7,979,776</td>
+                    <td>0</td>
                   </tr>
                   <tr>
-                    <th scope="row">Protected K8/V4</th>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td>0/4</td>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>969/984 (98.5%)</td>
+                    <td>490/505; 479/479</td>
+                    <td>0</td>
+                    <td>13.440–14.821</td>
+                    <td>45.57–46.07</td>
+                    <td>15.9667–16.3333</td>
+                    <td>7,964,160</td>
+                    <td>0</td>
                   </tr>
                   <tr>
                     <th scope="row">TurboQuant 4-bit NC</th>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td><span class="status-limited">Prefix mismatch</span></td>
-                    <td>0/4</td>
+                    <td>0/984 (0.0%)</td>
+                    <td>0/505; 0/479</td>
+                    <td>0</td>
+                    <td>25.348–27.025</td>
+                    <td>58.43–58.92</td>
+                    <td>0.0000</td>
+                    <td>7,964,160</td>
+                    <td>0</td>
                   </tr>
                 </tbody>
               </table>
             </div>
-            <p>
-              Both native controls passed all four prefix checks. Fixed K16/V8
-              passed two. Symmetric FP8 and both TurboQuant presets passed none.
-              For the failed prefix checks, output lengths and cache-hit
-              counters were correct, but token sequences differed.
-            </p>
+          </div>
+        </details>
+        <details open>
+          <summary>
+            8 GiB pool · 8K input / 128 output tokens · pressure · 32 requests/s
+          </summary>
+          <div class="detail-body">
+            <div
+              class="table-wrap"
+              tabindex="0"
+              role="region"
+              aria-label="8 GiB pool · 8K input / 128 output tokens · pressure · 32 requests/s"
+            >
+              <table id="serving-repaired-bytes-reuse8k-pressure">
+                <caption>
+                  8 GiB pool · 8K input / 128 output tokens · pressure · 32
+                  requests/s
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Recipe</th>
+                    <th scope="col">Met both targets · pooled</th>
+                    <th scope="col">SLO counts · blocks 1; 2</th>
+                    <th scope="col">Request failures</th>
+                    <th scope="col">p95 TTFT · seconds</th>
+                    <th scope="col">p95 TPOT · ms</th>
+                    <th scope="col">Cohort SLO completions / arrival second</th>
+                    <th scope="col">Prefix-hit tokens · counter</th>
+                    <th scope="col">Preemptions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>1,837/1,870 (98.2%)</td>
+                    <td>897/897; 940/973</td>
+                    <td>0</td>
+                    <td>12.194–14.523</td>
+                    <td>23.65–24.34</td>
+                    <td>29.9000–31.3333</td>
+                    <td>15,223,712</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Fixed K16/V8</th>
+                    <td>1,870/1,870 (100.0%)</td>
+                    <td>897/897; 973/973</td>
+                    <td>0</td>
+                    <td>7.236–8.723</td>
+                    <td>19.96–20.68</td>
+                    <td>29.9000–32.4333</td>
+                    <td>15,223,712</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>1,870/1,870 (100.0%)</td>
+                    <td>897/897; 973/973</td>
+                    <td>0</td>
+                    <td>6.223–8.612</td>
+                    <td>20.13–20.15</td>
+                    <td>29.9000–32.4333</td>
+                    <td>15,223,712</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Symmetric FP8</th>
+                    <td>647/1,870 (34.6%)</td>
+                    <td>327/897; 320/973</td>
+                    <td>0</td>
+                    <td>37.473–42.334</td>
+                    <td>37.94–38.04</td>
+                    <td>10.6667–10.9000</td>
+                    <td>15,223,712</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>513/1,870 (27.4%)</td>
+                    <td>257/897; 256/973</td>
+                    <td>0</td>
+                    <td>48.196–54.741</td>
+                    <td>44.31–44.88</td>
+                    <td>8.5333–8.5667</td>
+                    <td>15,193,920</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant 4-bit NC</th>
+                    <td>10/1,870 (0.5%)</td>
+                    <td>0/897; 10/973</td>
+                    <td>0</td>
+                    <td>70.138–77.897</td>
+                    <td>56.21–57.36</td>
+                    <td>0.0000–0.3333</td>
+                    <td>15,193,920</td>
+                    <td>0</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </details>
         <details>
           <summary>
-            Diagnostic timings and GPU memory — not a speed ranking
+            8 GiB pool · 31K input / 1,024 output tokens · healthy · 0.03125
+            requests/s
           </summary>
           <div class="detail-body">
+            <div
+              class="table-wrap"
+              tabindex="0"
+              role="region"
+              aria-label="8 GiB pool · 31K input / 1,024 output tokens · healthy · 0.03125 requests/s"
+            >
+              <table id="serving-repaired-bytes-reuse32k-healthy">
+                <caption>
+                  8 GiB pool · 31K input / 1,024 output tokens · healthy ·
+                  0.03125 requests/s
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Recipe</th>
+                    <th scope="col">Met both targets · pooled</th>
+                    <th scope="col">SLO counts · blocks 1; 2</th>
+                    <th scope="col">Request failures</th>
+                    <th scope="col">p95 TTFT · seconds</th>
+                    <th scope="col">p95 TPOT · ms</th>
+                    <th scope="col">Cohort SLO completions / arrival second</th>
+                    <th scope="col">Prefix-hit tokens · counter</th>
+                    <th scope="col">Preemptions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.443–4.610</td>
+                    <td>8.36–8.41</td>
+                    <td>0.0167–0.0500</td>
+                    <td>63,456</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Fixed K16/V8</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.766–1.793</td>
+                    <td>8.27–9.73</td>
+                    <td>0.0167–0.0500</td>
+                    <td>74,560</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.396–4.547</td>
+                    <td>8.47–8.49</td>
+                    <td>0.0167–0.0500</td>
+                    <td>63,456</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Symmetric FP8</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>6.134–6.492</td>
+                    <td>11.70–16.84</td>
+                    <td>0.0167–0.0500</td>
+                    <td>95,184</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.867–1.977</td>
+                    <td>9.18–11.13</td>
+                    <td>0.0167–0.0500</td>
+                    <td>95,136</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant 4-bit NC</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.948–2.119</td>
+                    <td>11.71–14.35</td>
+                    <td>0.0167–0.0500</td>
+                    <td>95,136</td>
+                    <td>0</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        <details open>
+          <summary>
+            8 GiB pool · 31K input / 1,024 output tokens · pressure · 0.0625
+            requests/s
+          </summary>
+          <div class="detail-body">
+            <div
+              class="table-wrap"
+              tabindex="0"
+              role="region"
+              aria-label="8 GiB pool · 31K input / 1,024 output tokens · pressure · 0.0625 requests/s"
+            >
+              <table id="serving-repaired-bytes-reuse32k-pressure">
+                <caption>
+                  8 GiB pool · 31K input / 1,024 output tokens · pressure ·
+                  0.0625 requests/s
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Recipe</th>
+                    <th scope="col">Met both targets · pooled</th>
+                    <th scope="col">SLO counts · blocks 1; 2</th>
+                    <th scope="col">Request failures</th>
+                    <th scope="col">p95 TTFT · seconds</th>
+                    <th scope="col">p95 TPOT · ms</th>
+                    <th scope="col">Cohort SLO completions / arrival second</th>
+                    <th scope="col">Prefix-hit tokens · counter</th>
+                    <th scope="col">Preemptions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>12/13 (92.3%)</td>
+                    <td>6/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.447–15.118</td>
+                    <td>9.09–9.16</td>
+                    <td>0.0500</td>
+                    <td>253,824</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Fixed K16/V8</th>
+                    <td>13/13 (100.0%)</td>
+                    <td>7/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.717–6.980</td>
+                    <td>8.68–11.29</td>
+                    <td>0.0500–0.0583</td>
+                    <td>253,824</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>12/13 (92.3%)</td>
+                    <td>6/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.360–14.024</td>
+                    <td>8.54–8.74</td>
+                    <td>0.0500</td>
+                    <td>253,824</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Symmetric FP8</th>
+                    <td>13/13 (100.0%)</td>
+                    <td>7/7; 6/6</td>
+                    <td>0</td>
+                    <td>6.146–8.488</td>
+                    <td>13.62–30.03</td>
+                    <td>0.0500–0.0583</td>
+                    <td>253,824</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>13/13 (100.0%)</td>
+                    <td>7/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.830–2.335</td>
+                    <td>11.18–18.17</td>
+                    <td>0.0500–0.0583</td>
+                    <td>253,696</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant 4-bit NC</th>
+                    <td>13/13 (100.0%)</td>
+                    <td>7/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.915–2.672</td>
+                    <td>15.24–26.13</td>
+                    <td>0.0500–0.0583</td>
+                    <td>253,696</td>
+                    <td>0</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        <details>
+          <summary>
+            73,728 usable slots · 8K input / 128 output tokens · healthy · 16
+            requests/s
+          </summary>
+          <div class="detail-body">
+            <div
+              class="table-wrap"
+              tabindex="0"
+              role="region"
+              aria-label="73,728 usable slots · 8K input / 128 output tokens · healthy · 16 requests/s"
+            >
+              <table id="serving-repaired-slots-reuse8k-healthy">
+                <caption>
+                  73,728 usable slots · 8K input / 128 output tokens · healthy ·
+                  16 requests/s
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Recipe</th>
+                    <th scope="col">Met both targets · pooled</th>
+                    <th scope="col">SLO counts · blocks 1; 2</th>
+                    <th scope="col">Request failures</th>
+                    <th scope="col">p95 TTFT · seconds</th>
+                    <th scope="col">p95 TPOT · ms</th>
+                    <th scope="col">Cohort SLO completions / arrival second</th>
+                    <th scope="col">Prefix-hit tokens · counter</th>
+                    <th scope="col">Preemptions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>984/984 (100.0%)</td>
+                    <td>505/505; 479/479</td>
+                    <td>0</td>
+                    <td>0.120–0.233</td>
+                    <td>18.66–20.59</td>
+                    <td>15.9667–16.8333</td>
+                    <td>7,979,776</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Fixed K16/V8</th>
+                    <td>984/984 (100.0%)</td>
+                    <td>505/505; 479/479</td>
+                    <td>0</td>
+                    <td>0.151–0.213</td>
+                    <td>20.15–20.20</td>
+                    <td>15.9667–16.8333</td>
+                    <td>7,979,776</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>984/984 (100.0%)</td>
+                    <td>505/505; 479/479</td>
+                    <td>0</td>
+                    <td>0.075–0.085</td>
+                    <td>15.44–16.41</td>
+                    <td>15.9667–16.8333</td>
+                    <td>7,979,776</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Symmetric FP8</th>
+                    <td>984/984 (100.0%)</td>
+                    <td>505/505; 479/479</td>
+                    <td>0</td>
+                    <td>7.314–8.880</td>
+                    <td>37.89–38.22</td>
+                    <td>15.9667–16.8333</td>
+                    <td>7,979,776</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>953/984 (96.8%)</td>
+                    <td>474/505; 479/479</td>
+                    <td>0</td>
+                    <td>13.467–15.081</td>
+                    <td>45.82–46.15</td>
+                    <td>15.8000–15.9667</td>
+                    <td>7,964,160</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant 4-bit NC</th>
+                    <td>0/984 (0.0%)</td>
+                    <td>0/505; 0/479</td>
+                    <td>0</td>
+                    <td>25.163–26.838</td>
+                    <td>58.29–58.76</td>
+                    <td>0.0000</td>
+                    <td>7,964,160</td>
+                    <td>0</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        <details>
+          <summary>
+            73,728 usable slots · 8K input / 128 output tokens · pressure · 32
+            requests/s
+          </summary>
+          <div class="detail-body">
+            <div
+              class="table-wrap"
+              tabindex="0"
+              role="region"
+              aria-label="73,728 usable slots · 8K input / 128 output tokens · pressure · 32 requests/s"
+            >
+              <table id="serving-repaired-slots-reuse8k-pressure">
+                <caption>
+                  73,728 usable slots · 8K input / 128 output tokens · pressure
+                  · 32 requests/s
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Recipe</th>
+                    <th scope="col">Met both targets · pooled</th>
+                    <th scope="col">SLO counts · blocks 1; 2</th>
+                    <th scope="col">Request failures</th>
+                    <th scope="col">p95 TTFT · seconds</th>
+                    <th scope="col">p95 TPOT · ms</th>
+                    <th scope="col">Cohort SLO completions / arrival second</th>
+                    <th scope="col">Prefix-hit tokens · counter</th>
+                    <th scope="col">Preemptions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>1,832/1,870 (98.0%)</td>
+                    <td>897/897; 935/973</td>
+                    <td>0</td>
+                    <td>11.917–14.797</td>
+                    <td>24.00–24.09</td>
+                    <td>29.9000–31.1667</td>
+                    <td>15,223,712</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Fixed K16/V8</th>
+                    <td>1,870/1,870 (100.0%)</td>
+                    <td>897/897; 973/973</td>
+                    <td>0</td>
+                    <td>7.348–8.190</td>
+                    <td>19.55–20.60</td>
+                    <td>29.9000–32.4333</td>
+                    <td>15,223,712</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>1,870/1,870 (100.0%)</td>
+                    <td>897/897; 973/973</td>
+                    <td>0</td>
+                    <td>6.160–8.484</td>
+                    <td>20.06–20.18</td>
+                    <td>29.9000–32.4333</td>
+                    <td>15,223,712</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Symmetric FP8</th>
+                    <td>651/1,870 (34.8%)</td>
+                    <td>331/897; 320/973</td>
+                    <td>0</td>
+                    <td>37.239–43.101</td>
+                    <td>37.86–38.44</td>
+                    <td>10.6667–11.0333</td>
+                    <td>15,223,712</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>512/1,870 (27.4%)</td>
+                    <td>256/897; 256/973</td>
+                    <td>0</td>
+                    <td>48.834–54.205</td>
+                    <td>44.55–44.71</td>
+                    <td>8.5333</td>
+                    <td>15,193,920</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant 4-bit NC</th>
+                    <td>14/1,870 (0.7%)</td>
+                    <td>0/897; 14/973</td>
+                    <td>0</td>
+                    <td>70.069–77.782</td>
+                    <td>55.39–57.34</td>
+                    <td>0.0000–0.4667</td>
+                    <td>15,193,920</td>
+                    <td>0</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        <details>
+          <summary>
+            73,728 usable slots · 31K input / 1,024 output tokens · healthy ·
+            0.03125 requests/s
+          </summary>
+          <div class="detail-body">
+            <div
+              class="table-wrap"
+              tabindex="0"
+              role="region"
+              aria-label="73,728 usable slots · 31K input / 1,024 output tokens · healthy · 0.03125 requests/s"
+            >
+              <table id="serving-repaired-slots-reuse32k-healthy">
+                <caption>
+                  73,728 usable slots · 31K input / 1,024 output tokens ·
+                  healthy · 0.03125 requests/s
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Recipe</th>
+                    <th scope="col">Met both targets · pooled</th>
+                    <th scope="col">SLO counts · blocks 1; 2</th>
+                    <th scope="col">Request failures</th>
+                    <th scope="col">p95 TTFT · seconds</th>
+                    <th scope="col">p95 TPOT · ms</th>
+                    <th scope="col">Cohort SLO completions / arrival second</th>
+                    <th scope="col">Prefix-hit tokens · counter</th>
+                    <th scope="col">Preemptions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.482–1.517</td>
+                    <td>8.52–10.20</td>
+                    <td>0.0167–0.0500</td>
+                    <td>70,640</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Fixed K16/V8</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.764–1.800</td>
+                    <td>8.07–9.76</td>
+                    <td>0.0167–0.0500</td>
+                    <td>70,640</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.393–1.483</td>
+                    <td>8.48–10.07</td>
+                    <td>0.0167–0.0500</td>
+                    <td>70,640</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Symmetric FP8</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>6.163–6.498</td>
+                    <td>11.90–16.65</td>
+                    <td>0.0167–0.0500</td>
+                    <td>70,640</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.861–2.003</td>
+                    <td>8.96–11.39</td>
+                    <td>0.0167–0.0500</td>
+                    <td>70,624</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant 4-bit NC</th>
+                    <td>8/8 (100.0%)</td>
+                    <td>6/6; 2/2</td>
+                    <td>0</td>
+                    <td>1.941–2.119</td>
+                    <td>11.41–14.71</td>
+                    <td>0.0167–0.0500</td>
+                    <td>70,624</td>
+                    <td>0</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        <details>
+          <summary>
+            73,728 usable slots · 31K input / 1,024 output tokens · pressure ·
+            0.0625 requests/s
+          </summary>
+          <div class="detail-body">
+            <div
+              class="table-wrap"
+              tabindex="0"
+              role="region"
+              aria-label="73,728 usable slots · 31K input / 1,024 output tokens · pressure · 0.0625 requests/s"
+            >
+              <table id="serving-repaired-slots-reuse32k-pressure">
+                <caption>
+                  73,728 usable slots · 31K input / 1,024 output tokens ·
+                  pressure · 0.0625 requests/s
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Recipe</th>
+                    <th scope="col">Met both targets · pooled</th>
+                    <th scope="col">SLO counts · blocks 1; 2</th>
+                    <th scope="col">Request failures</th>
+                    <th scope="col">p95 TTFT · seconds</th>
+                    <th scope="col">p95 TPOT · ms</th>
+                    <th scope="col">Cohort SLO completions / arrival second</th>
+                    <th scope="col">Prefix-hit tokens · counter</th>
+                    <th scope="col">Preemptions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>13/13 (100.0%)</td>
+                    <td>7/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.438–7.754</td>
+                    <td>9.28–12.78</td>
+                    <td>0.0500–0.0583</td>
+                    <td>253,824</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Fixed K16/V8</th>
+                    <td>13/13 (100.0%)</td>
+                    <td>7/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.712–7.014</td>
+                    <td>8.48–11.30</td>
+                    <td>0.0500–0.0583</td>
+                    <td>253,824</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>13/13 (100.0%)</td>
+                    <td>7/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.353–6.963</td>
+                    <td>8.74–11.68</td>
+                    <td>0.0500–0.0583</td>
+                    <td>253,824</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Symmetric FP8</th>
+                    <td>12/13 (92.3%)</td>
+                    <td>6/7; 6/6</td>
+                    <td>0</td>
+                    <td>6.143–18.140</td>
+                    <td>13.83–20.27</td>
+                    <td>0.0500</td>
+                    <td>253,824</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>13/13 (100.0%)</td>
+                    <td>7/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.831–10.407</td>
+                    <td>10.82–15.63</td>
+                    <td>0.0500–0.0583</td>
+                    <td>253,696</td>
+                    <td>0</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">TurboQuant 4-bit NC</th>
+                    <td>12/13 (92.3%)</td>
+                    <td>6/7; 6/6</td>
+                    <td>0</td>
+                    <td>1.908–13.261</td>
+                    <td>14.86–19.35</td>
+                    <td>0.0500</td>
+                    <td>253,696</td>
+                    <td>0</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        <p class="chart-note">
+          Prefix-hit tokens and preemptions are summed runtime-counter
+          increments. The runtimes recorded different numbers of prefix queries
+          on identical offered traces, so raw hit/query percentages are not
+          compared as a unique-request cache-hit rate. Zero preemptions does not
+          imply that cache capacity never delayed admission.
+        </p>
+        <h3>What changed in the checks?</h3>
+        <p>
+          The original mixed-repeat check compared uncontrolled cache state with
+          a later cached wave. Repeating the same text across changing batch
+          schedules is also stronger than the default runtime promises:
+          <a href="https://docs.vllm.ai/en/stable/usage/reproducibility/"
+            >vLLM documents its reproducibility limits</a
+          >. A separate eight-process diagnostic tested these influences before
+          the timed rerun.
+        </p>
+        <p>
+          All six recipes reproduced 128-token serial outputs within each cache
+          state. Symmetric FP8, protected K8/V4 and TurboQuant 4-bit still
+          differed between fresh and cached execution. Their numerical
+          differences remain visible; the new protocol does not declare them
+          bitwise cache-equivalent.
+        </p>
+        <details>
+          <summary>Exact-repeat diagnostics and cache-reuse loss</summary>
+          <div class="detail-body">
             <p>
-              Each timing pair shows
-              <strong>native → fixed K16/V8</strong> within the same asymmetric
-              runtime, block, trace and budget. Only two of four K16/V8 trials
-              reached timing, so these selected observations cannot establish an
-              overall gain or rank K16/V8 against TurboQuant.
+              Sixteen development books supplied 128 scored teacher-forced
+              targets each, with identical preceding tokens: 2,048 targets per
+              recipe. Lower negative log-likelihood (NLL) is better. The first
+              predicted token is retained separately. These are point estimates,
+              not held-out quality certification.
             </p>
             <div
               class="table-wrap"
               tabindex="0"
               role="region"
-              aria-label="Selected diagnostic timings · not a qualified comparison"
+              aria-label="Controlled cache-state diagnostics · Qwen3-8B"
             >
-              <table id="serving-timings">
+              <table id="serving-cache-state-diagnosis">
                 <caption>
-                  Selected diagnostic processes only · native → fixed K16/V8
+                  Controlled cache-state diagnostics · Qwen3-8B
                 </caption>
                 <thead>
                   <tr>
-                    <th scope="col">Budget / surviving block</th>
-                    <th scope="col">Workload</th>
-                    <th scope="col">Cohort goodput<br />requests/s</th>
-                    <th scope="col">p95 first token<br />ms</th>
-                    <th scope="col">p95 mean time/token<br />ms</th>
+                    <th scope="col">Recipe</th>
+                    <th scope="col">Cold/cold &amp; warm/warm serial</th>
+                    <th scope="col">Fresh vs cached serial</th>
+                    <th scope="col">Prewarmed mixed pairs exact</th>
+                    <th scope="col">Fresh NLL</th>
+                    <th scope="col">Cached NLL</th>
+                    <th scope="col">Cached − fresh · nat/token</th>
+                    <th scope="col">Max absolute per-book change</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <th scope="row">Equal tokens · block 1</th>
-                    <td>8K · healthy</td>
-                    <td>16.8333 → 16.8333</td>
-                    <td>194.2 → 224.7</td>
-                    <td>20.67 → 20.11</td>
+                    <th scope="row">Native · asymmetric runtime</th>
+                    <td>Exact / exact</td>
+                    <td>Exact</td>
+                    <td>3/4</td>
+                    <td>2.642048</td>
+                    <td>2.642035</td>
+                    <td>-0.000012</td>
+                    <td>0.000905</td>
                   </tr>
                   <tr>
-                    <th scope="row">Equal tokens · block 1</th>
-                    <td>8K · pressure</td>
-                    <td>29.9000 → 29.9000</td>
-                    <td>11827.0 → 7035.0</td>
-                    <td>24.22 → 20.56</td>
+                    <th scope="row">Fixed K16/V8</th>
+                    <td>Exact / exact</td>
+                    <td>Exact</td>
+                    <td>4/4</td>
+                    <td>2.642556</td>
+                    <td>2.643003</td>
+                    <td>+0.000446</td>
+                    <td>0.002697</td>
                   </tr>
                   <tr>
-                    <th scope="row">Equal tokens · block 1</th>
-                    <td>32K · healthy</td>
-                    <td>0.0500 → 0.0500</td>
-                    <td>1546.5 → 1870.5</td>
-                    <td>10.23 → 9.80</td>
+                    <th scope="row">Native · TurboQuant runtime</th>
+                    <td>Exact / exact</td>
+                    <td>Exact</td>
+                    <td>4/4</td>
+                    <td>2.642123</td>
+                    <td>2.642084</td>
+                    <td>-0.000039</td>
+                    <td>0.000797</td>
                   </tr>
                   <tr>
-                    <th scope="row">Equal tokens · block 1</th>
-                    <td>32K · pressure</td>
-                    <td>0.0583 → 0.0583</td>
-                    <td>7795.0 → 7051.3</td>
-                    <td>12.78 → 11.34</td>
+                    <th scope="row">Symmetric FP8</th>
+                    <td>Exact / exact</td>
+                    <td>Different</td>
+                    <td>4/4</td>
+                    <td>2.646304</td>
+                    <td>2.646317</td>
+                    <td>+0.000013</td>
+                    <td>0.009119</td>
                   </tr>
                   <tr>
-                    <th scope="row">8 GiB · block 2</th>
-                    <td>32K · pressure</td>
-                    <td>0.0500 → 0.0500</td>
-                    <td>1437.9 → 1722.6</td>
-                    <td>9.31 → 8.76</td>
+                    <th scope="row">TurboQuant K8/V4 (protected)</th>
+                    <td>Exact / exact</td>
+                    <td>Different</td>
+                    <td>4/4</td>
+                    <td>2.638664</td>
+                    <td>2.635952</td>
+                    <td>-0.002712</td>
+                    <td>0.021470</td>
                   </tr>
                   <tr>
-                    <th scope="row">8 GiB · block 2</th>
-                    <td>32K · healthy</td>
-                    <td>0.0167 → 0.0167</td>
-                    <td>1469.3 → 1750.4</td>
-                    <td>8.58 → 8.40</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">8 GiB · block 2</th>
-                    <td>8K · pressure</td>
-                    <td>32.0333 → 32.4333</td>
-                    <td>13751.9 → 8168.9</td>
-                    <td>23.43 → 19.55</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">8 GiB · block 2</th>
-                    <td>8K · healthy</td>
-                    <td>15.9667 → 15.9667</td>
-                    <td>84.8 → 90.5</td>
-                    <td>19.47 → 20.35</td>
+                    <th scope="row">TurboQuant 4-bit NC</th>
+                    <td>Exact / exact</td>
+                    <td>Different</td>
+                    <td>3/4</td>
+                    <td>2.684201</td>
+                    <td>2.686337</td>
+                    <td>+0.002136</td>
+                    <td>0.053004</td>
                   </tr>
                 </tbody>
               </table>
             </div>
             <p>
-              At 8K pressure, K16/V8 reduced p95 time to first token in both
-              selected pairs. Other latency comparisons were mixed. Cohort
-              goodput was unchanged in one pair and about 1.25% higher in the
-              other.
-            </p>
-            <p class="scope">
-              A request meets the latency target if its first token arrives
-              within 15 seconds and its mean time per output token is at most 50
-              ms. Cohort goodput counts qualifying completions through the drain
-              period, divided by arrival-window seconds. It is not sustainable
-              throughput or correct answers per second. p95 uses valid
-              completions; time per token is each request’s mean.
-            </p>
-            <div
-              class="table-wrap"
-              tabindex="0"
-              role="region"
-              aria-label="GPU memory in selected diagnostic processes"
-            >
-              <table id="serving-memory">
-                <caption>
-                  Actual serving memory · same two blocks as the surviving
-                  K16/V8 timings
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Diagnostic process</th>
-                    <th scope="col">Usable tokens</th>
-                    <th scope="col">KV GiB</th>
-                    <th scope="col">Timed allocated<br />peak GiB</th>
-                    <th scope="col">Timed reserved<br />peak GiB</th>
-                    <th scope="col">Whole-process<br />GPU peak GiB</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <th scope="row">
-                      Equal tokens · block 1<br />Native · asymmetric stack
-                    </th>
-                    <td>73,728</td>
-                    <td>10.127</td>
-                    <td>26.436</td>
-                    <td>26.678</td>
-                    <td>27.981</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">
-                      Equal tokens · block 1<br />Native · TurboQuant stack
-                    </th>
-                    <td>73,728</td>
-                    <td>10.127</td>
-                    <td>25.632</td>
-                    <td>25.879</td>
-                    <td>27.188</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">
-                      Equal tokens · block 1<br />Fixed K16/V8
-                    </th>
-                    <td>73,728</td>
-                    <td>7.595</td>
-                    <td>23.613</td>
-                    <td>23.826</td>
-                    <td>25.130</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">
-                      8 GiB · block 2<br />Native · asymmetric stack
-                    </th>
-                    <td>58,224</td>
-                    <td>7.998</td>
-                    <td>24.324</td>
-                    <td>24.498</td>
-                    <td>25.802</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">
-                      8 GiB · block 2<br />Native · TurboQuant stack
-                    </th>
-                    <td>58,224</td>
-                    <td>7.998</td>
-                    <td>23.503</td>
-                    <td>23.795</td>
-                    <td>25.405</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">8 GiB · block 2<br />Fixed K16/V8</th>
-                    <td>77,648</td>
-                    <td>7.999</td>
-                    <td>24.033</td>
-                    <td>24.211</td>
-                    <td>25.514</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <p class="scope">
-              Allocated and reserved peaks are the maximum across four timed
-              phases. Whole-process peaks include startup. The 8 GiB budget
-              rounds down to complete pages. Failed processes have startup
-              measurements, but no qualified timed-memory comparison.
+              A separate native control using batch-invariant Triton attention
+              and another with prefix caching disabled matched all repeats and
+              had zero loss difference on four books each. These are diagnostic
+              configurations, separate from the six production configurations
+              timed above. Negative loss deltas on the development panel do not
+              prove a semantic quality gain.
             </p>
           </div>
         </details>
         <details>
-          <summary>Serving configuration and earlier checks</summary>
+          <summary>Measured setup and remaining limits</summary>
           <div class="detail-body">
             <p>
-              The optimized HTTP path enabled CUDA graphs, automatic prefix
-              caching and chunked prefill with 1,024-token chunks. It used
-              generic prefill; the separate compact-prefill optimization was
-              disabled.
+              All new processes used Qwen3-8B at the same pinned revision and
+              FP16 weights on one accelerator. The configured limits were 32,768
+              tokens per sequence, 64 concurrent sequences and a runtime seed of
+              17. The two original runtime stacks retain their own native
+              controls. Prefix caching, CUDA graphs and 1,024-token chunked
+              prefill were enabled; generic prefill was used and compact prefill
+              was disabled. Native, symmetric FP8 and K16/V8 use 16-token pages;
+              the protected TurboQuant presets use 32-token pages.
             </p>
             <p>
-              Healthy and pressure arrival rates were 16 and 32 requests/s for
-              8K, and 1/32 and 1/16 request/s for 32K. Actual prompts were 8,192
-              and 31,744 tokens, with forced outputs of 128 and 1,024 tokens.
-              Arrival windows were 30 and 120 seconds. Four development books
-              supplied the reused prefixes. Caches were cleared before each
-              trace, without prewarming.
+              Both TurboQuant presets keep the first and last two layers at
+              native cache precision. The K8/V4 and 4-bit formats apply to the
+              remaining layers. They are separate from the all-layer
+              key-precision experiment in the quality section.
             </p>
             <p>
-              Native, symmetric FP8 and K16/V8 used 16-token pages. The
-              protected TurboQuant presets needed 32-token pages. Capacity was
-              matched across layouts. These are deployment comparisons, not
-              isolated codec-speed tests.
+              The input lengths are 8,192 and 31,744 tokens. Arrival periods are
+              30 and 120 seconds, with 128 and 1,024 forced output tokens. Each
+              workload reuses four development-book prefixes; caches are cleared
+              before each trace and reuse then develops naturally. Equal slots
+              and equal cache bytes answer different deployment questions.
             </p>
             <p>
-              Earlier graph, compiled and eager checks passed 12 processes
-              without this prefix-reuse condition. Earlier fresh-prompt serving
-              also collected 24 processes with prefix caching and chunked
-              prefill disabled. Some mixed-batch repeats failed there too;
-              serial-repeat passes allowed diagnostics, not restored
-              qualification. Those results are separate from the optimized
-              trials above.
+              Requests and the post-arrival drain each have a 90-second
+              deadline. Timeout, incomplete-stream and other request failures
+              remain in the offered denominator. These are forced-length
+              completion workloads, not scored answers to user questions.
+            </p>
+            <p>
+              TTFT starts at the scheduled arrival and includes waiting. TPOT is
+              each request's mean time between output tokens; its p95 is taken
+              across request means, not across individual token intervals.
+            </p>
+            <p>
+              The native control for fixed K16/V8 belongs to the asymmetric
+              runtime; the native control for FP8 and the TurboQuant recipes
+              belongs to the TurboQuant runtime. Cross-runtime differences
+              include implementation differences beyond quantization. Two
+              process blocks on one GPU do not establish hardware or model
+              generality. Runtime instrumentation and periodic background
+              artifact export remained active; their overhead was not isolated.
+            </p>
+            <p>
+              The harness now separates cold and warm repeats, waits boundedly
+              for cache release, and retains HTTP evidence even if a later
+              memory query fails. The old exact-output gates and original
+              held-out quality rules were not changed retroactively. Neither the
+              two timing blocks nor the small cache-reuse loss panel establish a
+              universally better or quality-equivalent serving method.
+            </p>
+            <p>
+              The earlier seven-task quality panels do not measure answer
+              quality under these mixed-batch prefix-reuse workloads.
+              Correct-answer serving goodput and a held-out quality comparison
+              under this serving configuration remain unmeasured.
             </p>
           </div>
         </details>
       </section>
+      <details id="serving-history">
+        <summary>
+          Historical result: the original strict-output protocol failed
+        </summary>
+        <div class="detail-body">
+          <p>
+            The following results describe the earlier protocol. They are
+            retained unchanged as historical evidence and do not describe
+            completion of the new measurements above.
+          </p>
+          <section
+            id="serving-original"
+            aria-labelledby="serving-original-title"
+          >
+            <div class="section-heading">
+              <span class="section-number" aria-hidden="true">04</span>
+              <div>
+                <p class="eyebrow">Original strict protocol · Qwen3-8B</p>
+                <h2 id="serving-original-title">
+                  The original speed comparison<br />stopped at exact-output
+                  checks.
+                </h2>
+              </div>
+            </div>
+            <p class="section-copy">
+              All 24 trials failed exact output agreement when changed inputs
+              were repeated in mixed batches. That includes both native
+              controls. None qualified for the primary performance comparison.
+            </p>
+            <div class="serving-result">
+              <div class="serving-total">
+                <strong>0<span> / 24</span></strong>
+                <p>qualified trials</p>
+                <div class="trial-dots" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span
+                  ><span></span><span></span><span></span><span></span
+                  ><span></span><span></span><span></span><span></span
+                  ><span></span><span></span><span></span><span></span
+                  ><span></span><span></span><span></span><span></span
+                  ><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+              <div class="serving-explanation">
+                <h3>
+                  Some trials reached timing.<br />They still failed
+                  qualification.
+                </h3>
+                <p>
+                  All 24 passed controlled serial repeats, which allowed
+                  diagnostic continuation. A separate check then compared a
+                  fresh prompt with the same prompt served from its cached
+                  prefix.
+                </p>
+                <div class="diagnostic-counts">
+                  <div>
+                    <strong>10</strong
+                    ><span
+                      >passed the prefix check;<br />diagnostic timing
+                      only</span
+                    >
+                  </div>
+                  <div>
+                    <strong>14</strong
+                    ><span
+                      >failed the prefix check;<br />stopped before timing</span
+                    >
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p class="chart-note">
+              These failures belong to the tested execution path. They do not
+              identify the cause or invalidate the separate fresh-prompt quality
+              results. There is no qualified latency or throughput winner to
+              plot.
+            </p>
+            <details>
+              <summary>Which trials passed the separate prefix check?</summary>
+              <div class="detail-body">
+                <p>
+                  Six recipes × two memory budgets × two process blocks = 24
+                  attempts. The budgets were equal usable capacity (73,728
+                  tokens) and an 8 GiB KV pool.
+                  <strong
+                    >Every entry below had already failed mixed-batch
+                    agreement.</strong
+                  >
+                  A prefix pass allowed diagnostic timing only.
+                </p>
+                <div
+                  class="table-wrap"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Separate prefix-check outcomes · all trials failed primary qualification"
+                >
+                  <table id="serving-matrix">
+                    <caption>
+                      Prefix-check matrix only · 24 attempts, 10 prefix passes,
+                      14 prefix failures
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Recipe</th>
+                        <th scope="col">Block 1<br />equal tokens</th>
+                        <th scope="col">Block 1<br />8 GiB</th>
+                        <th scope="col">Block 2<br />equal tokens</th>
+                        <th scope="col">Block 2<br />8 GiB</th>
+                        <th scope="col">Prefix passed</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">Native · asymmetric stack</th>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td>4/4</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Native · TurboQuant stack</th>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td>4/4</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Fixed K16/V8</th>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td><span class="status-pass">Prefix pass</span></td>
+                        <td>2/4</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Symmetric FP8</th>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>0/4</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Protected K8/V4</th>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>0/4</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">TurboQuant 4-bit NC</th>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>
+                          <span class="status-limited">Prefix mismatch</span>
+                        </td>
+                        <td>0/4</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p>
+                  Both native controls passed all four prefix checks. Fixed
+                  K16/V8 passed two. Symmetric FP8 and both TurboQuant presets
+                  passed none. For the failed prefix checks, output lengths and
+                  cache-hit counters were correct, but token sequences differed.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>
+                Diagnostic timings and GPU memory — not a speed ranking
+              </summary>
+              <div class="detail-body">
+                <p>
+                  Each timing pair shows
+                  <strong>native → fixed K16/V8</strong> within the same
+                  asymmetric runtime, block, trace and budget. Only two of four
+                  K16/V8 trials reached timing, so these selected observations
+                  cannot establish an overall gain or rank K16/V8 against
+                  TurboQuant.
+                </p>
+                <div
+                  class="table-wrap"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Selected diagnostic timings · not a qualified comparison"
+                >
+                  <table id="serving-timings">
+                    <caption>
+                      Selected diagnostic processes only · native → fixed K16/V8
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Budget / surviving block</th>
+                        <th scope="col">Workload</th>
+                        <th scope="col">Cohort goodput<br />requests/s</th>
+                        <th scope="col">p95 first token<br />ms</th>
+                        <th scope="col">p95 mean time/token<br />ms</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">Equal tokens · block 1</th>
+                        <td>8K · healthy</td>
+                        <td>16.8333 → 16.8333</td>
+                        <td>194.2 → 224.7</td>
+                        <td>20.67 → 20.11</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Equal tokens · block 1</th>
+                        <td>8K · pressure</td>
+                        <td>29.9000 → 29.9000</td>
+                        <td>11827.0 → 7035.0</td>
+                        <td>24.22 → 20.56</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Equal tokens · block 1</th>
+                        <td>32K · healthy</td>
+                        <td>0.0500 → 0.0500</td>
+                        <td>1546.5 → 1870.5</td>
+                        <td>10.23 → 9.80</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">Equal tokens · block 1</th>
+                        <td>32K · pressure</td>
+                        <td>0.0583 → 0.0583</td>
+                        <td>7795.0 → 7051.3</td>
+                        <td>12.78 → 11.34</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">8 GiB · block 2</th>
+                        <td>32K · pressure</td>
+                        <td>0.0500 → 0.0500</td>
+                        <td>1437.9 → 1722.6</td>
+                        <td>9.31 → 8.76</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">8 GiB · block 2</th>
+                        <td>32K · healthy</td>
+                        <td>0.0167 → 0.0167</td>
+                        <td>1469.3 → 1750.4</td>
+                        <td>8.58 → 8.40</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">8 GiB · block 2</th>
+                        <td>8K · pressure</td>
+                        <td>32.0333 → 32.4333</td>
+                        <td>13751.9 → 8168.9</td>
+                        <td>23.43 → 19.55</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">8 GiB · block 2</th>
+                        <td>8K · healthy</td>
+                        <td>15.9667 → 15.9667</td>
+                        <td>84.8 → 90.5</td>
+                        <td>19.47 → 20.35</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p>
+                  At 8K pressure, K16/V8 reduced p95 time to first token in both
+                  selected pairs. Other latency comparisons were mixed. Cohort
+                  goodput was unchanged in one pair and about 1.25% higher in
+                  the other.
+                </p>
+                <p class="scope">
+                  A request meets the latency target if its first token arrives
+                  within 15 seconds and its mean time per output token is at
+                  most 50 ms. Cohort goodput counts qualifying completions
+                  through the drain period, divided by arrival-window seconds.
+                  It is not sustainable throughput or correct answers per
+                  second. p95 uses valid completions; time per token is each
+                  request’s mean.
+                </p>
+                <div
+                  class="table-wrap"
+                  tabindex="0"
+                  role="region"
+                  aria-label="GPU memory in selected diagnostic processes"
+                >
+                  <table id="serving-memory">
+                    <caption>
+                      Actual serving memory · same two blocks as the surviving
+                      K16/V8 timings
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Diagnostic process</th>
+                        <th scope="col">Usable tokens</th>
+                        <th scope="col">KV GiB</th>
+                        <th scope="col">Timed allocated<br />peak GiB</th>
+                        <th scope="col">Timed reserved<br />peak GiB</th>
+                        <th scope="col">Whole-process<br />GPU peak GiB</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <th scope="row">
+                          Equal tokens · block 1<br />Native · asymmetric stack
+                        </th>
+                        <td>73,728</td>
+                        <td>10.127</td>
+                        <td>26.436</td>
+                        <td>26.678</td>
+                        <td>27.981</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">
+                          Equal tokens · block 1<br />Native · TurboQuant stack
+                        </th>
+                        <td>73,728</td>
+                        <td>10.127</td>
+                        <td>25.632</td>
+                        <td>25.879</td>
+                        <td>27.188</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">
+                          Equal tokens · block 1<br />Fixed K16/V8
+                        </th>
+                        <td>73,728</td>
+                        <td>7.595</td>
+                        <td>23.613</td>
+                        <td>23.826</td>
+                        <td>25.130</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">
+                          8 GiB · block 2<br />Native · asymmetric stack
+                        </th>
+                        <td>58,224</td>
+                        <td>7.998</td>
+                        <td>24.324</td>
+                        <td>24.498</td>
+                        <td>25.802</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">
+                          8 GiB · block 2<br />Native · TurboQuant stack
+                        </th>
+                        <td>58,224</td>
+                        <td>7.998</td>
+                        <td>23.503</td>
+                        <td>23.795</td>
+                        <td>25.405</td>
+                      </tr>
+                      <tr>
+                        <th scope="row">8 GiB · block 2<br />Fixed K16/V8</th>
+                        <td>77,648</td>
+                        <td>7.999</td>
+                        <td>24.033</td>
+                        <td>24.211</td>
+                        <td>25.514</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="scope">
+                  Allocated and reserved peaks are the maximum across four timed
+                  phases. Whole-process peaks include startup. The 8 GiB budget
+                  rounds down to complete pages. Failed processes have startup
+                  measurements, but no qualified timed-memory comparison.
+                </p>
+              </div>
+            </details>
+            <details>
+              <summary>Serving configuration and earlier checks</summary>
+              <div class="detail-body">
+                <p>
+                  The optimized HTTP path enabled CUDA graphs, automatic prefix
+                  caching and chunked prefill with 1,024-token chunks. It used
+                  generic prefill; the separate compact-prefill optimization was
+                  disabled.
+                </p>
+                <p>
+                  Healthy and pressure arrival rates were 16 and 32 requests/s
+                  for 8K, and 1/32 and 1/16 request/s for 32K. Actual prompts
+                  were 8,192 and 31,744 tokens, with forced outputs of 128 and
+                  1,024 tokens. Arrival windows were 30 and 120 seconds. Four
+                  development books supplied the reused prefixes. Caches were
+                  cleared before each trace, without prewarming.
+                </p>
+                <p>
+                  Native, symmetric FP8 and K16/V8 used 16-token pages. The
+                  protected TurboQuant presets needed 32-token pages. Capacity
+                  was matched across layouts. These are deployment comparisons,
+                  not isolated codec-speed tests.
+                </p>
+                <p>
+                  Earlier graph, compiled and eager checks passed 12 processes
+                  without this prefix-reuse condition. Earlier fresh-prompt
+                  serving also collected 24 processes with prefix caching and
+                  chunked prefill disabled. Some mixed-batch repeats failed
+                  there too; serial-repeat passes allowed diagnostics, not
+                  restored qualification. Those results are separate from the
+                  optimized trials above.
+                </p>
+              </div>
+            </details>
+          </section>
+        </div>
+      </details>
       <section id="methods" aria-labelledby="methods-title">
         <p class="eyebrow">How to read these results</p>
         <h2 id="methods-title">
@@ -2066,7 +3383,7 @@
     </main>
     <footer class="page-width">
       <span>knlp · KV cache research</span
-      ><span>Updated December 7, 2026 · Pacific time</span>
+      ><span>Updated December 8, 2026 · UTC</span>
     </footer>
   </body>
 </html>
