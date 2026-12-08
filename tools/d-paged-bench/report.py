@@ -244,20 +244,24 @@ def _case_panel(case, index):
     )
     parts.append(
         _bar_chart(
-            "Projected CPU service across the trace",
+            "Projected CPU submission time across the trace",
             [
                 (
                     key,
                     (
                         v * 1000
-                        if numeric(v := rows.get(key, {}).get("cpu_service_s"))
+                        if numeric(
+                            v := rows.get(key, {}).get(
+                                "submit_cpu_s", rows.get(key, {}).get("cpu_service_s")
+                            )
+                        )
                         else None
                     ),
                 )
                 for key, _, _, _ in POLICIES
             ],
             "ms",
-            "Calculated from the configured per-descriptor and per-call costs. This is not a local CPU measurement.",
+            "Calculated from the configured per-descriptor and per-call costs. For driver copies this time overlaps the transfer. This is not a local CPU measurement.",
         )
     )
     parts.append("</div>")
@@ -792,7 +796,7 @@ def render_report(bundle: dict, title="d-paged-bench") -> str:
             parts.append("</div>" + "".join(trends) + "</section>")
     parts.append(_native_section(native))
     parts.append(
-        '<section id="limits"><h2>What this establishes</h2><p>For a fixed synthetic trace, layout and selection determine the useful payload, overfetch and operation counts. The native replay adds measured CPU and regular-file costs. Projection curves show the consequences of supplied hardware costs and scheduling assumptions.</p><p>The model checks host-staging admission, not GPU memory admission. The report does not measure attention quality, GPU occupancy, real kernel speed, filesystem-to-device command mapping or an inference engine under production traffic. Tool gaps are not automatically prefetch notice. A billed prompt-cache hit does not identify GPU, host or storage residency.</p><p>Use real copy and device traces to calibrate the next run, then check whether the predicted crossover survives. Keep the failed and rejected cases with the successful ones.</p></section><footer><a href="https://github.com/mcgrof/knlp/tree/main/tools/d-paged-bench">Source and reproduction instructions</a> · <a href="https://knlp.io/fragmented-paged-attention.html">Paged attention and KV offload</a>. This report contains display summaries and supplied assumptions; raw request records and timing samples are not embedded.</footer></main>'
+        '<section id="limits"><h2>What this establishes</h2><p>For a fixed synthetic trace, layout and selection determine the useful payload, overfetch and operation counts. The native replay adds measured CPU and regular-file costs, and reads into a DMA-BUF where a result says so. Projection curves show the consequences of supplied hardware costs and scheduling assumptions.</p><p>The model checks host-staging admission, not GPU memory admission. The report does not measure attention quality, GPU occupancy, real kernel speed, filesystem-to-device command mapping or an inference engine under production traffic. Tool gaps are not automatically prefetch notice. A billed prompt-cache hit does not identify GPU, host or storage residency.</p><p>Use real copy and device traces to calibrate the next run, then check whether the predicted crossover survives. Keep the failed and rejected cases with the successful ones.</p></section><footer><a href="https://github.com/mcgrof/knlp/tree/main/tools/d-paged-bench">Source and reproduction instructions</a> · <a href="https://knlp.io/fragmented-paged-attention.html">Paged attention and KV offload</a>. This report contains display summaries and supplied assumptions; raw request records and timing samples are not embedded.</footer></main>'
     )
     parts.append("""<script>
 const selector=document.getElementById('scenario');
