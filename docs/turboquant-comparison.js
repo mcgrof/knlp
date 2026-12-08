@@ -86,3 +86,58 @@
   modelSelect.disabled = false;
   taskSelect.disabled = false;
 })();
+
+// Serving charts read the exact tables, preserving both process blocks.
+(() => {
+  const budget = document.getElementById('serving-budget');
+  const workload = document.getElementById('serving-workload');
+  const pass = document.getElementById('serving-pass-bars');
+  const latency = document.getElementById('serving-latency-bars');
+  if (!budget || !workload || !pass || !latency) return;
+  function element(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function bar(label, value, max, result, color) {
+    const row = element('div', `bar-row ${color}`);
+    row.append(element('span', 'bar-name', label));
+    const track = element('div', 'bar-track');
+    track.setAttribute('aria-hidden', 'true');
+    const fill = element('span', 'bar-fill');
+    fill.style.width = `${100 * value / max}%`;
+    track.append(fill);
+    row.append(track, element('strong', 'bar-number', result));
+    return row;
+  }
+  function update() {
+    const table = document.getElementById(`serving-repaired-${budget.value}-${workload.value}`);
+    if (!table) return;
+    const rows = Array.from(table.tBodies[0].rows, row => Array.from(row.cells, cell => cell.textContent.trim()));
+    pass.replaceChildren();
+    latency.replaceChildren();
+    document.getElementById('serving-chart-caption').textContent = table.caption.textContent.replace(/\s+/g, ' ').trim();
+    for (const row of rows) {
+      const group = element('div', 'paired-recipe');
+      group.append(element('h3', '', row[0]));
+      row[2].split(';').forEach((count, i) => {
+        const [n, d] = count.trim().split('/').map(Number);
+        group.append(bar(`Block ${i + 1}`, n / d * 100, 100, `${(n / d * 100).toFixed(1)}% (${count.trim()})`, i ? 'purple' : 'blue'));
+      });
+      pass.append(group);
+    }
+    for (const [column, name, unit, target] of [[4, 'Time to first token', 's', 15], [5, 'Time per output token', 'ms', 50]]) {
+      const maxima = rows.map(row => Math.max(...row[column].split('–').map(Number)));
+      const scale = Math.ceil(Math.max(target, ...maxima) / 10) * 10;
+      latency.append(element('h3', 'latency-heading', `${name} · scale 0–${scale} ${unit}`));
+      latency.append(element('p', 'chart-note', `Per-request target: ${target} ${unit}. These bars show p95, not the fraction passing.`));
+      rows.forEach((row, i) => latency.append(bar(row[0], maxima[i], scale, `${row[column]} ${unit}`, 'blue')));
+    }
+  }
+  budget.addEventListener('change', update);
+  workload.addEventListener('change', update);
+  update();
+  budget.disabled = false;
+  workload.disabled = false;
+})();

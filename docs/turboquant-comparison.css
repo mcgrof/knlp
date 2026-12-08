@@ -936,3 +936,33 @@ footer {
     scroll-behavior: auto;
   }
 }
+
+/* Summary figures remain readable without JavaScript or on narrow screens. */
+.conclusions {
+  margin-top: 26px;
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.conclusions p + p { margin-top: 14px; }
+.conclusions p { max-width: 900px; color: #c6cfdd; }
+.conclusions strong { color: var(--ink); }
+.summary-chart { --result: 180px; }
+.summary-chart .chart-note { margin-top: 20px; }
+.paired-recipe { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.paired-recipe h3 { font-size: .94rem; letter-spacing: 0; line-height: 1.5; }
+.paired-recipe .bar-row { margin-block: 10px; }
+.paired-recipe .bar-name { color: var(--muted); }
+.loss-axis { display: flex; justify-content: space-between; margin: 24px calc(var(--result) + var(--gap)) 12px calc(var(--label) + var(--gap)); font-size: .75rem; color: var(--muted); }
+.loss-track { position: relative; height: 18px; background: linear-gradient(var(--line),var(--line)) center / 100% 1px no-repeat; border-inline: 1px solid var(--line); }
+.loss-dot { position: absolute; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--blue); transform: translateX(-50%); }
+.latency-heading { margin-top: 28px; }
+.summary-chart .chart-controls { margin-top: 24px; }
+.chart-panel img { width: 100%; height: auto; }
+@media (max-width: 680px) {
+  .summary-chart .bar-number { font-size: .75rem; }
+  .loss-axis { margin: 24px 0 12px; }
+  .loss-track { grid-column: 1 / -1; grid-row: 2; }
+  .conclusions { padding: 18px; font-size: .93rem; }
+}
