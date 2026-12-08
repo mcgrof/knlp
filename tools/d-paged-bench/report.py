@@ -183,8 +183,13 @@ def _case_panel(case, index):
         f"{number(workload.get('tool_wait_p50_s'))} s tool-gap p50",
         f"{number(workload.get('user_wait_p50_s'))} s user-gap p50",
         f"{number(workload.get('prefetch_notice_s'))} s prefetch notice",
+        f"{number(workload.get('deadline_s'))} s deadline",
         f"{number(layout.get('page_tokens'))}-token pages",
-        f"{number(layout.get('storage_object_tokens'))}-token storage units",
+        (
+            f"Storage tokens: 1/2 use {number(layout.get('page_tokens'))}; 3 uses {number(layout.get('contiguous_block_tokens'))}"
+            if layout.get("storage_mode") == "coupled"
+            else f"{number(layout.get('storage_object_tokens'))}-token storage units"
+        ),
         f"{layout.get('storage_mode', 'unspecified')} storage units",
     )
     parts.append(
