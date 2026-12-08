@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="description" content="Measured KV-cache offload in vLLM, LMCache, SGLang and MAX: GPU layouts, copy batching, NVMe I/O, host-cache admission and restore latency.">
-<title>Paged KV caches: from GPU memory to NVMe — knlp</title>
+<meta name="description" content="What paged attention does, why scattered KV blocks add offload latency, and how batching, GPU kernels and contiguous allocations behave as the workload grows.">
+<title>Paged attention and KV offload: three approaches under load — knlp</title>
 <link rel="canonical" href="https://knlp.io/fragmented-paged-attention.html">
 <link rel="stylesheet" href="io-uring-dmabuf.css">
 <style>
@@ -82,6 +82,87 @@ section > p { line-height: 1.75; }
 @media(max-width:700px){.pkv-diagram{padding:17px;margin:22px 0}.pkv-path{grid-template-columns:1fr;gap:25px}.pkv-stage:not(:last-child)::after{content:"↓";top:auto;right:auto;bottom:-25px;left:0}.pkv-memory{max-width:300px}.pkv-policies{grid-template-columns:1fr}.pkv-engine h3 small{display:block;margin:4px 0 0}.pkv-timeline{grid-template-columns:68px minmax(0,1fr);gap:5px;font-size:11px}.pkv-lane{gap:2px}.pkv-block{font-size:10px;padding:8px 0}.pkv-direction{margin-left:73px}}
 
 .layout-details .scroll { margin-top: 18px; }
+
+.map-label{font:600 12px var(--mono);color:var(--muted);margin:22px 0 10px}
+.logical-blocks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.logical-blocks>span,.physical-blocks>span{padding:13px 8px;border:1px solid currentColor;border-radius:5px;text-align:center;font:600 16px var(--mono)}
+.map-address>span{border-color:var(--line);color:var(--muted);font-size:13px}
+.physical-blocks{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:8px}
+.physical-blocks small{display:block;margin-bottom:9px;font-size:11px;font-weight:400}
+.kv-a{color:var(--cyan);background:rgba(98,220,229,.08)}
+.kv-b{color:var(--violet);background:rgba(174,148,255,.08)}
+.kv-c{color:var(--amber);background:rgba(240,182,92,.08)}
+.kv-d{color:var(--green);background:rgba(42,230,163,.08)}
+.physical-blocks>.kv-other{color:var(--muted);border-color:var(--line);font-size:12px}
+.latency-scroll{overflow-x:auto}
+.latency-viz{min-width:700px;font-family:var(--sans)}
+.lat-grid{stroke:var(--line);stroke-width:1}
+.lat-label,.lat-value{fill:var(--text);font-size:15px}
+.lat-value{font-weight:650}
+.lat-tick{fill:var(--muted);font-size:13px}
+.lat-host{fill:var(--cyan);stroke:var(--card2);stroke-width:1}
+.lat-disk{fill:var(--violet);stroke:var(--card2);stroke-width:1}
+.latency-margins{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:18px}
+.latency-margins p{padding:16px;border:1px solid var(--line);border-radius:6px;font-size:13px;color:var(--muted);margin:0}
+.latency-margins span,.latency-margins strong{display:block}
+.latency-margins strong{font:700 30px var(--mono);color:var(--cyan);margin:8px 0}
+.latency-margins p:last-child strong{color:var(--violet)}
+.study-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:24px 0}
+.study-grid a{display:block;padding:18px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+.study-grid strong{display:block;color:var(--text);margin-bottom:7px}
+.study-grid span{display:block;color:var(--muted);font-size:13px}
+@media(max-width:700px){.physical-blocks{grid-template-columns:repeat(4,minmax(0,1fr))}.study-grid{grid-template-columns:1fr}.latency-margins{gap:10px}.latency-margins p{padding:12px}.logical-blocks>span{padding:12px 3px}}
+
+.solution-set{margin:30px 0}
+.solution{padding:28px 0;border-top:1px solid var(--line)}
+.solution h3{display:flex;align-items:baseline;gap:12px;margin:0 0 14px;font-size:22px;line-height:1.35}
+.solution-num{flex:0 0 30px;display:inline-grid;place-items:center;width:30px;height:30px;border:1px solid var(--cyan);border-radius:50%;font:600 15px var(--mono);color:var(--cyan)}
+.solution>p{max-width:84ch}
+.solution-figure{margin:22px 0;padding:22px;background:var(--card2);border:1px solid var(--line);border-radius:10px}
+.solution-figure figcaption{font-weight:650;font-size:16px;margin-bottom:20px}
+.solution-stage{min-width:0}
+.solution-stage>b,.gpu-gather-region>b{display:block;color:var(--muted);font:600 11px/1.5 var(--mono);text-transform:uppercase;letter-spacing:.06em;margin-bottom:12px}
+.solution-stage>strong{display:block;font-size:14px;margin-top:10px}
+.solution-stage small,.gather-inner>small,.gather-to-host small,.single-copy small{display:block;color:var(--muted);font-size:12px;line-height:1.5;margin-top:8px}
+.batch-diagram{display:grid;grid-template-columns:1fr 1.1fr 1fr;gap:40px;align-items:center}
+.batch-diagram>.solution-stage:not(:last-child){position:relative}
+.batch-diagram>.solution-stage:not(:last-child)::after{content:"→";position:absolute;top:45%;right:-28px;color:var(--muted);font-size:23px}
+.range-scatter{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;padding:12px 0}
+.range-scatter span{display:grid;place-items:center;height:35px;border:1px solid;border-radius:3px;font:600 12px var(--mono)}
+.range-scatter span:nth-child(2){grid-column:3}.range-scatter span:nth-child(3){grid-column:5}.range-scatter span:nth-child(4){grid-column:7}
+.range-a{color:var(--cyan);background:rgba(98,220,229,.12);border-color:rgba(98,220,229,.6)!important}
+.range-b{color:var(--violet);background:rgba(174,148,255,.12);border-color:rgba(174,148,255,.6)!important}
+.range-c{color:var(--amber);background:rgba(240,182,92,.12);border-color:rgba(240,182,92,.6)!important}
+.range-d{color:var(--green);background:rgba(42,230,163,.12);border-color:rgba(42,230,163,.6)!important}
+.descriptor-list{border:1px solid var(--line);border-radius:6px;padding:8px 12px;background:var(--card)}
+.descriptor-list>span{display:flex;align-items:center;gap:10px;margin:5px 0;font:12px/1.5 var(--mono);color:var(--muted)}
+.descriptor-list i{font-style:normal;display:inline-grid;place-items:center;width:24px;height:24px;border:1px solid;border-radius:3px}
+.packed-ranges{display:flex;border:1px solid var(--line);border-radius:5px;overflow:hidden;margin:12px 0}
+.packed-ranges>span{flex:1;padding:14px 0;border-right:1px solid;text-align:center;font:600 12px var(--mono)}
+.packed-ranges>span:last-child{border-right:0}
+.solution-caption{color:var(--muted);font-size:12.5px;line-height:1.6;margin:20px 0 0;max-width:100%!important}
+.solution-tradeoff{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:18px 0}
+.solution-tradeoff p{margin:0;color:var(--muted);font-size:14px;padding-left:14px;border-left:2px solid var(--line)}
+.solution-tradeoff strong{color:var(--text)}
+.solution-detail{font-size:13.5px;color:var(--muted)}
+.gather-diagram{display:grid;grid-template-columns:1.35fr .7fr 1fr;gap:24px;align-items:center}
+.gpu-gather-region{padding:16px;border:1px solid rgba(98,220,229,.4);border-radius:8px}
+.gather-inner>div>small{display:block;color:var(--muted);font-size:12px;margin-bottom:8px}
+.kv-scatter{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+.kv-scatter>span{display:grid;place-items:center;padding:9px 0;border:1px solid;border-radius:3px;font:600 12px var(--mono)}
+.kv-scatter>span:nth-child(3){grid-column:4}
+.gather-operation{display:flex;flex-direction:column;align-items:center;padding:8px 0;color:var(--muted)}
+.gather-operation>strong{font-size:13px;color:var(--text);padding:4px 12px;border:1px solid var(--line);border-radius:4px}
+.kv-packed{display:grid;gap:5px}.kv-packed>div{display:flex;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.kv-packed span{flex:1;text-align:center;padding:9px 0;font:600 12px var(--mono)}
+.gather-to-host,.single-copy{text-align:center}.gather-to-host>span,.single-copy>span{display:block;color:var(--muted);font-size:28px}
+.gather-to-host strong,.single-copy strong{font-size:13px}.gather-to-host small{max-width:17ch;margin:8px auto 0}
+.contiguous-diagram{display:grid;grid-template-columns:1fr .5fr 1fr;gap:24px;align-items:center}
+.layer-block{display:flex;border:2px solid var(--cyan);background:rgba(98,220,229,.1);border-radius:6px;overflow:hidden}
+.layer-block span{flex:1;text-align:center;padding:22px 3px;border-right:1px dashed rgba(98,220,229,.4);font:13px var(--mono);color:var(--cyan)}
+.layer-block span:last-child{border-right:0}.host-block{border-color:var(--amber);background:rgba(240,182,92,.1)}.host-block span{color:var(--amber);border-right-color:rgba(240,182,92,.4)}
+@media(max-width:700px){.solution h3{font-size:20px;gap:10px}.solution-figure{padding:17px}.batch-diagram,.gather-diagram,.contiguous-diagram,.solution-tradeoff{grid-template-columns:1fr;gap:20px}.batch-diagram{gap:35px}.batch-diagram>.solution-stage:not(:last-child)::after{content:"↓";top:auto;right:auto;bottom:-28px;left:50%}.gather-to-host>span,.single-copy>span{font-size:0}.gather-to-host>span::after,.single-copy>span::after{content:"↓";font-size:25px}.gather-to-host small{max-width:none}.solution-tradeoff{gap:12px}.range-scatter,.packed-ranges{max-width:420px}}
+
 </style>
 </head>
 <body>
@@ -96,40 +177,92 @@ section > p { line-height: 1.75; }
 <main id="content">
 <div class="hero">
 <span class="eyebrow">KV cache offload · Updated 8 December 2026</span>
-<h1>Paged KV caches:<br>from GPU memory to NVMe</h1>
-<p class="lead">A scattered KV cache can still fill a PCIe link.
-The expensive part is often the work around the transfer: submitting
-thousands of small copies, opening a file for every page, waiting for
-reads before starting GPU copies, or failing to allocate a host buffer.</p>
-<p class="lead">We tested vLLM, LMCache, SGLang and Modular MAX with
-Qwen3-4B on the same GPU and NVMe drive. With suitable storage settings,
-a successful restore of a 10,000-token conversation took <strong>0.17–0.23 s</strong>;
-recomputing the prompt took <strong>0.72–0.75 s</strong>. Under load,
-the storage backend and host-memory policy produced much larger differences.</p>
-<div class="decision"><b>What the tests show</b><span>GPU page size,
-copy size and stored-object size are separate choices. Batched copies and GPU kernels can approach link bandwidth even
-when pages are scattered. Small files,
-shallow read queues and failed cache admission can still make a restore
-slower than recomputing the prompt.</span></div>
+<h1>Paged attention<br>and KV offload</h1>
+<p class="lead">A language model keeps keys and values from earlier
+tokens in a <strong>KV cache</strong> so it can reuse them when generating
+the next token. <strong>Paged attention</strong> divides that cache into
+fixed-size blocks and uses a block table to find them. A sequence's
+blocks can occupy separate locations in GPU memory.</p>
+<p class="lead">This lets the cache grow one block at a time, reduces
+unused GPU memory, and lets requests share cached prefixes. The
+attention kernel follows the block table. Offloading has to deal with
+the same scattered layout when it moves the cache to CPU memory or NVMe.</p>
+<p class="lead">We set out to evaluate how three offload approaches
+scale: batching copies, using a GPU kernel, and allocating contiguous
+blocks. We compare their benefits and costs as contexts grow, restores
+overlap, host memory fills and other I/O competes for the drive.</p>
 <nav class="toc" aria-label="On this page">
-<a href="#designs">Four offload paths</a><a href="#copy">GPU copies</a>
-<a href="#stored-object">Storage I/O</a><a href="#load">Load and host memory</a>
-<a href="#shared-drive">Drive contention</a><a href="#gpu-direct">Direct to GPU</a>
-<a href="#drive-view">Device trace</a><a href="#damage">Corruption</a>
-<a href="#scales">Engineering implications</a><a href="#reproduce">Reproduce</a>
+<a href="#problem">The offload problem</a><a href="#io-latency">One I/O vs four</a>
+<a href="#designs">Three solutions</a><a href="#setup">Scaling tests</a>
+<a href="#copy">GPU copies</a><a href="#stored-object">Storage I/O</a>
+<a href="#load">Load and host memory</a><a href="#shared-drive">Drive contention</a>
+<a href="#gpu-direct">Direct to GPU</a><a href="#drive-view">Device trace</a>
+<a href="#scales">Tradeoffs</a><a href="#reproduce">Reproduce</a>
 <a href="#limits">Limits</a></nav>
 </div>
 
 <section id="problem">
-<h2>Follow the allocation, the copy and the I/O</h2>
-<p>Paged attention allocates the key and value (KV) cache in fixed-size
-GPU pages. These are application cache pages, not Linux virtual-memory
-pages. A sequence's pages can occupy noncontiguous addresses in
-the pool. Offloading that sequence requires a mapping from those addresses
-to host buffers and storage offsets. The engines differ in where they
-batch the work and where they require contiguous memory.</p>
-<p>Four sizes recur in the measurements. They describe different layers
-of the I/O path:</p>
+<h2>Efficient allocation leaves an offload problem</h2>
+<figure class="pkv-diagram" id="paged-layout">
+<figcaption><strong>One sequence, four blocks, four GPU addresses</strong>
+<span>Schematic for one layer. A–D belong to the same sequence. The block table preserves their logical order while other requests use the gaps.</span></figcaption>
+<div class="page-map">
+<p class="map-label">Sequence order</p>
+<div class="logical-blocks"><span class="kv-a">A</span><span class="kv-b">B</span><span class="kv-c">C</span><span class="kv-d">D</span></div>
+<p class="map-label">Block table: logical block → GPU slot</p>
+<div class="logical-blocks map-address"><span>A → 3</span><span>B → 7</span><span>C → 1</span><span>D → 5</span></div>
+<p class="map-label">GPU memory pool</p>
+<div class="physical-blocks"><span class="kv-c"><small>slot 1</small>C</span><span class="kv-other"><small>slot 2</small>other</span><span class="kv-a"><small>slot 3</small>A</span><span class="kv-other"><small>slot 4</small>free</span><span class="kv-d"><small>slot 5</small>D</span><span class="kv-other"><small>slot 6</small>other</span><span class="kv-b"><small>slot 7</small>B</span><span class="kv-other"><small>slot 8</small>free</span></div>
+</div>
+</figure>
+<p>Offloading frees GPU memory by saving KV data in host RAM or storage;
+a later request can restore it instead of recomputing the prompt.
+In the layout above, a simple implementation issues one copy for A,
+one for B, one for C and one for D. Each request has submission and
+completion work in addition to the time spent transferring bytes.</p>
+<p>If the storage path also handles each small block separately, the
+same problem reaches NVMe: more reads, more completions and possibly
+more file operations for the same amount of KV data. Serial NVMe reads
+usually have a much larger per-request latency than copies from pinned
+host memory. That makes small, unbatched I/O particularly expensive.</p>
+<p>Scattered GPU addresses do not require one NVMe command per page.
+Software can batch copies, gather data into a buffer, change the
+allocation layout, and keep several reads outstanding. Those choices
+are what this study compares.</p>
+<p class="source-list">Background:
+<a href="https://arxiv.org/html/2309.06180v1">PagedAttention's block mapping</a>
+and <a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#data-transfer-between-host-and-device">CUDA guidance on per-transfer overhead and batching</a>.
+These are application cache blocks, not Linux virtual-memory pages.</p>
+</section>
+
+<section id="io-latency">
+<h2>One I/O versus four: the bytes stay the same</h2>
+<p>Take 64 KiB of KV data. One request moves all 64 KiB; four requests
+move 16 KiB each. If each request completes before the next starts,
+four requests pay the fixed request cost four times. The extra cost
+is <strong>three times the per-request latency</strong>.</p>
+<figure class="pkv-diagram" id="request-latency">
+<figcaption><strong>More requests hurt more when each request is expensive</strong>
+<span><strong>Illustrative assumptions, not benchmark measurements:</strong>
+1 µs per host-memory DMA copy request; 20 µs per NVMe read command.
+Both cases move 64 KiB total. Only fixed overhead is plotted; byte-transfer time is excluded.</span></figcaption>
+<div class="latency-scroll" tabindex="0" role="region" aria-label="Request overhead chart, scroll horizontally on narrow screens"><svg class="latency-viz" viewBox="0 0 1040 330" role="img" aria-labelledby="latency-title latency-desc">
+<title id="latency-title">Illustrative fixed overhead: one request versus four</title>
+<desc id="latency-desc">Same 64 KiB payload. At an assumed 1 microsecond per host-memory copy, one request costs 1 microsecond and four cost 4: 3 extra. At an assumed 20 microseconds per NVMe read, one costs 20 and four cost 80: 60 extra. All bars share an axis. Requests are serialized and payload transfer time is omitted.</desc><line x1="230" y1="26" x2="230" y2="270" class="lat-grid"/><text x="230" y="297" text-anchor="middle" class="lat-tick">0</text><line x1="390" y1="26" x2="390" y2="270" class="lat-grid"/><text x="390" y="297" text-anchor="middle" class="lat-tick">20</text><line x1="550" y1="26" x2="550" y2="270" class="lat-grid"/><text x="550" y="297" text-anchor="middle" class="lat-tick">40</text><line x1="710" y1="26" x2="710" y2="270" class="lat-grid"/><text x="710" y="297" text-anchor="middle" class="lat-tick">60</text><line x1="870" y1="26" x2="870" y2="270" class="lat-grid"/><text x="870" y="297" text-anchor="middle" class="lat-tick">80</text><text x="0" y="66" class="lat-label">Host RAM · 1 request</text><rect x="230" y="45" width="8" height="32" class="lat-host"/><text x="250" y="66" class="lat-value">1 µs</text><text x="0" y="116" class="lat-label">Host RAM · 4 requests</text><rect x="230" y="95" width="8" height="32" class="lat-host"/><rect x="238" y="95" width="8" height="32" class="lat-host"/><rect x="246" y="95" width="8" height="32" class="lat-host"/><rect x="254" y="95" width="8" height="32" class="lat-host"/><text x="274" y="116" class="lat-value">4 µs</text><text x="0" y="196" class="lat-label">NVMe · 1 command</text><rect x="230" y="175" width="160" height="32" class="lat-disk"/><text x="402" y="196" class="lat-value">20 µs</text><text x="0" y="246" class="lat-label">NVMe · 4 commands</text><rect x="230" y="225" width="160" height="32" class="lat-disk"/><rect x="390" y="225" width="160" height="32" class="lat-disk"/><rect x="550" y="225" width="160" height="32" class="lat-disk"/><rect x="710" y="225" width="160" height="32" class="lat-disk"/><text x="882" y="246" class="lat-value">80 µs</text><text x="550" y="325" text-anchor="middle" class="lat-tick">Fixed request overhead only (µs) · same scale for all four bars</text></svg></div>
+<div class="latency-margins">
+<p><span>Host RAM: 1 → 4 requests</span><strong>+3 µs</strong>additional fixed overhead</p>
+<p><span>NVMe: 1 → 4 commands</span><strong>+60 µs</strong>additional fixed overhead</p>
+</div>
+<p class="pkv-note">The extra NVMe overhead is 20× larger <em>under these assumptions</em>.
+“Host RAM request” means a DMA copy between pinned CPU memory and the GPU,
+not a CPU load instruction. “NVMe command” means a storage read. This is
+a comparison of request overhead at each boundary, not complete restore latency.</p>
+</figure>
+<p>The serial model is <code>time = bytes / bandwidth + requests × fixed cost</code>.
+With asynchronous I/O, requests can overlap: four commands need not make
+the restore four times slower. Batching reduces submission work;
+queue depth hides some latency. Both have limits, which we measure below.</p>
+<details class="layout-details"><summary>GPU page, transfer segment, file and NVMe command: which unit?</summary>
 <div class="scroll"><table>
 <caption>Terms used below; sizes are for the tested Qwen3-4B BF16 layout</caption>
 <thead><tr><th scope="col">Unit</th><th scope="col">Meaning</th><th scope="col">Example</th></tr></thead>
@@ -139,60 +272,98 @@ of the I/O path:</p>
 <tr><td>Stored object</td><td>The unit the cache names and reads back</td><td>vLLM's default 64-token object is one 9 MiB file, containing all 36 layers</td></tr>
 <tr><td>NVMe command</td><td>A device request after the I/O has been split by the kernel's limits</td><td>The serving host limits each command to 512 KiB, so one file read can generate many commands</td></tr>
 </tbody></table></div>
-<p>A large file does not imply a large GPU allocation or a single NVMe
-command. Likewise, one batched copy call can describe thousands of
-noncontiguous ranges. The diagrams below keep these boundaries explicit.</p>
+<p>A file read can become many NVMe commands. A batched GPU driver call
+can contain many copy descriptors. Reducing one count does not necessarily
+reduce the other.</p>
+</details>
 </section>
 
 <section id="designs">
-<h2>Four offload paths</h2>
-<p>The layouts below come from the source and run logs of the tested
-versions. Qwen3-4B in BF16 has 36 layers and 144 KiB of KV per token:
-4 KiB per layer, including K and V. All four serving paths stage storage
-I/O through host memory.</p>
+<h2>Three ways to handle fragmented KV transfers</h2>
+<p>We set out to compare three approaches: batch the copy descriptors,
+move the gather/scatter work onto the GPU, or allocate larger contiguous
+blocks. vLLM, SGLang and MAX provide examples of each. The tests below
+increase context length, concurrent restores, host-memory pressure and
+competing drive traffic to find where each approach helps and what it
+costs.</p>
+<p>The sizes below use Qwen3-4B in BF16: 36 layers and 144 KiB of KV per
+token. These techniques overlap in real engines. All three diagrams
+show restores from host memory to the GPU.
+All the serving paths tested
+here use host memory between GPU and NVMe; improving the GPU copy does
+not by itself reduce the number of storage operations.</p>
 
-<figure class="pkv-diagram" id="engine-paths">
-<figcaption><strong>From GPU allocation to stored file</strong>
-<span>Store direction, for Qwen3-4B in BF16 on one GPU. Boxes show layout, not byte scale. Every path below passes through host memory. File sizes include all 36 layers.</span></figcaption>
-
-<div class="pkv-engine">
-<h3>vLLM <small>0.34.0 · native file tier</small></h3>
-<div class="pkv-path">
-<div class="pkv-stage"><b>GPU allocation</b><div class="pkv-memory" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><strong>64-token page</strong><p>36 separate layer segments, each 256 KiB.</p></div>
-<div class="pkv-stage"><b>Transfer to host</b><div class="pkv-memory pkv-host" aria-hidden="true"><i></i><i></i><i></i></div><strong>Batched driver copy</strong><p>One descriptor per page per layer. The host buffer collects the segments.</p></div>
-<div class="pkv-stage"><b>Stored object</b><div class="pkv-memory pkv-file" aria-hidden="true"><i></i></div><strong>9 MiB file</strong><p>One page per file in this configuration. <code>blocks_per_chunk</code> can group pages.</p></div>
+<div id="engine-paths" class="solution-set">
+<article class="solution" id="solution-batch">
+<h3><span class="solution-num">1</span> vLLM: submit the scattered copies as a batch</h3>
+<p>The pages stay in their per-layer GPU allocations. vLLM builds a list
+of source and destination ranges and submits the list in one driver call.
+On restore, those descriptors scatter the host buffer into GPU pages.
+Its 64-token default page also makes each range larger, reducing the
+number of descriptors needed for a sequence.</p>
+<figure class="solution-figure">
+<figcaption>Restore: batch the descriptors; keep the GPU layout</figcaption>
+<div class="batch-diagram">
+<div class="solution-stage"><b>Pinned host buffer</b><div class="packed-ranges"><span class="range-a">A</span><span class="range-b">B</span><span class="range-c">C</span><span class="range-d">D</span></div><small>KV data read from storage</small></div>
+<div class="solution-stage"><b>One driver call</b><div class="descriptor-list"><span>host offset 0 → <i class="range-a">A</i></span><span>host offset 1 → <i class="range-b">B</i></span><span>host offset 2 → <i class="range-c">C</i></span><span>host offset 3 → <i class="range-d">D</i></span></div><small>Four copy descriptors</small></div>
+<div class="solution-stage"><b>GPU ranges</b><div class="range-scatter" aria-label="GPU slots 1, 3, 5 and 7 hold blocks C, A, D and B respectively"><span class="range-c">C</span><span class="range-a">A</span><span class="range-d">D</span><span class="range-b">B</span></div><small>Noncontiguous destination addresses</small></div>
 </div>
-</div>
-
-<div class="pkv-engine">
-<h3>LMCache <small>0.5.8 · vLLM 0.33.0 · 256-token chunks</small></h3>
-<div class="pkv-path">
-<div class="pkv-stage"><b>GPU allocation</b><div class="pkv-memory" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><strong>16-token pages</strong><p>Each page has 36 layer segments of 64 KiB. Sixteen pages form a chunk.</p></div>
-<div class="pkv-stage"><b>Transfer to host</b><div class="pkv-memory pkv-host" aria-hidden="true"><i></i><i></i><i></i></div><strong>Copy a chunk</strong><p>Batched driver copy for segments ≥32 KiB. Smaller segments use a GPU gather buffer before transfer.</p></div>
-<div class="pkv-stage"><b>Stored object</b><div class="pkv-memory pkv-file" aria-hidden="true"><i></i></div><strong>36 MiB file</strong><p>The chunk defines the file size independently of the GPU page size.</p></div>
-</div>
-</div>
-
-<div class="pkv-engine">
-<h3>SGLang <small>0.5.23 · default page-first host layout</small></h3>
-<div class="pkv-path">
-<div class="pkv-stage"><b>GPU allocation</b><div class="pkv-memory" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><strong>1-token default page</strong><p>144 KiB across all layers. Storage documentation recommends 64-token pages: 9 MiB.</p></div>
-<div class="pkv-stage"><b>Transfer to host</b><div class="pkv-memory pkv-host" aria-hidden="true"><i></i><i></i></div><strong>GPU gather, then driver copies</strong><p>K and V move separately. The driver call is batched when the K data per page is ≥128 KiB.</p></div>
-<div class="pkv-stage"><b>Stored object</b><div class="pkv-memory pkv-file pkv-two" aria-hidden="true"><i></i><i></i></div><strong>One page per file pair with NIXL</strong><p>At 1 token: 2 × 72 KiB. At 64 tokens: 2 × 4.5 MiB. The <code>file</code> backend stores K and V in one file.</p></div>
-</div>
-</div>
-
-<div class="pkv-engine">
-<h3>Modular MAX <small>26.7.0 · tiered connector</small></h3>
-<div class="pkv-path">
-<div class="pkv-stage"><b>GPU allocation</b><div class="pkv-memory pkv-packed" aria-hidden="true"><i></i></div><strong>128-token block</strong><p>All layers occupy one contiguous 18 MiB block.</p></div>
-<div class="pkv-stage"><b>Transfer to host</b><div class="pkv-memory pkv-host" aria-hidden="true"><i></i></div><strong>One driver copy per block</strong><p>No gather step. The block maps directly to one row in the host buffer.</p></div>
-<div class="pkv-stage"><b>Stored object</b><div class="pkv-memory pkv-file" aria-hidden="true"><i></i></div><strong>18 MiB file</strong><p>The same block is the allocation, transfer and storage unit.</p></div>
-</div>
-</div>
-<p class="pkv-note">Restore paths can differ: vLLM uses a GPU kernel for segments below 28 KiB; SGLang's kernel reads pinned host memory directly. A file is also not an NVMe command: the storage stack splits large I/O at the device's transfer limit.</p>
+<p class="solution-caption">Illustrative ranges and offsets. One API call still contains multiple copy operations; batching does not turn them into one contiguous GPU range or one NVMe command.</p>
 </figure>
+<div class="solution-tradeoff"><p><strong>Saves:</strong> a separate driver call for each range.</p><p><strong>Costs:</strong> the driver still processes each descriptor. Small ranges can make submission CPU-bound; larger pages also waste more space at sequence tails.</p></div>
+<p class="solution-detail">In the tested Qwen3-4B layout, one 64-token page has 36 layer segments of 256 KiB and becomes a 9 MiB file. Loads below 28 KiB per segment use a GPU kernel instead. <a href="#copy">Copy measurements</a> · <a href="#page-cost">Page-size costs</a></p>
+</article>
 
+<article class="solution" id="solution-kernel">
+<h3><span class="solution-num">2</span> SGLang: let a GPU kernel walk the pages</h3>
+<p>SGLang's <a href="https://www.sglang.io/blog/hicache">hierarchical cache</a>
+uses a GPU kernel to process many small ranges without submitting a driver
+copy for each one. On restore it reads pinned host memory directly and
+places the data in the GPU pages. With the default host layout, a store
+first gathers the pages inside GPU memory, then copies the packed K and
+V data to the host.</p>
+<figure class="solution-figure">
+<figcaption>Restore: one GPU kernel reads host memory and scatters into pages</figcaption>
+<div class="gather-diagram restore-kernel-diagram">
+<div class="solution-stage"><b>Pinned host memory</b><div class="kv-packed"><div><span class="range-a">K₀</span><span class="range-b">K₁</span></div><div><span class="range-c">V₀</span><span class="range-d">V₁</span></div></div><small>KV rows read from storage</small></div>
+<div class="gather-to-host"><span aria-hidden="true">→</span><strong>GPU kernel reads host rows</strong><small>Data crosses PCIe</small></div>
+<div class="gpu-gather-region"><b>GPU memory</b><div class="gather-inner">
+<div class="gather-operation"><strong>Kernel scatters rows</strong><span aria-hidden="true">↓</span></div>
+<div class="kv-scatter" aria-label="Key and value segments placed in separate GPU page ranges"><span class="range-a">K₀</span><span class="range-c">V₀</span><span class="range-b">K₁</span><span class="range-d">V₁</span></div>
+<small>Noncontiguous GPU destinations</small>
+</div></div>
+</div>
+<p class="solution-caption">Two illustrative K/V row pairs. The restore kernel directly accesses pinned host memory; it does not submit a driver copy for each row. In the default store direction, the gather is followed by per-page K/V driver copies, batched only above the size threshold.</p>
+</figure>
+<div class="solution-tradeoff"><p><strong>Saves:</strong> driver work on small, scattered transfers.</p><p><strong>Costs:</strong> kernel work and, for this store layout, a staging buffer and an extra GPU copy. Storage can still issue many small file reads.</p></div>
+<p class="solution-detail">The 1-token default page contains 144 KiB across all layers. With NIXL it produces two 72 KiB files. The documented 64-token setting produces two 4.5 MiB files. <a href="#copy">Kernel-copy measurements</a> · <a href="#page-per-file">Storage-backend results</a></p>
+</article>
+
+<article class="solution" id="solution-layout">
+<h3><span class="solution-num">3</span> MAX: make the allocation the transfer unit</h3>
+<p>MAX allocates every layer of a token block in one contiguous GPU
+region. It can copy that block directly to one host-buffer row. The
+release tested here stores the same block in one file.</p>
+<figure class="solution-figure">
+<figcaption>Restore: copy one contiguous block directly</figcaption>
+<div class="contiguous-diagram">
+<div class="solution-stage"><b>Host row</b><div class="layer-block host-block"><span>L₀</span><span>L₁</span><span>…</span><span>L₃₅</span></div><strong>18 MiB contiguous</strong><small>One block read from storage</small></div>
+<div class="single-copy"><span aria-hidden="true">→</span><strong>One copy</strong><small>No scatter</small></div>
+<div class="solution-stage"><b>GPU block</b><div class="layer-block"><span>L₀</span><span>L₁</span><span>…</span><span>L₃₅</span></div><strong>18 MiB contiguous</strong><small>128 tokens, all 36 layers</small></div>
+</div>
+<p class="solution-caption">The same block boundary defines the GPU allocation, host transfer and stored object. An 18 MiB file read still splits into multiple NVMe commands at the device transfer limit.</p>
+</figure>
+<div class="solution-tradeoff"><p><strong>Saves:</strong> gather/scatter steps and per-layer copy descriptors.</p><p><strong>Costs:</strong> unused space in the final block and coarser prefix-reuse boundaries. The storage reader and host-memory policy still determine behavior under load.</p></div>
+<p class="solution-detail">The block is large because it includes all layers, not because an entire conversation occupies one GPU allocation. <a href="#page-cost">Allocation costs</a> · <a href="#load">Concurrent-restore results</a></p>
+</article>
+</div>
+
+<p><strong>Where LMCache fits.</strong> The fourth tested system groups sixteen
+16-token pages into a 256-token chunk without enlarging the GPU pages.
+That gives a 36 MiB storage object for this model. LMCache uses batched
+driver copies for segments of at least 32 KiB, and a GPU gather/scatter
+kernel with a staging buffer below that. It combines batching and
+GPU copying with an independent storage-chunk size.</p>
 <details class="layout-details"><summary>Layout details and version settings</summary>
 <div class="scroll"><table>
 <caption>How each engine turns the scattered GPU pages of a sequence into a stored object</caption>
@@ -237,12 +408,6 @@ I/O through host memory.</p>
 </tbody>
 </table></div>
 </details>
-<p>vLLM batches per-layer copies and defaults to a larger page. LMCache
-groups small pages into a larger storage chunk. SGLang's
-<a href="https://www.sglang.io/blog/hicache">hierarchical cache</a>
-uses GPU kernels to move small pages, while its storage backend still
-handles one object per page, or separate K and V objects. MAX allocates
-all layers of a block contiguously, so each block needs one copy.</p>
 <p>Prefix lookup is a separate choice. vLLM, LMCache and MAX chain
 hashes over 64-token blocks, 256-token chunks and 128-token blocks,
 respectively. SGLang uses a radix tree whose nodes track pages across
@@ -256,11 +421,32 @@ The tested vLLM and LMCache versions already batch copies and use GPU
 kernels for some small transfers. The relevant comparison is therefore
 between these implementations and layouts, rather than an assumption
 that each page requires a separate driver call.</p>
-
 </section>
 
 <section id="setup">
-<h2>Test setup</h2>
+<h2>Evaluating the three approaches as the workload grows</h2>
+<p>We set out to evaluate the pros and cons of all three solutions at
+increasing load. The comparison covers vLLM, SGLang and MAX, plus
+LMCache's chunking implementation. We use each implementation's own
+code and vary the conditions that can expose its costs:</p>
+<div class="study-grid">
+<a href="#stored-object"><strong>Longer contexts</strong><span>vLLM and MAX at 10,000 and 30,000 tokens: restore latency versus recomputation.</span></a>
+<a href="#load"><strong>Overlapping restores</strong><span>One at a time, then 4, 6 and 8 returning requests per second.</span></a>
+<a href="#host-memory"><strong>Host-memory pressure</strong><span>Reduce the host pool; compare retained copies with staging-only buffers.</span></a>
+<a href="#shared-drive"><strong>Competing I/O</strong><span>Add a second stream that keeps a 36 MiB read outstanding.</span></a>
+<a href="#one-head"><strong>Smaller per-GPU transfers</strong><span>Emulate the sizes of one rank in an eight-way tensor-parallel split.</span></a>
+<a href="#many-prompts"><strong>Cache reuse</strong><span>Repeat conversations and vary shared prefixes, including more prefixes than the GPU holds.</span></a>
+</div>
+<p>We measure time to first token, copy and read throughput, CPU cost,
+memory requirements and whether the engine actually uses the restored
+cache. These are controlled scaling tests on one GPU per host;
+the eight-way case emulates transfer sizes on one GPU.</p>
+<div class="decision"><b>Measured result</b><span>With suitable storage
+settings, successful restores of 10,000-token conversations took
+0.17–0.23 s, versus 0.72–0.75 s to recompute them. The larger differences
+appeared under load, host-memory pressure and competing I/O. The tables
+below show the configuration and failure mode behind each result.</span></div>
+<h3>Test setup</h3>
 <div class="scroll"><table>
 <caption>Test setup</caption>
 <thead>
