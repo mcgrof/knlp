@@ -24,7 +24,7 @@
 </section>
 <aside class="callout" aria-label="December TurboQuant comparison" style="margin:28px 0">
 <strong>December 7 update: TurboQuant, symmetric FP8 and asymmetric KV</strong>
-<p>The new comparison covers three models, seven quality tasks, measured GPU memory and contexts through 128K. Optimized prefix-cached serving attempted all 24 trials: ten passed and fourteen failed the fresh-versus-cached output check, including two fixed K16/V8 trials. It establishes no serving winner. These conditions differ from the earlier results below. <a href="turboquant-comparison.html">Read the full comparison and serving analysis →</a></p>
+<p>The new comparison covers three models, seven quality tasks, measured GPU memory and contexts through 128K. Optimized prefix-cached serving attempted all 24 trials: ten reached diagnostic timing and fourteen failed the prefix-output check, including two fixed K16/V8 trials. All 24 also failed mixed-batch output agreement. It establishes no serving winner. These conditions differ from the earlier results below. <a href="turboquant-comparison.html">Read the full comparison and serving analysis →</a></p>
 </aside>
 <section id="decision" aria-labelledby="decision-title">
 <p class="eyebrow">Precision and scaling · two Qwen checkpoints</p>
