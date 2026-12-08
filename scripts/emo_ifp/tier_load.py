@@ -427,6 +427,11 @@ def main():
         "Only 'plain' and the --route arms on the full weights run",
     )
     ap.add_argument(
+        "--prompt-max",
+        type=int,
+        help="with --answers: keep at most this many prompt tokens",
+    )
+    ap.add_argument(
         "--mix",
         action="store_true",
         help="fill a batch from all domains in turn, not from one; the "
@@ -843,6 +848,8 @@ def main():
             tail = [x[len(x) - Q :] for x in ctx]
             short = min(len(x) for x in head)
             assert short > 0
+            # The logits of a long prompt of a large batch do not fit.
+            short = min(short, args.prompt_max or short)
             kept.append(short * B / sum(len(x) for x in head))
             prompts = [x[-short:] for x in head]
             nch = len(items[members[0][0]][members[0][1]]["choices"])
