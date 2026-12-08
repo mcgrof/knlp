@@ -968,14 +968,20 @@ python -m research.kv_compactor.parity STORE.safetensors --model Qwen/Qwen3-14B 
           written bytes and decoded bit for bit to the resident tensors.
           Three patient 01 stores then continued the real reader, with its
           experts widened to 16 bits on the CPU: identical greedy tokens and
-          a logit difference of exactly zero. The memory column is the new
-          number. The decoded store is 1.7 to 5.3 times the packed file.
+          a logit difference of exactly zero. The Qwen3-14B stores behind the
+          historical table above were not kept after their run, so the
+          patient 01 stores were rebuilt with the same command, model
+          revision and inputs on a 48 GB GPU, and checked the same way,
+          with the real Qwen3-14B reader for the continuation: five of five
+          pass. The memory column is the new number. The decoded store is
+          1.7 to 5.3 times the packed file on gpt-oss-20b and 9.8 to 11.9
+          times on Qwen3-14B.
         </p>
         <div aria-label="Packed and decoded bytes of real gpt-oss-20b stores" class="table-scroll" role="region" tabindex="0">
           <table>
             <thead>
               <tr>
-                <th scope="col">gpt-oss-20b store, patient 01</th>
+                <th scope="col">Store, patient 01</th>
                 <th scope="col">Packed file</th>
                 <th scope="col">Decoded in reader memory</th>
                 <th scope="col">Expansion</th>
@@ -983,25 +989,37 @@ python -m research.kv_compactor.parity STORE.safetensors --model Qwen/Qwen3-14B 
               </tr>
             </thead>
             <tbody>
-              <tr><th scope="row">KVzip+ · K8/V8 · 77% budget</th><td>20.6 MB</td><td>84.3 MB</td><td>4.1x</td><td>bytes, decode, continuation</td></tr>
-              <tr><th scope="row">KVzip+ · K8/V8 · 100% budget</th><td>24.6 MB</td><td>102.0 MB</td><td>4.1x</td><td>bytes, decode, continuation</td></tr>
-              <tr><th scope="row">KVzip+ · K8/V8 · 400% budget</th><td>76.0 MB</td><td>229.4 MB</td><td>3.0x</td><td>bytes, decode, continuation</td></tr>
-              <tr><th scope="row">KVzip+ · K8/V8 · 600% budget</th><td>110.3 MB</td><td>272.6 MB</td><td>2.5x</td><td>bytes, decode</td></tr>
-              <tr><th scope="row">KVzip+ · K16/V16 · 200% budget</th><td>43.4 MB</td><td>102.5 MB</td><td>2.4x</td><td>bytes, decode</td></tr>
-              <tr><th scope="row">KVzip repeat pass · K8/V8 · 77% budget</th><td>20.6 MB</td><td>102.5 MB</td><td>5.0x</td><td>bytes, decode</td></tr>
+              <tr><th scope="row">Qwen3-14B · KVzip+ · K8/V4 · 38.5% budget</th><td>38.3 MB</td><td>453.5 MB</td><td>11.9x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">Qwen3-14B · KVzip+ · K8/V4 · 50% budget</th><td>49.5 MB</td><td>577.5 MB</td><td>11.7x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">Qwen3-14B · KVzip+ · K8/V4 · 77% budget</th><td>76.2 MB</td><td>809.5 MB</td><td>10.6x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">Qwen3-14B · KVzip+ · K8/V4 · 100% budget</th><td>98.8 MB</td><td>964.6 MB</td><td>9.8x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">Qwen3-14B · KVzip repeat pass · K8/V4 · 77% budget</th><td>76.2 MB</td><td>781.4 MB</td><td>10.3x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">gpt-oss-20b · KVzip+ · K8/V8 · 77% budget</th><td>20.6 MB</td><td>84.3 MB</td><td>4.1x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">gpt-oss-20b · KVzip+ · K8/V8 · 100% budget</th><td>24.6 MB</td><td>102.0 MB</td><td>4.1x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">gpt-oss-20b · KVzip+ · K8/V8 · 400% budget</th><td>76.0 MB</td><td>229.4 MB</td><td>3.0x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">gpt-oss-20b · KVzip+ · K8/V8 · 600% budget</th><td>110.3 MB</td><td>272.6 MB</td><td>2.5x</td><td>bytes, decode</td></tr>
+              <tr><th scope="row">gpt-oss-20b · KVzip+ · K16/V16 · 200% budget</th><td>43.4 MB</td><td>102.5 MB</td><td>2.4x</td><td>bytes, decode</td></tr>
+              <tr><th scope="row">gpt-oss-20b · KVzip repeat pass · K8/V8 · 77% budget</th><td>20.6 MB</td><td>102.5 MB</td><td>5.0x</td><td>bytes, decode</td></tr>
             </tbody>
           </table>
         </div>
         <p>
-          The file holds 8-bit cells for the kept positions only. The loader
-          widens them to 16 bits, pads every head to the longest head of its
-          layer and adds the template and window rows. Against the 290 MB
-          whole-record cache the 20.6 MB store saves 3.4 times the memory,
-          not 14. The Qwen3-14B stores behind the historical table above were
-          not kept after their run, so the 77.5 MB figure there still has no
-          measured decoded number; by the same loader a K8/V4 store expands
-          about five times, so about 390 MB is the expectation, not a
-          measurement.
+          The file holds 8-bit or 4-bit cells for the kept positions only.
+          The loader widens them to 16 bits, pads every head to the longest
+          head of its layer and adds the template and window rows. Two
+          factors multiply on Qwen3-14B: the 8-bit keys and 4-bit values
+          widen about 2.7 times, and the kept cells spread so unevenly over
+          the 8 heads of each layer that padding adds 4.4 times more. So the
+          77.5 MB figure in the historical table is 809.5 MB in reader
+          memory, 40 percent of the 2,011 MB whole-record cache rather than
+          4 percent, and the store saves 2.5 times the memory in this
+          loader, not 26. The padding is the loader&rsquo;s dense row layout,
+          not the selection: a ragged per-head layout would hold the same
+          360,000 cells in about 184 MB at 16 bits. The gpt-oss-20b stores
+          expand about 4 times for the same reasons in smaller measure. On
+          both readers the first rebuild attempt matters less than this
+          number: a serving comparison that charges the store its packed
+          bytes undercounts its memory by an order of magnitude.
         </p>
         <div class="note">
           <p>
