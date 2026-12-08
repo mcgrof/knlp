@@ -93,7 +93,9 @@ each choice is decoded as the continuation of its question, and the
 choice with the highest log probability per character is the answer.
 The last Q tokens of the question are decoded as well, so a changed
 routing then also applies to them. Batches hold prompts of like
-length.
+length. With --generate G each arm also writes G tokens of its own
+by greedy decode, and its written answer is the choice that shares
+the most first tokens with this text.
 
 The run prints the GPU memory at each stage: in tensors, held by the
 PyTorch allocator, and in use on the device. --compact moves the model
@@ -425,6 +427,15 @@ def main():
         "is the answer. The last Q tokens of the question are decoded "
         "too, so with Q above 0 a changed routing also applies to them. "
         "Only 'plain' and the --route arms on the full weights run",
+    )
+    ap.add_argument(
+        "--generate",
+        type=int,
+        default=0,
+        metavar="G",
+        help="with --answers 0: also let each arm write G tokens of its "
+        "own (greedy), and take as its answer the choice that this "
+        "text starts with",
     )
     ap.add_argument(
         "--prompt-max",
@@ -841,6 +852,28 @@ def main():
         else:
             flat = [(d, i) for d in doms for i in rank[d]]
         scored, kept = [], []
+        G = args.generate
+        assert not G or Q == 0, "--generate needs --answers 0"
+
+        @torch.no_grad()
+        def generate(prompts, a, G):
+            """Greedy text of G tokens per request, with the arm's routing
+            in the decode steps."""
+            use_full()
+            live.update(mode=None, tier=None, route=None)
+            o = model(input_ids=torch.tensor(prompts, device="cuda"), use_cache=True)
+            x = o.logits[:, -1].argmax(-1)
+            past, toks = o.past_key_values, [x]
+            del o
+            live.update(mode=None if a == "plain" else a, route=routes.get(a))
+            for t in range(G - 1):
+                live["t"], live["n"] = t, 0
+                o = model(input_ids=x[:, None], past_key_values=past, use_cache=True)
+                past, x = o.past_key_values, o.logits[:, -1].argmax(-1)
+                toks.append(x)
+            live.update(mode=None, tier=None, route=None)
+            return torch.stack(toks, 1).tolist()
+
         for g0 in range(0, len(flat) - B + 1, B):
             members = flat[g0 : g0 + B]
             ctx = [ids_of(items[d][i]["context"]) for d, i in members]
@@ -878,6 +911,7 @@ def main():
                         [-float(v[Q : Q + len(c), b].sum()) for b, c in enumerate(ch)]
                     )
                     del logits, v
+            gen = {a: generate(prompts, a, G) for a in lp} if G else {}
             for b, (d, i) in enumerate(members):
                 it = items[d][i]
                 r = {"domain": d, "id": it["id"], "gold": it["gold"], "arms": {}}
@@ -890,6 +924,21 @@ def main():
                         "pred": max(range(nch), key=pc.__getitem__),
                         "pred_raw": max(range(nch), key=s.__getitem__),
                     }
+                    if G:
+                        g = gen[a][b]
+                        # The choice that shares the most first tokens
+                        # with the text. No choice when none shares a
+                        # token or two choices share equally many.
+                        lcp = []
+                        for c in map(ids_of, it["choices"]):
+                            n = 0
+                            while n < min(len(c), G) and g[n] == c[n]:
+                                n += 1
+                            lcp.append(n)
+                        top = max(lcp)
+                        one = top > 0 and lcp.count(top) == 1
+                        r["arms"][a]["gen"] = g
+                        r["arms"][a]["gen_pred"] = lcp.index(top) if one else -1
                 scored.append(r)
             print(f"batch {g0 // B + 1} of {len(flat) // B} done", flush=True)
         summary = {}
@@ -918,6 +967,50 @@ def main():
                     r["arms"][a]["pred"] == r["arms"]["plain"]["pred"] for r in scored
                 ),
             }
+            if G:
+                gp = [r["arms"][a]["gen_pred"] for r in scored]
+                g0_ = [r["arms"]["plain"]["gen_pred"] for r in scored]
+                gold = [r["gold"] for r in scored]
+                d = [int(x == y) - int(z == y) for x, z, y in zip(gp, g0_, gold)]
+                db = [sum(d[i * B : (i + 1) * B]) / B for i in range(nb)]
+                same = [
+                    next(
+                        (
+                            n
+                            for n, (x, y) in enumerate(
+                                zip(r["arms"][a]["gen"], r["arms"]["plain"]["gen"])
+                            )
+                            if x != y
+                        ),
+                        G,
+                    )
+                    for r in scored
+                ]
+                v["gen"] = {
+                    "correct": sum(x == y for x, y in zip(gp, gold)),
+                    "no_choice": sum(x < 0 for x in gp),
+                    "gained": sum(x > 0 for x in d),
+                    "lost": sum(x < 0 for x in d),
+                    "diff_mean": statistics.mean(d),
+                    "ci_items": half_width(d),
+                    "ci_batches": half_width(db, t=True),
+                    "same_pred": sum(x == y for x, y in zip(gp, g0_)),
+                    "same_text": sum(n == G for n in same),
+                    "same_tokens_mean": statistics.mean(same),
+                }
+                w = v["gen"]
+                print(
+                    f"{a} written: correct {w['correct']}/{v['items']}, no choice "
+                    f"{w['no_choice']}; against plain "
+                    f"{100 * w['diff_mean']:+.2f} points +- "
+                    f"{100 * (w['ci_items'] or 0):.2f} (items) +- "
+                    f"{100 * (w['ci_batches'] or 0):.2f} (batches), gained "
+                    f"{w['gained']}, lost {w['lost']}, same answer "
+                    f"{w['same_pred']}/{v['items']}; same {G} tokens "
+                    f"{w['same_text']}/{v['items']}, mean equal start "
+                    f"{w['same_tokens_mean']:.1f} tokens",
+                    flush=True,
+                )
             print(
                 f"{a}: correct {v['correct']}/{v['items']} "
                 f"({100 * v['correct'] / v['items']:.2f}%); by domain "
