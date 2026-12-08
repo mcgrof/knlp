@@ -84,6 +84,22 @@ The KV brick keeps keys at 16 bits because keys are what break. Symmetric
 FP8 keys collapse on models with large key bias, and the damage follows the
 bias magnitude ([FP8 failure atlas](fp8-kv-failure-atlas.html)).
 
+### The evidence behind each choice
+
+Each choice rests on a measurement that has its own page. The table gives
+the result that decided the choice and the page that holds it.
+
+| choice | result that decided it | results page |
+|---|---|---|
+| Weights at int8 and not int4 | int8 agrees with the 16-bit model on 0.98 of the predicted tokens, with perplexity unchanged. Int4 costs 5% to 19% in perplexity on held-out text, with or without activation-aware scaling (AWQ) or second-order error compensation (GPTQ). | [weight quantization study](fim_quantization.html) |
+| Keys stay at 16 bits | With FP8 keys, Qwen2.5-7B solves 5 of 1,319 GSM8K problems. The damage follows the size of the key bias. | [TurboQuant comparison](turboquant-comparison.html), [FP8 failure atlas](fp8-kv-failure-atlas.html) |
+| Values at FP8 | K16/V8 saves 25% of the KV bytes. Its prediction loss changes by 0.0008 nats per token or less on four models at an 8,192-token context, and the largest increase is 0.0003. | [KV compression frontier](kv-compression-frontier.html), [asymmetric quantization](asymmetric-quantization.html) |
+| K16/V8 and not a smaller format | TurboQuant at 4 bits saves 63% to 66% of the cache. In the Qwen3-8B serving test at the 8K pressure load it met the latency targets for 14 of 1,870 requests, and K16/V8 met them for all 1,870. A predictor of the values at the bytes of K16/V8 added 0.067 to 0.168 nats per token. | [TurboQuant comparison](turboquant-comparison.html), [K16/V8 against a LowRAM-style predictor](asymmetric-lowram.html) |
+| No FP8 keys with a stored bias | The repair recovers the quality, but its serving path has 0.654 times the request throughput at equal memory. | [pre-bias repair study](bias-aware-kv-quantization.html) |
+| K16/V8 in a serving engine | With packed int4 weights it gives 3.45% more request throughput than a 16-bit cache. | [asymmetric KV results](asymmetric-results.html#throughput) |
+| An exact output head | The certificate returns the float32 argmax at every position. On held-out hidden states it reads 51% to 56% of the head. | [certified decode](lm-head-decode.md) |
+| KV cache length: two candidates | A selected store builds in under 80 seconds per record. From half of the cartridge's bytes it answers as well as a trained cartridge, or better, on three readers. Neither is in the matrix. | [cartridges against stores](cartridges-vs-stores.html), [cartridges](cartridges.html), [cartridge quantization study](cartridge-asymmetric-quantization.html), [stores on SSD](mflashkv.html) |
+
 Linear-attention models (Gated DeltaNet, Mamba2, RWKV) remove the KV pool
 instead of shrinking it. They are a model class and not a brick: the KV and
 cartridge bricks do not apply to them, and the weight and head bricks have
