@@ -1255,10 +1255,13 @@
               comparisons. It does not report a measured SSD serving result.
             </p>
             <p>
-              <a href="https://github.com/MiniMax-AI/MFlashKV">MFlashKV</a>
-              explores SSD-backed serving. Its modeled transfer times have been
-              removed from these result charts so estimates are not confused
-              with measurements from this experiment.
+              <a href="mflashkv.html">MFlashKV</a> explores SSD-backed
+              serving. A modeled restore-cost table stood here on December 7,
+              2026. It was an estimate from the paper’s transfer rates, not a
+              run, and its memory column was the packed file size, not GPU
+              memory. It now lives on the MFlashKV page as history, with its
+              corrections, the three separate questions a fair comparison
+              asks, and the parity tests a measurement must pass first.
             </p>
           </div>
         </details>
@@ -1338,6 +1341,9 @@
           ><a href="https://arxiv.org/abs/2506.06266"
             ><strong>Cartridges paper</strong
             ><span>Training compact document memory</span></a
+          ><a href="mflashkv.html"
+            ><strong>MFlashKV: transport, model and parity tests</strong
+            ><span>Serving from SSD, and what a fair test needs</span></a
           >
         </div>
       </section>
