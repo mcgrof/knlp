@@ -197,6 +197,7 @@ struct Config {
   std::string gpu_scatter = "kernel";
   bool reuse_blocks = false;
   size_t spoil = 32 * 1024 * 1024;
+  size_t idle_ms = 0;
   // Direct reads use fresh blocks for every timed run unless told otherwise.
   bool cold() const { return direct && !reuse_blocks; }
   bool dmabuf() const { return dest != "host"; }
@@ -285,6 +286,7 @@ Config parse(int argc, char **argv) {
                    "  [--iterations N] [--seed N] [--directory DIR]\n"
                    "  [--direct | --drop-cache-hint | --memory]\n"
                    "  [--order random|rotate] [--reuse-blocks] [--spoil-bytes N]\n"
+                   "  [--idle-ms N]\n"
                    "  [--io sync|uring] [--queue-depth N]\n"
                    "  [--dest host|dmabuf-heap|dmabuf-gpu]\n"
                    "  [--descriptor-reads vector|single] [--gpu-scatter kernel|memcpy]\n"
@@ -297,6 +299,7 @@ Config parse(int argc, char **argv) {
                    "before each timed run, so no path reads blocks that were read\n"
                    "just before. --reuse-blocks restores one shared copy and one\n"
                    "selection; drives can answer such repeated reads much faster.\n"
+                   "--idle-ms waits before each timed run, for a drive that was idle.\n"
                    "--io uring keeps --queue-depth reads in flight (needs a build\n"
                    "with -DDPB_URING). --dest dmabuf-heap and dmabuf-gpu read with\n"
                    "io_uring straight into a registered DMA-BUF and need --direct,\n"
@@ -318,6 +321,7 @@ Config parse(int argc, char **argv) {
     else if (key == "--seed") c.seed = parse_uint(value);
     else if (key == "--queue-depth") c.queue_depth = parse_uint(value);
     else if (key == "--spoil-bytes") c.spoil = parse_uint(value);
+    else if (key == "--idle-ms") c.idle_ms = parse_uint(value);
     else if (key == "--directory") c.directory = value;
     else if (key == "--selection") c.selection = value;
     else if (key == "--io") c.io = value;
@@ -371,6 +375,8 @@ Config parse(int argc, char **argv) {
     throw std::runtime_error("--reuse-blocks applies to --direct only");
   if (c.spoil % alignment || c.spoil > max_bytes)
     throw std::runtime_error("spoil bytes must be a multiple of 4096 and at most 2 GiB");
+  if (c.idle_ms > 10000 || (c.idle_ms && c.memory))
+    throw std::runtime_error("idle time is at most 10000 ms and applies to file reads");
   if (c.dmabuf() && (c.io != "uring" || !c.direct))
     throw std::runtime_error("a DMA-BUF destination needs --io uring and --direct; it has no buffered path");
   if (c.dmabuf() && c.fragment % 8)
@@ -880,6 +886,8 @@ struct Experiment {
         if (ret) { errno = ret; fail_errno("posix_fadvise drop-cache hint"); }
       }
       if (c.cold() && c.spoil) spoil();
+      // A drive that has had no request for some time can answer slower.
+      if (c.idle_ms) usleep(static_cast<useconds_t>(c.idle_ms * 1000));
     }
     Sample result;
     result.selected = p.selected.size();
@@ -1074,7 +1082,8 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
             << ", \"iov_max_used\": " << e.limit
             << ", \"descriptor_reads\": \"" << (c.dmabuf() ? "single" : c.descriptor_reads)
             << "\", \"file_regions\": " << (c.memory ? 0 : c.regions())
-            << ", \"spoil_bytes\": " << (c.cold() ? c.spoil : 0) << "},\n"
+            << ", \"spoil_bytes\": " << (c.cold() ? c.spoil : 0)
+            << ", \"idle_ms\": " << c.idle_ms << "},\n"
             << "  \"selected_fragments\": " << e.count << ",\n"
             << "  \"useful_bytes\": " << e.count * c.fragment << ",\n"
             << "  \"notes\": [\"" << (gpu ? "Reads land in GPU memory through a registered DMA-BUF; the staged path scatters on the GPU"

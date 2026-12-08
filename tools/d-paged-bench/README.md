@@ -97,6 +97,11 @@ gains from repeated reads. Every direct result also carries a
 `repeat_control`: one fresh run of the descriptor path, then the same
 reads three more times with nothing in between.
 
+The read of unrelated blocks also means that the drive is busy just
+before each timed run. `--idle-ms N` waits N milliseconds after it, to
+measure a restore that arrives at a drive that has had no request for
+that time. Report the two states apart.
+
 ### Reads in flight
 
 By default the replay is synchronous, with one read outstanding, and

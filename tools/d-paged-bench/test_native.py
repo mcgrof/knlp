@@ -153,8 +153,9 @@ class NativeReplayTests(unittest.TestCase):
         self.assertEqual(
             [s["after"] for s in rows[names[0]]], [names[2], names[2], names[2]]
         )
-        random = self.run_cell("--iterations", 6, "--seed", 3)
+        random = self.run_cell("--iterations", 6, "--seed", 3, "--idle-ms", 1)
         self.assertEqual(random["order"], "random")
+        self.assertEqual(random["config"]["idle_ms"], 1)
         self.assertEqual(random["read_protocol"], "reused_blocks")
         for repetition in range(6):
             positions = sorted(
