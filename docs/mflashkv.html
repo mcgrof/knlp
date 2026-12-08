@@ -1,0 +1,1074 @@
+<!doctype html>
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta content="width=device-width, initial-scale=1" name="viewport" />
+    <title>MFlashKV: transport, model and parity tests | knlp</title>
+    <meta
+      content="MFlashKV serves MiniMax-M4's sparse attention from SSD. On an unchanged reader only its transport applies. This page keeps the earlier estimate as history, splits the question in three, and lists the parity tests a measurement must pass first."
+      name="description"
+    />
+    <link href="https://knlp.io/mflashkv.html" rel="canonical" />
+    <link href="https://fonts.googleapis.com" rel="preconnect" />
+    <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b1118;
+        --panel: #121d28;
+        --line: #2c3c4c;
+        --ink: #eef3f8;
+        --muted: #adbdcc;
+        --green: #65e0b0;
+        --amber: #f3ba78;
+        --violet: #bba5ff;
+        --blue: #9ccaff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+        scroll-padding-top: 90px;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          17px/1.65 "IBM Plex Sans",
+          system-ui,
+          sans-serif;
+      }
+      a {
+        color: var(--blue);
+        text-underline-offset: 4px;
+      }
+      a:hover {
+        color: white;
+      }
+      a:focus-visible,
+      summary:focus-visible,
+      [tabindex]:focus-visible {
+        outline: 3px solid var(--green);
+        outline-offset: 5px;
+      }
+      p {
+        margin: 0 0 1.1rem;
+      }
+      h1,
+      h2,
+      h3 {
+        line-height: 1.15;
+        letter-spacing: -0.035em;
+        margin: 0 0 1rem;
+      }
+      h1 {
+        font-size: clamp(2.5rem, 5vw, 4.6rem);
+        max-width: 950px;
+        font-weight: 600;
+      }
+      h2 {
+        font-size: clamp(1.8rem, 3vw, 2.7rem);
+        font-weight: 500;
+      }
+      h3 {
+        font-size: 1.4rem;
+        font-weight: 500;
+      }
+      strong {
+        font-weight: 600;
+      }
+      .wrap {
+        max-width: 1160px;
+        margin: auto;
+        padding: 0 30px;
+      }
+      .topbar {
+        border-bottom: 1px solid var(--line);
+      }
+      .topbar .wrap {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 20px;
+        min-height: 72px;
+      }
+      .brand {
+        font-weight: 600;
+        color: var(--ink);
+        font-size: 1.35rem;
+        text-decoration: none;
+      }
+      .toplinks {
+        display: flex;
+        gap: 24px;
+        font-size: 0.9rem;
+      }
+      .eyebrow {
+        font-size: 0.85rem;
+        letter-spacing: 0.13em;
+        text-transform: uppercase;
+        color: var(--green);
+        margin-bottom: 22px;
+      }
+      .hero {
+        padding: 66px 0 36px;
+      }
+      .lead {
+        font-size: 1.25rem;
+        max-width: 830px;
+        color: var(--muted);
+        line-height: 1.6;
+      }
+      .scope {
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+      .summary {
+        display: grid;
+        grid-template-columns: 1.15fr 1fr;
+        gap: 40px;
+        border: 1px solid var(--line);
+        border-top: 3px solid var(--green);
+        background: var(--panel);
+        padding: 32px;
+        margin-top: 35px;
+        border-radius: 4px;
+      }
+      .summary h2 {
+        font-size: 1.7rem;
+      }
+      .summary .metric {
+        font-size: 3.5rem;
+        letter-spacing: -0.05em;
+        line-height: 1.1;
+        color: var(--green);
+      }
+      .small {
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+      .barrow {
+        margin: 15px 0;
+      }
+      .barlabel {
+        display: flex;
+        justify-content: space-between;
+        gap: 15px;
+        margin-bottom: 7px;
+        font-size: 0.95rem;
+      }
+      .track {
+        height: 12px;
+        background: #263542;
+        border-radius: 2px;
+      }
+      .bar {
+        height: 100%;
+        background: var(--green);
+        border-radius: 2px;
+      }
+      .bar.cart {
+        background: var(--amber);
+      }
+      .bar.full {
+        background: #b6c6d7;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 9px 22px;
+        font-size: 0.85rem;
+        color: var(--muted);
+        margin: 20px 0;
+      }
+      .key {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        margin-right: 7px;
+        background: var(--green);
+        border-radius: 50%;
+      }
+      .key.cart {
+        background: var(--amber);
+        border-radius: 0;
+      }
+      .key.coded {
+        background: var(--violet);
+        border-radius: 0;
+      }
+      .subnav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 24px;
+        padding: 20px 0;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 58px;
+      }
+      .subnav a {
+        font-size: 0.95rem;
+        text-decoration: none;
+        color: var(--muted);
+      }
+      section {
+        margin-bottom: 66px;
+      }
+      .intro {
+        max-width: 800px;
+        color: var(--muted);
+      }
+      .duo {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 24px;
+      }
+      .definition {
+        border-left: 2px solid var(--line);
+        padding: 3px 24px;
+      }
+      .definition p {
+        color: var(--muted);
+        margin: 0;
+      }
+      .plot {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        padding: 25px;
+        border-radius: 4px;
+      }
+      .plot h3 {
+        margin-bottom: 7px;
+      }
+      .plot svg {
+        width: 100%;
+        height: auto;
+        display: block;
+        margin: 18px 0;
+      }
+      svg text {
+        font:
+          16px system-ui,
+          sans-serif;
+        fill: var(--muted);
+      }
+      .gridline {
+        stroke: #2c3c4c;
+        stroke-width: 1;
+      }
+      .reference {
+        stroke: #718598;
+        stroke-width: 1;
+        stroke-dasharray: 5 5;
+      }
+      .store-line {
+        fill: none;
+        stroke: var(--green);
+        stroke-width: 3;
+      }
+      .store-dot {
+        fill: var(--green);
+        stroke: var(--panel);
+        stroke-width: 2;
+      }
+      .cart-dot {
+        fill: var(--amber);
+      }
+      .coded-dot {
+        fill: var(--violet);
+      }
+      .plot .finding {
+        font-size: 1rem;
+        line-height: 1.6;
+        min-height: 100px;
+      }
+      .tag {
+        font-size: 0.85rem;
+        display: inline-block;
+        color: var(--green);
+        margin-bottom: 12px;
+      }
+      .tag.caution {
+        color: var(--amber);
+      }
+      .note {
+        border-left: 3px solid var(--amber);
+        padding: 6px 22px;
+        margin: 26px 0;
+        color: var(--muted);
+      }
+      .note p:last-child {
+        margin: 0;
+      }
+      details {
+        border-top: 1px solid var(--line);
+        margin-top: 24px;
+        padding-top: 18px;
+      }
+      summary {
+        cursor: pointer;
+        font-size: 1rem;
+        font-weight: 500;
+        padding: 4px 0 13px;
+      }
+      details p {
+        color: var(--muted);
+      }
+      .table-scroll {
+        overflow-x: auto;
+        margin: 10px 0 22px;
+        max-width: 100%;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.9rem;
+        font-variant-numeric: tabular-nums;
+      }
+      th,
+      td {
+        padding: 13px 14px;
+        border-bottom: 1px solid var(--line);
+        text-align: left;
+        vertical-align: top;
+      }
+      thead th {
+        font-weight: 500;
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+      tbody th {
+        font-weight: 400;
+        min-width: 190px;
+      }
+      td {
+        white-space: nowrap;
+      }
+      tbody tr:hover {
+        background: #172430;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .costs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 24px;
+        margin: 25px 0;
+      }
+      .cost {
+        padding: 27px 30px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+      }
+      .cost .big {
+        font-size: 2.9rem;
+        line-height: 1.2;
+        letter-spacing: -0.04em;
+        color: var(--green);
+        margin: 10px 0;
+      }
+      .cost.cart .big {
+        color: var(--amber);
+      }
+      .method-grid {
+        display: grid;
+        grid-template-columns: 180px 1fr;
+        gap: 0;
+        margin: 25px 0;
+      }
+      .method-grid dt,
+      .method-grid dd {
+        border-bottom: 1px solid var(--line);
+        padding: 15px 0;
+        margin: 0;
+      }
+      .method-grid dt {
+        color: var(--muted);
+      }
+      .method-grid dd {
+        padding-left: 22px;
+      }
+      ul {
+        padding-left: 24px;
+        color: var(--muted);
+      }
+      li {
+        margin-bottom: 12px;
+      }
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px 26px;
+      }
+      .download {
+        display: inline-block;
+        padding: 10px 16px;
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        text-decoration: none;
+        margin: 8px 0;
+      }
+      footer {
+        padding: 30px 0 45px;
+        border-top: 1px solid var(--line);
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+      .skip {
+        position: absolute;
+        left: -9999px;
+      }
+      .skip:focus {
+        left: 20px;
+        top: 10px;
+        background: var(--bg);
+        padding: 12px;
+        z-index: 10;
+      }
+      .anchor {
+        scroll-margin-top: 40px;
+      }
+      .audit-table td {
+        white-space: normal;
+      }
+      code {
+        font-size: 0.85em;
+        overflow-wrap: anywhere;
+      }
+      @media (max-width: 760px) {
+        svg text {
+          font-size: 24px;
+        }
+        .wrap {
+          padding: 0 20px;
+        }
+        .hero {
+          padding-top: 38px;
+        }
+        .toplinks {
+          gap: 15px;
+          font-size: 0.85rem;
+        }
+        .toplinks a:last-child {
+          display: none;
+        }
+        .summary,
+        .duo,
+        .costs {
+          grid-template-columns: 1fr;
+        }
+        .summary {
+          padding: 24px;
+          gap: 20px;
+        }
+        .summary .metric {
+          font-size: 3rem;
+        }
+        .plot {
+          padding: 20px 14px;
+        }
+        .plot svg {
+          min-width: 0;
+        }
+        .plot .finding {
+          min-height: 0;
+        }
+        .subnav {
+          gap: 10px 20px;
+          margin-bottom: 40px;
+        }
+        section {
+          margin-bottom: 48px;
+        }
+        .definition {
+          padding-left: 18px;
+        }
+        .method-grid {
+          grid-template-columns: 1fr;
+        }
+        .method-grid dt {
+          border: 0;
+          padding-bottom: 0;
+          font-size: 0.9rem;
+        }
+        .method-grid dd {
+          padding-left: 0;
+        }
+        .cost .big {
+          font-size: 2.5rem;
+        }
+        h1 {
+          font-size: 2.7rem;
+        }
+        .lead {
+          font-size: 1.1rem;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+      }
+      @media print {
+        body {
+          background: white;
+          color: black;
+        }
+        .topbar,
+        .subnav {
+          display: none;
+        }
+        .wrap {
+          max-width: none;
+        }
+        .summary,
+        .plot,
+        .cost {
+          background: white;
+          border-color: #aaa;
+        }
+        p,
+        .muted,
+        .small,
+        .lead,
+        li {
+          color: #333;
+        }
+        details {
+          display: block;
+        }
+        details > * {
+          display: block;
+        }
+        a {
+          color: #16496e;
+        }
+        section {
+          break-inside: avoid;
+        }
+      }
+
+      .explain-table td {
+        white-space: normal;
+        min-width: 220px;
+      }
+      .bit-comparison {
+        margin-top: 24px;
+      }
+      .bit-track {
+        display: flex;
+        height: 36px;
+        background: #263542;
+        margin-top: 18px;
+        font-size: 14px;
+        font-weight: 600;
+        color: #08121a;
+        line-height: 36px;
+      }
+      .bit-track span {
+        text-align: center;
+        white-space: nowrap;
+      }
+      .key-bits {
+        background: var(--green);
+      }
+      .value-bits {
+        background: var(--violet);
+      }
+      .summary .barlabel {
+        flex-wrap: wrap;
+      }
+      .summary .barlabel strong {
+        margin-left: auto;
+      }
+      .key.repeat {
+        background: var(--blue);
+      }
+      .key.k16 {
+        background: var(--violet);
+        border-radius: 0;
+      }
+      .repeat-line {
+        fill: none;
+        stroke: var(--blue);
+        stroke-width: 3;
+        stroke-dasharray: 7 5;
+      }
+      .repeat-dot {
+        fill: var(--blue);
+        stroke: var(--panel);
+        stroke-width: 2;
+      }
+      .k16-dot {
+        fill: var(--violet);
+        stroke: var(--panel);
+        stroke-width: 2;
+      }
+      pre {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px 18px;
+        overflow-x: auto;
+        font-size: 0.92rem;
+        line-height: 1.5;
+      }
+      pre code {
+        font-size: 0.95em;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap" id="main">
+      <header class="hero" id="conclusion">
+        <div class="eyebrow">
+          KV memory · Serving from SSD · Written December 8, 2026
+        </div>
+        <h1>MFlashKV.<br />Is the transport worth it without the model?</h1>
+        <p class="lead">
+          <strong
+            >No measured comparison of MFlashKV against a KVzip+ store exists
+            yet.</strong
+          >
+          The MFlashKV row that stood on the
+          <a href="cartridges-vs-stores.html">cartridges-vs-stores page</a>
+          was an estimate from the paper&rsquo;s transfer rates, not a run. It
+          now lives here as history, with its corrections, next to the tests a
+          real comparison has to pass first.
+        </p>
+        <p class="intro">
+          MFlashKV is three things. A <strong>block transport</strong>: GPU
+          warps fetch 4 KiB blocks of key-value cache from NVMe SSDs over
+          RoCE with no CPU on the path. A <strong>trained sparse model</strong>:
+          MiniMax-M4&rsquo;s block-sparse attention with an indexer that picks
+          blocks two layers ahead. And the <strong>serving system</strong> that
+          joins them with a compressed index, a planner and a hot pool in GPU
+          memory. Only the transport is released. A fair test takes them one at
+          a time.
+        </p>
+        <p class="scope">
+          One reader so far, Qwen3-14B, modeled only · No GPU run · Parity
+          tests run on a CPU today
+        </p>
+        <div class="summary">
+          <div>
+            <span class="tag">What a transport can change</span>
+            <h2>Time, memory, throughput.<br />Never the answer.</h2>
+            <p class="small">
+              An unchanged reader given the same bytes gives the same answer
+              wherever the bytes rested. So for Qwen3-14B the transport is a
+              serving-cost question: time until the cache is usable, memory
+              while decoding, and requests served. Quality is settled by
+              parity, not re-measured.
+            </p>
+          </div>
+          <div>
+            <span class="tag caution">Three separate verdicts, none reached</span>
+            <p class="small">
+              Restore of the unchanged reader from SSD. Native transport
+              against the existing I/O path on one workload. An adapted sparse
+              model, only if the first two leave a gap. Each ends as integrate,
+              keep the current path, conditional, inconclusive or blocked. A
+              blocked test is not a negative result.
+            </p>
+          </div>
+        </div>
+      </header>
+      <nav aria-label="On this page" class="subnav">
+        <a href="#what-it-is">What it is</a
+        ><a href="#modeled">The earlier estimate</a
+        ><a href="#questions">Three questions</a
+        ><a href="#parity">Parity tests</a
+        ><a href="#rules">Decision rules</a
+        ><a href="#needs">What a run needs</a>
+      </nav>
+      <section id="what-it-is">
+        <h2>What MFlashKV is, and what it is not.</h2>
+        <p class="intro">
+          MFlashKV (MiniMax, December 2026, MIT code) keeps a session&rsquo;s
+          whole key-value history on a pool of NVMe SSDs and serves
+          MiniMax-M4&rsquo;s block-sparse attention from it. For each query the
+          model&rsquo;s indexer picks 128 blocks of 16 tokens two layers ahead
+          of the attention that will read them. A compressed index and a
+          recently-used pool stay in GPU memory. The missing blocks arrive as
+          4 KiB reads that GPU warps issue over RoCE straight to the SSD
+          target; the CPU is not on the path.
+        </p>
+        <div class="duo">
+          <div class="definition">
+            <h3>Not a compression method</h3>
+            <p>
+              KVzip and the KVzip+ store remove cache entries and keep the
+              rest. MFlashKV moves cache blocks. The two can be combined: a
+              store can travel through the transport. Comparing MiniMax-M4
+              served by MFlashKV with Qwen3-14B served from a store would not
+              say which method caused a difference.
+            </p>
+          </div>
+          <div class="definition">
+            <h3>Only the transport is released</h3>
+            <p>
+              The published tree holds the block I/O engine, the SSD target
+              and examples. The paper&rsquo;s active-decode result also needs
+              the trained early selection, the index, the planner and the
+              runtime, and the M4 weights were announced but not released at
+              the revision read. The paper reports about 420B tokens of
+              training to recover quality after its pooling change; that is
+              not evidence of cheap adaptation on another reader.
+            </p>
+          </div>
+        </div>
+        <p>
+          On a dense reader such as Qwen3-14B the early selection does not
+          apply: the reader attends to every retained row, so between decode
+          steps the whole cache has to be in GPU memory. The transport still
+          applies between turns, when a session&rsquo;s cache is restored
+          before its next question. That restore is the only point where
+          MFlashKV and a store meet on an unchanged reader.
+        </p>
+      </section>
+      <section id="modeled">
+        <h2>The earlier estimate, kept as history.</h2>
+        <p class="intro">
+          This table stood on the cartridges-vs-stores page from December 7,
+          2026. The rates are the paper&rsquo;s measured transport rates,
+          about 115 GB/s over eight remote SSDs and 14.6 GB/s over one,
+          applied to this project&rsquo;s own byte counts. Nothing in it was
+          run. The accuracies are the measured LongHealth panel scores over
+          four patient records and 80 questions; the sizes are patient 01.
+        </p>
+        <div aria-label="Modeled restore cost per turn on Qwen3-14B" class="table-scroll" role="region" tabindex="0">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Qwen3-14B, patient 01</th>
+                <th scope="col">Accuracy</th>
+                <th scope="col">Packed bytes in the file</th>
+                <th scope="col">Restore per turn, 8 remote SSDs / 1 SSD</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Whole record, prefilled</th><td>87.3%</td><td>2.01 GB</td><td>prefill, 0.5 to 0.9 s on one H100</td></tr>
+              <tr><th scope="row">Whole record on SSD, MFlashKV transport</th><td>87.3%</td><td>2.01 GB</td><td>17 ms / 138 ms</td></tr>
+              <tr><th scope="row">KVzip+ store · K8/V4 · 77% budget, on SSD</th><td>87.1%</td><td>77.5 MB</td><td>0.7 ms / 5.3 ms</td></tr>
+              <tr><th scope="row">Cartridge · K16/V16, on SSD</th><td>75.2%</td><td>100.8 MB</td><td>0.9 ms / 6.9 ms</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="finding">
+          Four corrections govern what this table may be used for.
+        </p>
+        <details open>
+          <summary>The corrections</summary>
+          <p>
+            <strong>Packed bytes are not GPU memory.</strong> The earlier
+            column was titled &ldquo;in GPU memory while decoding&rdquo;. The
+            77.5 MB is the store&rsquo;s file. The loader decodes the 8-bit
+            keys and 4-bit values to the reader&rsquo;s 16-bit dtype and pads
+            every head to the longest head of its layer, so the store holds
+            more memory than its file once decoded. How much is a measurement
+            the parity tests below report; the whole-record row and the
+            cartridge row are 16-bit already and expand only by padding.
+          </p>
+          <p>
+            <strong>87.1% against 87.3% is not equivalence.</strong> The
+            paired 95% interval for the store minus the whole record is
+            &minus;0.042 to +0.035. A difference this uncertain does not
+            pass a two-point loss margin. The panel shows close point
+            estimates on four records, nothing stronger.
+          </p>
+          <p>
+            <strong>The per-layer window was counted for one record.</strong>
+            The earlier text set one record&rsquo;s per-layer bytes against the
+            compute window of a batch of eight. A batch of eight distinct
+            sessions reads eight times the blocks unless the runtime truly
+            shares them. The window arithmetic must sum the missing blocks over
+            every active session after real deduplication.
+          </p>
+          <p>
+            <strong>Restore and active offload are different.</strong>
+            Restoring once per turn, then decoding from GPU memory, keeps the
+            active cache resident. Fetching layer blocks during every decode
+            step is what the paper does on its own model, with a different
+            traffic and scheduling cost. The earlier text mixed the two in one
+            paragraph.
+          </p>
+        </details>
+      </section>
+      <section id="questions">
+        <h2>Three questions, each with its own control.</h2>
+        <p class="intro">
+          The test that answers &ldquo;is the complexity and its own model
+          worth it&rdquo; is not one experiment. It is three, in order, and the
+          later ones run only if the earlier ones leave a gap.
+        </p>
+        <div class="definition">
+          <h3>1. The unchanged reader, restored between turns</h3>
+          <p>
+            Same frozen Qwen3-14B checkpoint, tokenizer, chat template,
+            positions, protected rows, generation settings and attention
+            implementation in every cell. Two representations: the exact saved
+            16-bit cache and the identical KVzip+ store. Each sits in GPU
+            memory, in host memory, on SSD behind the existing I/O path, or on
+            SSD behind MFlashKV&rsquo;s transport. Identical bytes travel on
+            every path and the same code unpacks them. What is measured: time
+            until the cache is usable, memory while decoding, and requests
+            served under a latency bound. What is not re-measured: quality,
+            because parity makes the answer the same by construction.
+          </p>
+        </div>
+        <div aria-label="Cells of the restore comparison" class="table-scroll" role="region" tabindex="0">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Representation</th>
+                <th scope="col">Between turns</th>
+                <th scope="col">While answering</th>
+                <th scope="col">What it tells</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Whole record, freshly prefilled</th><td>the text</td><td>GPU memory</td><td>recompute baseline, prefill included</td></tr>
+              <tr><th scope="row">Whole record, exact saved cache</th><td>GPU memory</td><td>GPU memory</td><td>warm baseline</td></tr>
+              <tr><th scope="row">Whole record, exact saved cache</th><td>host memory</td><td>restored to GPU</td><td>the cheap offload to beat</td></tr>
+              <tr><th scope="row">Whole record, exact saved cache</th><td>SSD, existing I/O path</td><td>restored to GPU</td><td>SSD value for the unchanged reader</td></tr>
+              <tr><th scope="row">Whole record, exact saved cache</th><td>SSD, MFlashKV transport</td><td>restored to GPU</td><td>the transport&rsquo;s own contribution</td></tr>
+              <tr><th scope="row">KVzip+ store</th><td>GPU memory</td><td>decoded in GPU</td><td>the compression baseline</td></tr>
+              <tr><th scope="row">KVzip+ store</th><td>host memory</td><td>restored and decoded</td><td>compression plus host offload</td></tr>
+              <tr><th scope="row">KVzip+ store</th><td>SSD, existing I/O path</td><td>restored and decoded</td><td>compression plus the existing path</td></tr>
+              <tr><th scope="row">KVzip+ store</th><td>SSD, MFlashKV transport</td><td>restored and decoded</td><td>compression plus the transport</td></tr>
+              <tr><th scope="row">Either, streamed by layer</th><td>SSD</td><td>bounded staging buffers</td><td>active dense offload, only if the traffic fits</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The last row is a separate experiment, not a renamed restore. A
+          dense reader can be streamed by layer because it needs every
+          retained row and knows their addresses, so a layer&rsquo;s read can
+          start early with enough staging space. Whether it pays depends on
+          bandwidth, overlap, batch and memory. It does not need a learned
+          index. The store at 77% of the 16-bit budget reads about 1.8 MB per
+          layer per step on patient 01, the whole record about 50 MB, both for
+          one session.
+        </p>
+        <div class="definition">
+          <h3>2. The native transport against the existing I/O path</h3>
+          <p>
+            Same SSD, GPU, topology, data layout, memory caps and effective
+            queue depth; only the I/O implementation changes. A remote RoCE
+            path needs a remote CPU-driven control before it can claim a
+            transport-only win; local io_uring against remote MFlashKV is a
+            deployment comparison, and the page that reports it must say so.
+            The decisive input is a recorded trace of real serving: session,
+            turn, decode step, layer, block, operation, bytes, the time the
+            address became known and the attention deadline. A replay must
+            not reveal a block before the original runtime could have computed
+            it; a replay that does is an upper bound and is labeled oracle.
+            Contiguous restore and scattered 4 KiB demand are measured apart,
+            with reads and writes mixed as cache append and turnover mix them.
+          </p>
+        </div>
+        <div class="definition">
+          <h3>3. An adapted sparse model, only if a gap remains</h3>
+          <p>
+            If restoring the whole cache or the store already supplies the
+            capacity at acceptable cost, no model is trained to reproduce the
+            paper&rsquo;s architecture. If a gap remains, the question becomes
+            whether early selection and index pooling earn it, and the control
+            is a model adapted with the same data, tokens, optimizer budget and
+            recipe but native current-layer selection. The untrained lookahead
+            is kept as a diagnostic negative: the paper&rsquo;s own Table 4
+            shows training-free lookahead with pooling dropping RULER-32K
+            multi-key accuracy from 81.8% to 32.8% on an early checkpoint.
+            Once a candidate passes in GPU memory, its weights, selector and
+            attended blocks are frozen, and only the tier changes: GPU
+            memory, host memory, SSD with CPU I/O, SSD with the transport.
+          </p>
+        </div>
+      </section>
+      <section id="parity">
+        <h2>Parity tests: what runs today, on a CPU.</h2>
+        <p class="intro">
+          Before any serving number, the restored store has to be the
+          resident store. Four checks settle that without a GPU, and they are
+          in the repository now as
+          <code>research/kv_compactor/parity.py</code> with its tests. They
+          model a block transport, not a particular one: the file is served
+          as 4 KiB blocks with a per-block hash table, the way an SSD target
+          or a GPU-driven fetch engine sees it.
+        </p>
+        <div class="duo">
+          <div class="definition">
+            <h3>Bytes</h3>
+            <p>
+              Every block is read in a shuffled order with extra repeated
+              reads, checked against the table, and reassembled. The
+              whole-file hash must equal the hash taken when the store was
+              written. A short block, a block whose hash differs, a repeated
+              read that differs and an order that skips a block are each a
+              named error. Successful enqueue is not successful I/O.
+            </p>
+          </div>
+          <div class="definition">
+            <h3>Decode</h3>
+            <p>
+              The restored bytes and the resident file are both decoded to
+              the reader&rsquo;s prefix. Keys, values, the per-head band that
+              closes padding rows, the row positions of windowed layers and
+              the start position are compared bit for bit. Any difference is
+              named by layer and tensor.
+            </p>
+          </div>
+          <div class="definition">
+            <h3>Memory</h3>
+            <p>
+              The report gives the packed file bytes, the cell bytes inside
+              it, and the decoded tensor bytes the reader holds, padding
+              included, with the expansion factor between them. The decoded
+              figure is the one that belongs beside a GPU-memory claim. The
+              file figure is what travels.
+            </p>
+          </div>
+          <div class="definition">
+            <h3>Continuation</h3>
+            <p>
+              The reader runs the same continuation from the resident and the
+              restored prefix. Greedy tokens must match. The largest logit
+              difference must stay within the difference between two resident
+              runs, measured first. The tolerance is set before the restored
+              run is looked at and is never loosened to rescue a failure.
+            </p>
+          </div>
+        </div>
+        <pre><code>python -m pytest tests/kv_compactor/test_parity.py
+python -m research.kv_compactor.parity STORE.safetensors --dtype bfloat16
+python -m research.kv_compactor.parity STORE.safetensors --model Qwen/Qwen3-14B --ids 1,2,3</code></pre>
+        <p>
+          The twelve tests pass on a three-layer Qwen3-shaped reader for the
+          16-bit coder, the 8-bit-key/4-bit-value coder and the rotated-key
+          coder, including the named failure of a corrupt block, a short block
+          and an order that skips one. The continuation check gives a logit
+          difference of exactly zero on a CPU. On a GPU the null repeat sets
+          the tolerance; the test passes or fails on that number.
+        </p>
+        <div class="note">
+          <p>
+            <strong>What these tests do not do.</strong> They do not touch a
+            real SSD, a NIC or a GPU, so they report no restore time, no
+            peak device memory and no throughput. They establish that a byte
+            path which returns the written file cannot change the answer,
+            which is what lets a serving comparison skip the quality panel.
+            The transport test itself still has to pass the same gate on its
+            own hardware, with every completion accounted for.
+          </p>
+        </div>
+      </section>
+      <section id="rules">
+        <h2>Decision rules, written before the runs.</h2>
+        <p class="intro">
+          The thresholds are proposed criteria, not observations. They are
+          frozen before execution; a change needs a dated amendment before the
+          affected results are read.
+        </p>
+        <dl class="method-grid">
+          <dt>Correctness</dt>
+          <dd>
+            Zero corrupt or stale blocks, every completion accounted for,
+            byte identity, and resident-against-restored parity. A failure
+            stops that cell. Both the whole cache and the store are
+            qualified; a synthetic block benchmark alone qualifies nothing.
+          </dd>
+          <dt>Quality</dt>
+          <dd>
+            For a changed representation or model, the lower end of the
+            paired 95% interval for candidate minus baseline must be at least
+            &minus;0.02 on the registered primary task and on each critical
+            long-retrieval task. Nonsignificance is never called a tie. A
+            storage-only change preserves the representation exactly and is
+            judged by parity, not by this margin.
+          </dd>
+          <dt>Value</dt>
+          <dd>
+            Integration is claimed only against the strongest feasible
+            baseline, the existing I/O path, and only with one of: at least
+            10% more requests completed within the latency bound at the same
+            resource caps; at least 10% lower amortized cost per correct
+            answer within the bound; or at least twice the distinct sessions
+            held within the same GPU-memory cap and bound. Beating
+            recomputation alone does not justify replacing a working path.
+          </dd>
+          <dt>Model adaptation</dt>
+          <dd>
+            Starts only after the remaining gap, the available model assets,
+            the training data, the matched control and the compute estimate
+            are written down. Stops at the registered budget. Failed
+            checkpoints are kept with their manifests.
+          </dd>
+          <dt>Reporting</dt>
+          <dd>
+            Three separate verdicts. Measured points, modeled bounds and
+            missing results are drawn differently. An estimated MFlashKV
+            point never sits on the measured quality-versus-bytes frontier.
+          </dd>
+        </dl>
+      </section>
+      <section id="needs">
+        <h2>What a real run needs.</h2>
+        <p class="intro">
+          Native CUDA MFlashKV needs a Hopper-class or newer GPU, a RoCEv2
+          NIC with DOCA 3.4 and GPUDirect RDMA, and an SSD target that takes
+          exclusive ownership of its controller. A GPU model name or a rental
+          listing proves none of these. The capability receipt comes from
+          live inspection of the machine before any money is spent.
+        </p>
+        <p>
+          The write-capable target can overwrite filesystem metadata, so it
+          runs only on a disposable SSD whose namespaces are all offline and
+          whose identity was verified by hand. Local io_uring and DMA-BUF
+          measurements can guide the decision, but they are not measurements
+          of MFlashKV. Status on December 8, 2026: no run, no rental, no
+          model download. The next step is the one that costs nothing: audit
+          the saved stores and the loader, recount the earlier quality
+          intervals, and run the parity module on the real patient stores.
+        </p>
+      </section>
+      <section id="related">
+        <h2>Continue reading.</h2>
+        <div class="links">
+          <a href="cartridges-vs-stores.html">Cartridges vs. stores</a
+          ><a href="cartridges.html">Cartridges: method and serving</a
+          ><a href="https://github.com/MiniMax-AI/MFlashKV">MFlashKV repository</a
+          ><a href="https://github.com/MiniMax-AI/MFlashKV/blob/main/docs/MFlashKV-MiniMax.pdf">MFlashKV technical report</a
+          ><a href="https://arxiv.org/abs/2612.07395">MSA2 sparse attention</a
+          ><a href="https://github.com/MiniMax-AI/MiniMax-M4">MiniMax-M4</a
+          ><a href="https://arxiv.org/abs/2505.23416">KVzip</a>
+        </div>
+      </section>
+      <footer>
+        knlp · Written December 8, 2026 · <a href="#main">Back to top</a>
+      </footer>
+    </main>
+    <script>
+      function revealAnchor() {
+        var target = document.getElementById(location.hash.slice(1));
+        if (target) {
+          var parent = target;
+          while (parent) {
+            if (parent.tagName === "DETAILS") parent.open = true;
+            parent = parent.parentElement;
+          }
+        }
+      }
+      addEventListener("hashchange", revealAnchor);
+      revealAnchor();
+    </script>
+  </body>
+</html>
