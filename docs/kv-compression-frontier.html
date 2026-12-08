@@ -1,674 +1,805 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>The KV-Cache Compression Frontier — compare quality, capacity, and serving cost</title>
-  <meta name="description" content="A measured comparison of KV-cache formats across model families, byte budgets, long context, tensor parallelism, and served throughput. Use the bias-aware KV policy to choose a deployment tier, then use this frontier to inspect its evidence and tradeoffs.">
-  <script crossorigin src="https://cdn.jsdelivr.net/npm/react@16.14.0/umd/react.production.min.js"></script>
-  <script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@16.14.0/umd/react-dom.production.min.js"></script>
-  <script crossorigin src="https://cdn.jsdelivr.net/npm/prop-types@15.8.1/prop-types.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.23.5/babel.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/recharts@1.8.5/umd/Recharts.min.js"></script>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <style>
-    body { background: #0f172a; }
-    .gradient-text {
-      background: linear-gradient(135deg, #f59e0b, #ef4444);
-      -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;
-    }
-    .card {
-      background: linear-gradient(145deg, #1e293b, #1a2332);
-      border: 1px solid #334155; transition: all 0.3s ease;
-    }
-    .card:hover { border-color: #f59e0b; box-shadow: 0 4px 20px -5px rgba(245, 158, 11, 0.2); }
-    .stat-card { background: linear-gradient(145deg, #1e293b, #1a2332); border: 1px solid #334155; }
-    .prose p { margin-bottom: 0.9rem; }
-    .prose strong { color: #e2e8f0; }
-    .kbd { font-family: ui-monospace, monospace; background:#0b1220; border:1px solid #334155; border-radius:4px; padding:1px 6px; color:#cbd5e1; }
-    .anchor { scroll-margin-top: 1.5rem; }
-    .pill { font-size: 0.7rem; padding: 1px 8px; border-radius: 9999px; font-weight: 600; }
-    .pill-tol { background:#064e3b; color:#6ee7b7; }
-    .pill-mat { background:#78350f; color:#fcd34d; }
-    .pill-cat { background:#7f1d1d; color:#fca5a5; }
-  </style>
-</head>
-<body class="min-h-screen text-gray-100">
-  <nav class="bg-gray-900 border-b border-gray-800 sticky top-0 z-50">
-    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap justify-center gap-2">
-      <a href="index.html" class="px-3 py-1.5 bg-gray-800 hover:bg-gray-700 rounded text-sm font-medium text-gray-300 transition-colors">&larr; Home</a>
-      <a href="bias-aware-kv-quantization.html" class="px-3 py-1.5 bg-gray-800 hover:bg-emerald-600 rounded text-sm font-medium text-gray-300 hover:text-white transition-colors">KV Policy</a>
-      <a href="fp8-kv-failure-atlas.html" class="px-3 py-1.5 bg-gray-800 hover:bg-amber-600 rounded text-sm font-medium text-gray-300 hover:text-white transition-colors">FP8 Atlas</a>
-      <a href="kv-compression-frontier.html" class="px-3 py-1.5 bg-amber-600 rounded text-sm font-medium text-white">KV Frontier</a>
-      <a href="asymmetric-lowram.html" class="px-3 py-1.5 bg-gray-800 hover:bg-emerald-600 rounded text-sm font-medium text-gray-300 hover:text-white transition-colors">LowRAM vs K16/V8</a>
-      <a href="paper_memory_decode.html" class="px-3 py-1.5 bg-gray-800 hover:bg-sky-600 rounded text-sm font-medium text-gray-300 hover:text-white transition-colors">Asymmetric Decode</a>
-    </div>
-  </nav>
-
-  <aside aria-label="Latest TurboQuant comparison" style="max-width:1120px;margin:24px auto;padding:24px;border:1px solid #475569;border-left:4px solid #55e6b0;border-radius:8px;background:#14251f;color:#e9f0eb">
-    <p style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#55e6b0">December 7, 2026 · New comparison</p>
-    <h2 style="font-size:24px;font-weight:650;margin:8px 0">TurboQuant vs asymmetric KV: quality, memory and serving</h2>
-    <p>Three models, seven quality tasks, actual GPU memory and contexts through 128K. All 24 optimized prefix-cached serving trials were attempted; ten reached diagnostic timing and fourteen failed prefix-output agreement. All 24 also failed mixed-batch agreement, so no serving winner is established.</p>
-    <p style="margin-top:12px"><a style="color:#55e6b0;text-decoration:underline" href="turboquant-comparison.html">Read the full comparison and serving analysis →</a></p>
-    <p style="font-size:14px;margin-top:12px;color:#b7c9c0">The historical comparisons below use different models, workloads and runtimes. Their points cannot be pooled with this new experiment into one controlled Pareto frontier.</p>
-  </aside>
-
-  <div id="root"></div>
-
-  <script type="text/babel">
-    const {
-      LineChart, Line, BarChart, Bar, ScatterChart, Scatter, XAxis, YAxis, CartesianGrid,
-      Tooltip, Legend, ResponsiveContainer, ReferenceLine, Cell, ZAxis, Label
-    } = Recharts;
-
-    const C = {
-      amber:'#f59e0b', red:'#ef4444', blue:'#3b82f6', green:'#10b981',
-      purple:'#a855f7', cyan:'#06b6d4', orange:'#f97316', gray:'#64748b', slate:'#334155'
-    };
-
-    // ───────────────────────── DATA (verbatim from the measured result sets) ─────────────────────────
-
-    // Recovery Pareto (Qwen DC-offset mechanism, recovery measured on Qwen2.5-7B):
-    // key-cache bytes/token vs recovery fraction.
-    const PARETO = [
-      {repair:'FP8-K per-tensor (the failure)', bytes:512, meta:0, rec:0.0, color:C.red},
-      {repair:'FP8-K per-channel', bytes:512, meta:0.0488, rec:0.0, color:C.red},
-      {repair:'QK-gauge', bytes:512, meta:0.0488, rec:0.0, color:C.red},
-      {repair:'INT8-K per-tensor', bytes:512, meta:0, rec:0.95, color:C.green},
-      {repair:'FP8-K pre-bias', bytes:512, meta:0.0488, rec:0.97, color:C.amber},
-      {repair:'K16/V8 (asym)', bytes:1024, meta:0, rec:1.0, color:C.blue},
-      {repair:'native K (bf16)', bytes:1024, meta:0, rec:1.0, color:C.gray},
-    ];
-
-    // Cross-model corrected frontier: ΔNLL vs K16/V16, ctx-2048, faithful quantizers, four families.
-    const XMODEL = [
-      {arm:'K16/V8', llama:0.0006, mistral:0.0002, qwen:-0.0001, phi:-0.0002, worst:0.0006, tag:'good'},
-      {arm:'pre-RoPE prebias-K8', llama:0.0029, mistral:0.0014, qwen:0.0022, phi:0.0268, worst:0.027, tag:'good'},
-      {arm:'K16/V2-PT+R', llama:0.048, mistral:0.011, qwen:0.066, phi:0.015, worst:0.066, tag:''},
-      {arm:'faithful KIVI (2-bit K)', llama:0.188, mistral:0.064, qwen:0.446, phi:0.092, worst:0.446, tag:'kivi'},
-    ];
-    const KIVI_FRAG = [{m:'Mistral-7B',d:0.064},{m:'Phi-2',d:0.092},{m:'Llama-8B',d:0.188},{m:'Qwen-7B',d:0.446}];
-
-    // 8K hardening — clean 24-doc WikiText-103 run, per-model ΔNLL@8K vs K16/V16 (H100).
-    const HARD8K = [
-      {model:'Qwen2.5-7B', k16v8:-0.0004, k16v2:0.0676, prebias:-0.0030, kivi:0.4788},
-      {model:'Llama-3.1-8B', k16v8:0.0003, k16v2:0.0458, prebias:0.0028, kivi:0.1971},
-      {model:'Qwen3-4B', k16v8:-0.0008, k16v2:0.0366, prebias:0.0006, kivi:0.0843},
-      {model:'Mistral-7B-v0.3', k16v8:0.0001, k16v2:0.0177, prebias:0.0014, kivi:0.0752},
-    ];
-
-    // TP composition (Qwen2.5-7B, 2×H100, vLLM v1 + FlashInfer). Teacher-forced NLL.
-    const TP = [
-      {config:'TP1 BF16', nll:2.67096, d:null},
-      {config:'TP1 K16/V8', nll:2.67096, d:0.0, tag:'good'},
-      {config:'TP1 symFP8', nll:4.25607, d:1.585, tag:'bad'},
-      {config:'TP2 K16/V8', nll:2.67102, d:0.0, tag:'good'},
-      {config:'TP2 symFP8', nll:4.25745, d:1.586, tag:'bad'},
-    ];
-    const HEADBIAS = [{h:'KV0',bias:171},{h:'KV1',bias:414},{h:'KV2',bias:108},{h:'KV3',bias:83.5}];
-
-    // Served throughput (H100, ISL/OSL 2048, residency-goodput sweep). Output tok/s at the noted concurrency.
-    const SERVED = [
-      {model:'Llama-3.1-8B', bf16:3984, k16v8:5004, k8v8:6413, conc:120},
-      {model:'Mistral-7B-v0.3', bf16:4111, k16v8:5222, k8v8:6849, conc:125},
-    ];
-
-    // KVTuner: format beats bits/granularity (Qwen2.5-7B, ΔNLL vs BF16, K quantized, V=FP8 per-tensor).
-    const KVT_FORMAT = [
-      {gran:'per-tensor', fp8:2.859, int8:0.027},
-      {gran:'per-token', fp8:4.091, int8:0.008},
-      {gran:'per-channel', fp8:2.315, int8:0.0003},
-    ];
-
-    // K-index decode tier (HELD): asym-TC attention-kernel speedup + fused-kernel end-to-end projection.
-    const KINDEX = [
-      {ctx:'4K', kernel:3.3, proj:1.29},
-      {ctx:'8K', kernel:6.3, proj:1.58},
-      {ctx:'16K', kernel:12.5, proj:1.96},
-      {ctx:'32K', kernel:24.6, proj:3.16},
-    ];
-
-    // ───────────────────────── small components (matching the atlas stack) ─────────────────────────
-    function StatCard({label, value, unit, sub, color}) {
-      return (
-        <div className="stat-card rounded-lg p-4 text-center">
-          <div className="text-gray-500 text-xs uppercase tracking-wide mb-1">{label}</div>
-          <div className="text-2xl font-bold" style={{color: color||'#fff'}}>{value}<span className="text-sm text-gray-400 ml-1">{unit}</span></div>
-          {sub && <div className="text-xs text-gray-500 mt-1">{sub}</div>}
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="What KV-cache compression saves, what it costs in model quality, and when it helps serving. Clear comparisons of K16/V8, FP8, INT8 and KIVI with measured uncertainty."
+    />
+    <meta name="theme-color" content="#10151e" />
+    <title>KV Compression: Memory, Quality and Speed | knlp</title>
+    <link rel="stylesheet" href="kv-frontier.css" />
+    <script src="kv-frontier.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to results</a>
+    <header class="site-header page-width">
+      <a class="brand" href="index.html"
+        ><span aria-hidden="true">kn</span>knlp</a
+      >
+      <nav aria-label="On this page">
+        <a href="#byte-frontier">Memory</a><a href="#hardening-8k">Quality</a
+        ><a href="#served-fragility">Speed</a><a href="#reproduce">Sources</a>
+      </nav>
+    </header>
+    <main id="main" class="page-width">
+      <section class="hero" aria-labelledby="headline">
+        <p class="eyebrow">The KV compression frontier</p>
+        <h1 id="headline">
+          25% less cache.<br /><em>Almost unchanged loss.</em>
+        </h1>
+        <p class="hero-copy">
+          Keeping keys at 16 bits and compressing values to 8 bits saved a
+          quarter of the raw KV bytes, with very small prediction-loss changes
+          across four models at 8K context. Compressing further comes with
+          different trade-offs.
+        </p>
+        <p class="hero-definition">
+          <strong>K16/V8</strong> means
+          <span class="key-text">16-bit keys</span> and
+          <span class="value-text">8-bit values</span>. Keys determine where the
+          model attends; values provide the information it reads.
+        </p>
+        <p class="scope">
+          Historical experiments · Four models · 24 documents at 8,192 tokens
+        </p>
+      </section>
+      <aside class="latest" aria-labelledby="latest-title">
+        <div>
+          <span class="eyebrow">December 7, 2026 · Separate experiment</span>
+          <h2 id="latest-title">
+            Looking for the newer TurboQuant comparison?
+          </h2>
         </div>
-      );
-    }
-    function Tip({active, payload, label}) {
-      if (!active || !payload || !payload.length) return null;
-      return (
-        <div className="bg-gray-900 border border-gray-700 rounded-lg p-3 text-sm">
-          {label !== undefined && <div className="text-gray-400 mb-1">{label}</div>}
-          {payload.map((p, i) => (
-            <div key={i} style={{color: p.color || p.fill}}>
-              {p.name}: <strong>{typeof p.value === 'number' ? p.value.toLocaleString() : p.value}</strong>
+        <p>
+          It covers three models, seven quality tasks and contexts through 128K.
+          All 24 optimized prefix-cached serving trials failed mixed-batch
+          output agreement; ten reached diagnostic timing. It establishes no
+          serving winner.
+        </p>
+        <a href="turboquant-comparison.html">Read the TurboQuant results</a>
+      </aside>
+
+      <section
+        id="byte-frontier"
+        class="section"
+        aria-labelledby="memory-title"
+      >
+        <div class="section-heading">
+          <p class="eyebrow">Memory</p>
+          <h2 id="memory-title">The first saving comes from values.</h2>
+          <p>
+            A native cache stores two bytes for each key element and two for
+            each value element. K16/V8 halves the value portion. FP8 K8/V8
+            halves both portions.
+          </p>
+        </div>
+        <figure class="memory-chart">
+          <figcaption>
+            <strong>Raw bytes per key/value element pair</strong
+            ><span>Same cache shape · shorter is smaller</span>
+          </figcaption>
+          <div class="memory-row">
+            <div class="memory-label">
+              <strong>K16/V16</strong><span>Native BF16</span>
             </div>
-          ))}
-        </div>
-      );
-    }
-    function Section({id, kicker, title, children}) {
-      return (
-        <section id={id} className="anchor card rounded-xl p-6 md:p-8 mb-8">
-          {kicker && <div className="text-xs uppercase tracking-widest mb-2" style={{color:C.amber}}>{kicker}</div>}
-          <h2 className="text-2xl font-bold mb-4">{title}</h2>
-          <div className="prose text-gray-400 text-[15px] leading-relaxed max-w-none">{children}</div>
-        </section>
-      );
-    }
-    function ChartFrame({title, sub, height, children}) {
-      return (
-        <div className="bg-[#0b1220] border border-gray-800 rounded-lg p-4 my-5">
-          {title && <h4 className="text-sm font-semibold text-gray-200 mb-0.5">{title}</h4>}
-          {sub && <p className="text-gray-500 text-xs mb-3">{sub}</p>}
-          <ResponsiveContainer width="100%" height={height||320}>{children}</ResponsiveContainer>
-        </div>
-      );
-    }
-    const dcell = (v) => v>=0.2?C.red : v>=0.04?C.amber : C.green;
-
-    // ───────────────────────── the page ─────────────────────────
-    function App() {
-      return (
-        <div className="max-w-5xl mx-auto px-5 py-12">
-          <header className="text-center mb-10">
-            <a href="bias-aware-kv-quantization.html" className="text-gray-500 text-sm hover:text-gray-300 mb-4 inline-block">&larr; From the bias-aware KV policy</a>
-            <h1 className="text-4xl md:text-5xl font-bold mb-4 leading-tight">
-              The <span className="gradient-text">KV-Cache Compression Frontier</span>
-            </h1>
-            <p className="text-gray-400 max-w-3xl mx-auto text-lg">
-              The <a href="fp8-kv-failure-atlas.html" className="text-amber-300 hover:underline">failure atlas</a> explains
-              why symmetric FP8 keys fail on some model families. The
-              <a href="bias-aware-kv-quantization.html" className="text-emerald-300 hover:underline"> deployment policy</a>
-              turns that diagnosis into a serving decision. This page compares the evidence behind those choices across
-              model families, byte budgets, long context, tensor parallelism, and served throughput. The central finding is
-              simple: <strong className="text-gray-200">keys carry most of the quality risk; values provide the safest
-              capacity savings.</strong>
-            </p>
-          </header>
-
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-8">
-            <StatCard label="Fragile-key tier" value="K16/V8" sub="1.333× BF16 capacity" color={C.green}/>
-            <StatCard label="Key vs value" value="~7×" sub="2-bit K costs 7× a 2-bit V" color={C.amber}/>
-            <StatCard label="2-bit-K worst" value="+0.48" sub="ΔNLL on fragile Qwen2.5" color={C.red}/>
-            <StatCard label="Validated to" value="8K" sub="CIs · retrieval · generation" />
-            <StatCard label="Deploy by" value="fragility" sub="measured, per model" color={C.blue}/>
+            <div class="memory-track">
+              <span class="keys" style="width: 50%">Keys · 2 B</span
+              ><span class="values" style="width: 50%">Values · 2 B</span>
+            </div>
+            <div class="memory-reading">
+              <strong>4 bytes</strong><span>Baseline</span>
+            </div>
           </div>
-
-          <div className="card rounded-xl p-6 mb-8 border-l-4" style={{borderLeftColor:C.amber}}>
-            <h3 className="font-semibold text-amber-400 mb-2">The measured comparison</h3>
-            <p className="text-gray-300 text-[15px] leading-relaxed">
-              KV-cache byte reduction is a two-axis choice &mdash; keys and values &mdash; and the axes are not symmetric.
-              Dropping <em>values</em> to 8-bit while keeping keys at 16-bit gives
-              <strong className="text-white"> K16/V8</strong>: three bytes per K/V element pair instead of four, or
-              1.333&times; BF16 KV capacity. Reducing key precision can save more, but its quality cost is strongly
-              model-dependent and is largest on the fragile-key families identified by the atlas. On the same model at the
-              same bit budget, 2-bit values cost ~+0.07 nats while 2-bit keys cost ~+0.48. The deployment rule is therefore:
-              protect the keys, quantize the values, and
-              <strong className="text-white"> pick the key precision by each model's measured fragility</strong> &mdash;
-              symmetric FP8 keys where they are quality-admissible (robust-key Llama/Mistral/Qwen3), asymmetric K16/V8 where
-              they are not (Qwen2/2.5).
+          <div class="memory-row">
+            <div class="memory-label">
+              <strong>K16/V8</strong><span>BF16 keys, FP8 values</span>
+            </div>
+            <div class="memory-track">
+              <span class="keys" style="width: 50%">Keys · 2 B</span
+              ><span class="values" style="width: 25%">1 B</span>
+            </div>
+            <div class="memory-reading">
+              <strong>3 bytes</strong><span>25% smaller</span>
+            </div>
+          </div>
+          <div class="memory-row">
+            <div class="memory-label">
+              <strong>FP8 K8/V8</strong><span>FP8 keys and values</span>
+            </div>
+            <div class="memory-track">
+              <span class="keys" style="width: 25%">1 B</span
+              ><span class="values" style="width: 25%">1 B</span>
+            </div>
+            <div class="memory-reading">
+              <strong>2 bytes</strong><span>50% smaller</span>
+            </div>
+          </div>
+          <div class="memory-footer">
+            <span><i class="key-swatch" aria-hidden="true"></i>Keys</span
+            ><span><i class="value-swatch" aria-hidden="true"></i>Values</span>
+            <p>
+              These are payload bytes, excluding scales, metadata and allocator
+              overhead.
             </p>
           </div>
+        </figure>
+        <p class="finding">
+          <strong>25% fewer bytes means room for 33% more KV data</strong> in
+          the same cache budget: 4 ÷ 3 = 1.33. It does not mean 33% more total
+          GPU memory or 33% faster requests.
+        </p>
+      </section>
 
-          <div className="card rounded-xl p-6 mb-8 border-l-4" style={{borderLeftColor:C.green}}>
-            <h3 className="font-semibold text-green-400 mb-2">LowRAM vs K16/V8</h3>
-            <p className="text-gray-300 text-[15px] leading-relaxed mb-3">
-              At half the original value bytes, <strong>K16/V8 won the quality comparison</strong> against our
-              LowRAM-style predictor on Qwen3-8B, Qwen2.5-7B and Llama-3.1-8B-Instruct.
-              This separate 8K WikiText-2 test measured value quality and fitting time, not full-system speed.
-            </p>
-            <a href="asymmetric-lowram.html" className="text-green-300 hover:underline">
-              See what was tested, who won, and the comparison charts &rarr;
-            </a>
-          </div>
-
-          {/* 1. recovery pareto */}
-          <Section id="byte-frontier" kicker="Representation quality" title="Recovery vs bytes: which repairs restore the signal">
-            <p>
-              Quality is only half the deployment decision; the other half is bytes and side-metadata. This Pareto is for
-              the Qwen key-center (DC-offset) mechanism, recovery measured on Qwen2.5-7B. Putting recovery against key-cache
-              cost narrows the choices. Per-channel FP8 scaling and the QK-gauge both
-              <strong> recover nothing</strong> (recovery 0),
-              because neither re-centers an additive bias. The two that work at 8 bits are <strong>INT8-K</strong> (recovery
-              0.95, same 512 bytes, zero metadata &mdash; a drop-in format swap) and <strong>FP8 pre-bias</strong> (0.97, but
-              it must store the per-channel bias). Above 8 bits, <strong>K16/V8</strong> is the zero-metadata fallback at 1024
-              bytes. These measurements compare representation quality; the serving gate is separate.
-            </p>
-            <ChartFrame title="Recovery vs key-cache bytes per token (Qwen anchor)"
-              sub="Up and to the left is better. Red = recovers nothing; amber/green = the working 8-bit repairs; blue = the bf16-key fallback." height={340}>
-              <ScatterChart margin={{top:12, right:28, left:8, bottom:36}}>
-                <CartesianGrid strokeDasharray="3 3" stroke={C.slate}/>
-                <XAxis type="number" dataKey="bytes" name="K bytes/token" stroke="#94a3b8" domain={[400,1120]} ticks={[512,1024]}
-                  label={{value:'key-cache bytes / token', position:'insideBottom', offset:-6, fill:'#94a3b8'}}/>
-                <YAxis type="number" dataKey="rec" name="recovery" stroke="#94a3b8" domain={[-0.05,1.08]}
-                  label={{value:'recovery fraction', angle:-90, position:'insideLeft', fill:'#94a3b8'}}/>
-                <ZAxis range={[200,200]}/>
-                <Tooltip content={<Tip/>} cursor={{strokeDasharray:'3 3'}}/>
-                <Scatter data={PARETO} name="repair">
-                  {PARETO.map((d,i)=><Cell key={i} fill={d.color}/>)}
-                </Scatter>
-              </ScatterChart>
-            </ChartFrame>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm mt-2">
-                <thead><tr className="border-b border-gray-700 text-gray-400">
-                  <th className="text-left py-2 px-3">Repair</th><th className="text-right py-2 px-3">K bytes/tok</th>
-                  <th className="text-right py-2 px-3">Metadata</th><th className="text-right py-2 px-3">Recovery</th>
-                </tr></thead>
-                <tbody className="text-gray-300">
-                  {PARETO.map((r,i)=>(
-                    <tr key={i} className="border-b border-gray-800">
-                      <td className="py-2 px-3">{r.repair}</td>
-                      <td className="py-2 px-3 text-right font-mono">{r.bytes}</td>
-                      <td className="py-2 px-3 text-right font-mono">{r.meta}%</td>
-                      <td className="py-2 px-3 text-right font-mono" style={{color: r.rec>=0.95?C.green: r.rec>0?C.amber:C.red}}>{r.rec.toFixed(2)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="card rounded-xl p-4 mt-4 border-l-4" style={{borderLeftColor:C.red}}>
-              <p className="text-sm text-gray-300"><strong className="text-red-400">Prebias closes the mechanism, not the
-              deployment case.</strong> It restored retrieval quality and passed mutation checks, but the kernel
-              failed the equal-memory serving gate: 0.654&times; request throughput and 2.056&times; p95 latency relative to
-              the accepted comparison. Keep prebias as the reference repair &mdash; the evidence that the failure is
-              bias-caused &mdash; but the pre-bias kernel line is closed: it failed the equal-memory serving gate and is
-              not to be re-tuned. It remains a documented capacity option only (1.50&times; the K16/V8 capacity, measured).
-              The operational default remains K16/V8.</p>
-            </div>
-          </Section>
-
-          {/* 2. cross-model frontier */}
-          <Section id="cross-model" kicker="Cross-model evidence" title="Low-bit key formats have model-dependent costs">
-            <p>
-              Across four model families, the same bit count produces different results depending on the key format and the
-              model&rsquo;s key geometry. The table uses faithful implementations of each method and reports teacher-forced
-              ΔNLL against the native K16/V16 baseline at 2048 tokens.
-            </p>
-            <div className="overflow-x-auto my-4">
-              <table className="text-sm w-full">
-                <thead><tr className="text-gray-500 text-xs uppercase">
-                  <th className="text-left py-1 pr-3">arm &mdash; ΔNLL vs K16/V16</th>
-                  <th className="text-right px-2">Llama-8B</th><th className="text-right px-2">Mistral-7B</th>
-                  <th className="text-right px-2">Qwen-7B</th><th className="text-right px-2">Phi-2</th>
-                  <th className="text-right px-2 text-gray-300">worst</th>
-                </tr></thead>
-                <tbody className="font-mono">
-                  {XMODEL.map((r,i)=>(
-                    <tr key={i} className="border-t border-gray-800">
-                      <td className={"py-1 pr-3 " + (r.tag==='good'?'text-green-400':r.tag==='kivi'?'text-amber-400':'')}>{r.arm}</td>
-                      <td className="text-right px-2">{r.llama>=0?'+':''}{r.llama.toFixed(4)}</td>
-                      <td className="text-right px-2">{r.mistral>=0?'+':''}{r.mistral.toFixed(4)}</td>
-                      <td className="text-right px-2">{r.qwen>=0?'+':'−'}{Math.abs(r.qwen).toFixed(4)}</td>
-                      <td className="text-right px-2">{r.phi>=0?'+':'−'}{Math.abs(r.phi).toFixed(4)}</td>
-                      <td className="text-right px-2" style={{color:dcell(r.worst)}}>{r.worst.toFixed(3)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p>
-              <strong className="text-gray-200">Faithful KIVI remains usable in this matrix, but its 2-bit-key cost scales
-              with key fragility.</strong> The 4-level affine per-channel KIVI (over token-groups, with a residual window)
-              has a measurable cost on all four families, rising with the model&rsquo;s key-bias geometry.
-            </p>
-            <ChartFrame title="Faithful KIVI (2-bit K) cost scales with key fragility"
-              sub="ΔNLL vs K16/V16; the 2-bit-key cost rising with the model's K-bias geometry, Mistral → Qwen." height={240}>
-              <BarChart data={KIVI_FRAG} margin={{top:8,right:16,left:0,bottom:4}}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1f2937"/>
-                <XAxis dataKey="m" stroke="#64748b" tick={{fontSize:12}}/>
-                <YAxis stroke="#64748b" tick={{fontSize:12}}/>
-                <Tooltip content={<Tip/>}/>
-                <Bar dataKey="d" name="ΔNLL" fill={C.amber} radius={[4,4,0,0]}/>
-              </BarChart>
-            </ChartFrame>
-            <div className="card rounded-xl p-4 my-4 border-l-4" style={{borderLeftColor:C.green}}>
-              <p className="text-sm text-gray-300"><strong className="text-green-400">The tiers (4 families).</strong>
-              {' '}<strong>K16/V8</strong> is the measured quality-preserving fragile-key tier (1.333&times; BF16 KV capacity,
-              TP-invariant); <strong>pre-RoPE prebias-K8</strong> restores representation quality at 8-bit keys, but its
-              kernel failed the serving gate and the line is closed (a documented capacity option only); <strong>K16/V2</strong> is a high-capacity
-              tier; <strong>faithful KIVI</strong> a viable 2-bit-K option whose cost is predictable from the model&rsquo;s
-              bias geometry. K-quant failure is geometry- and placement-controlled, not bit-width alone.</p>
-            </div>
-          </Section>
-
-          {/* 3. 8K hardening */}
-          <Section id="hardening-8k" kicker="Long-context evidence" title="At 8K: intervals, retrieval, and generation">
-            <p>
-              The 2048-token frontier is a single teacher-forced step. We tested three additional behaviors across four
-              long-context families on <strong>24 independent WikiText-103 documents at 8192 tokens</strong>: a
-              <strong> block-bootstrap CI</strong> over documents on every ΔNLL, a <strong>passkey / needle</strong>
-              retrieval probe, and <strong>autoregressive divergence</strong> through a real incremental cache (the
-              cache-lifecycle a one-step measurement cannot see). Per-model ΔNLL@8K vs the lossless K16/V16 baseline:
-            </p>
-            <div className="overflow-x-auto my-4">
-              <table className="text-sm w-full">
-                <thead><tr className="text-gray-500 text-xs uppercase">
-                  <th className="text-left py-1 pr-3">model @ 8K</th>
-                  <th className="text-right px-2 text-green-400">K16/V8</th>
-                  <th className="text-right px-2">prebias-K8/V8</th>
-                  <th className="text-right px-2">K16/V2</th>
-                  <th className="text-right px-2 text-amber-400">KIVI (2-bit K)</th>
-                </tr></thead>
-                <tbody className="font-mono">
-                  {HARD8K.map((r,i)=>(
-                    <tr key={i} className="border-t border-gray-800">
-                      <td className="py-1 pr-3 text-gray-300">{r.model}</td>
-                      <td className="text-right px-2" style={{color:C.green}}>{r.k16v8>=0?'+':'−'}{Math.abs(r.k16v8).toFixed(4)}</td>
-                      <td className="text-right px-2">{r.prebias>=0?'+':'−'}{Math.abs(r.prebias).toFixed(4)}</td>
-                      <td className="text-right px-2">+{r.k16v2.toFixed(4)}</td>
-                      <td className="text-right px-2" style={{color:C.amber}}>+{r.kivi.toFixed(4)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <ChartFrame title="2-bit keys collapse worst on fragile keys — ΔNLL@8K, KIVI vs K16/V8"
-              sub="Green = asymmetric K16/V8 (near-zero on every model); amber = KIVI's 2-bit keys, tracking each model's key fragility." height={260}>
-              <BarChart data={HARD8K} margin={{top:8,right:16,left:0,bottom:8}}>
-                <CartesianGrid strokeDasharray="3 3" stroke={C.slate}/>
-                <XAxis dataKey="model" stroke="#94a3b8" tick={{fontSize:11}}/>
-                <YAxis stroke="#94a3b8" tick={{fontSize:11}} label={{value:'ΔNLL @ 8K', angle:-90, position:'insideLeft', fill:'#94a3b8'}}/>
-                <Tooltip content={<Tip/>}/>
-                <Legend verticalAlign="top" wrapperStyle={{paddingBottom:6, fontSize:12}}/>
-                <Bar dataKey="k16v8" name="K16/V8" fill={C.green} radius={[3,3,0,0]}/>
-                <Bar dataKey="kivi" name="KIVI 2-bit K" fill={C.amber} radius={[3,3,0,0]}/>
-              </BarChart>
-            </ChartFrame>
-            <p>
-              <strong className="text-gray-200">Retrieval is robust; generation is sensitive.</strong> On the three models
-              whose full-precision passkey is perfect (Llama-3.1-8B, Qwen3-4B, Mistral-7B) the planted needle is recovered
-              <strong> 1.000 of the time under every arm</strong> &mdash; even KIVI, whose ΔNLL reaches +0.20 on Llama. Yet
-              the same KIVI cache, run through greedy generation, agrees with the full-precision continuation only
-              <strong> 11&ndash;38%</strong> of the time. The failure mode of aggressive KV quantization is <em>generation
-              drift, not retrieval loss</em>: the cache-lifecycle amplifies a quality gap a single teacher-forced step
-              understates, and KIVI&rsquo;s AR collapse tracks its raised NLL while K16/V8&rsquo;s agreement stays high (its
-              sub-1.0 agreement is benign argmax tie-flips &mdash; the NLL is flat).
-            </p>
-            <p className="text-xs text-gray-500">
-              ctx-8192, 24 WikiText-103 documents, 95% block-bootstrap CI over documents (2000 resamples). K16/V8 worst-case
-              ΔNLL across families is +0.0003 with a CI bracketing zero. Phi-2 is excluded from the 8K axes (native context
-              2048; its 8K rows probe out-of-window extrapolation, passkey 0.000 even at full precision) but remains valid on
-              the 2048 frontier above. Qwen2.5-7B is excluded from the passkey axis only (0.083 even at full precision on this
-              raw-text probe with no chat template) &mdash; a model-capability artifact, not a quantization effect.
-            </p>
-          </Section>
-
-          {/* 4. TP composition */}
-          <Section id="tp-composition" kicker="Multi-GPU" title="The fix composes under tensor parallelism — keys and values">
-            <p>
-              7B+ models are served with <strong className="text-gray-200">tensor parallelism</strong>: the KV heads split
-              across GPUs and each rank quantizes its own shard. For asymmetric K16/V8 to ship it has to survive that. It was
-              validated end-to-end through a modified vLLM&nbsp;v1 + FlashInfer stack on 2&times;H100, TP=1 vs TP=2 on
-              Qwen2.5-7B. K16/V8 is bit-identical to BF16 at both, and the difference-in-differences interaction is
-              <strong className="text-gray-200"> exactly 0</strong> (CI95 [0,0]); symmetric FP8 collapses +1.585&nbsp;/&nbsp;+1.586 nats.
-            </p>
-            <div className="overflow-x-auto my-4">
-              <table className="text-sm w-full">
-                <thead><tr className="text-gray-500 text-xs uppercase">
-                  <th className="text-left py-1 pr-4">config</th><th className="text-right px-3">teacher-forced NLL</th><th className="text-right px-3">Δ vs BF16</th>
-                </tr></thead>
-                <tbody className="font-mono">
-                  {TP.map((r,i)=>(
-                    <tr key={i} className="border-t border-gray-800">
-                      <td className={"py-1 pr-4 " + (r.tag==='good'?'text-green-400':r.tag==='bad'?'text-red-400':'')}>{r.config}</td>
-                      <td className="text-right px-3">{r.nll.toFixed(5)}</td>
-                      <td className="text-right px-3" style={{color:r.d===null?C.gray:r.tag==='good'?C.green:C.red}}>{r.d===null?'—':(r.d===0?'0.00000':'+'+r.d.toFixed(3))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p>
-              <strong className="text-gray-200">The V side, measured in decode.</strong> Prefill NLL is K-precision-sensitive;
-              FP8-V only surfaces when <em>decode</em> reads the fp8 V cache. In autoregressive decode, K16/V8 reaches
-              decode-NLL identical to BF16 with <strong className="text-gray-200">100% token agreement</strong> at TP=1 and
-              TP=2. In this path, FP8-V adds no measured decode loss and composes under tensor parallelism.
-            </p>
-            <p>
-              <strong className="text-gray-200">Fragility is head-dominated, so head-sharding can&rsquo;t fix it.</strong>
-              Qwen2.5-7B&rsquo;s four KV heads carry wildly different key-bias magnitudes &mdash; head 1 (|bias| = 414) is the
-              single catastrophic head. A function-preserving balanced permutation that moves the 414 head onto a different
-              rank leaves K16/V8 <strong>exactly assignment-invariant</strong> (perm &minus; default = 0.0) while
-              symmetric FP8&rsquo;s collapse is grouping-insensitive (1.586 clustered vs 1.582 balanced). So the fragility
-              cannot be engineered away by sharding or scale-domain tricks &mdash; only by protecting the keys.
-            </p>
-            <ChartFrame title="Per-KV-head max|K-bias| (Qwen2.5-7B)"
-              sub="Head 1 is the 414-magnitude catastrophic head; the others are an order of magnitude smaller." height={240}>
-              <BarChart data={HEADBIAS} margin={{top:8,right:16,left:0,bottom:4}}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1f2937"/>
-                <XAxis dataKey="h" stroke="#64748b" tick={{fontSize:12}}/>
-                <YAxis stroke="#64748b" tick={{fontSize:12}}/>
-                <Tooltip content={<Tip/>}/>
-                <Bar dataKey="bias" name="max|K-bias|" radius={[4,4,0,0]}>
-                  {HEADBIAS.map((d,i)=><Cell key={i} fill={d.bias>300?C.red:C.slate}/>)}
-                </Bar>
-              </BarChart>
-            </ChartFrame>
-          </Section>
-
-          {/* 5. served fragility */}
-          <Section id="served-fragility" kicker="Serving" title="Symmetric FP8 wins only after it passes the quality gate">
-            <p>
-              The quality frontier shows near-native K16/V8 results on the measured fragile-key models and large symmetric
-              FP8-K losses on Qwen2/2.5. Serving adds throughput under concurrency. Under a residency-goodput concurrency
-              sweep on <strong>robust-key</strong> models, the more
-              aggressive symmetric FP8 (2× capacity) beats asymmetric K16/V8 (1.33× capacity) at every measured
-              concurrency point in this sweep, with zero preemptions. Speed claims are kernel-specific: on the H100 SM90
-              Tensor Core kernel family, symmetric K8/V8 beats K16/V8 by 16&ndash;19% at bandwidth-bound shapes but loses
-              at batch 1; on the CUDA-core decode kernel every FP8 cell loses to BF16.
-            </p>
-            <ChartFrame title="Served output tok/s (H100, ISL/OSL 2048) — robust-key models"
-              sub="At high concurrency, symmetric FP8 (2× capacity) beats asym K16/V8 (1.33×) beats bf16 — on models whose keys tolerate FP8." height={280}>
-              <BarChart data={SERVED} margin={{top:8,right:16,left:0,bottom:8}}>
-                <CartesianGrid strokeDasharray="3 3" stroke={C.slate}/>
-                <XAxis dataKey="model" stroke="#94a3b8" tick={{fontSize:12}}/>
-                <YAxis stroke="#94a3b8" tick={{fontSize:11}} label={{value:'output tok/s', angle:-90, position:'insideLeft', fill:'#94a3b8'}}/>
-                <Tooltip content={<Tip/>}/>
-                <Legend verticalAlign="top" wrapperStyle={{paddingBottom:6, fontSize:12}}/>
-                <Bar dataKey="bf16" name="BF16 (1×)" fill={C.gray} radius={[3,3,0,0]}/>
-                <Bar dataKey="k16v8" name="asym K16/V8 (1.33×)" fill={C.blue} radius={[3,3,0,0]}/>
-                <Bar dataKey="k8v8" name="sym FP8 (2×)" fill={C.green} radius={[3,3,0,0]}/>
-              </BarChart>
-            </ChartFrame>
-            <div className="card rounded-xl p-4 my-4 border-l-4" style={{borderLeftColor:C.amber}}>
-              <p className="text-sm text-gray-300"><strong className="text-amber-400">Why this is not a contradiction.</strong>
-              {' '}Symmetric FP8 only wins throughput where it is <em>quality-admissible</em>. On the fragile Qwen2.5 family it
-              is inadmissible &mdash; symmetric FP8-K collapses GSM8K to <strong>0.02&ndash;0.035</strong> (needle retrieval to 0.00) &mdash; so the admissible Pareto
-              there is bf16 vs K16/V8, and K16/V8 wins it. The results therefore give one rule:
-              <strong className="text-gray-200"> pick key precision by measured fragility.</strong> Robust keys
-              (Llama-3.x, Mistral) &rarr; symmetric FP8 for the 2× KV capacity (measured ~1.6× served throughput at high
-              concurrency) after the quality gate; Qwen3 and Phi-4 are biasless and pass in serving-level probes, but the
-              atlas preflight flags them material &mdash; run the model-level gate before shipping symmetric FP8. Fragile
-              keys (Qwen2/2.5) &rarr; asymmetric K16/V8 as the measured quality-preserving option. Phi-2 is the important exception: its
-              value-side residual requires native-V qualification. The
-              <a href="bias-aware-kv-quantization.html" className="text-emerald-300 hover:underline"> deployment policy</a>
-              states the gate and fallbacks.</p>
-            </div>
-            <p className="text-xs text-gray-500">
-              H100 80GB, ISL/OSL 2048, output tok/s at the noted concurrency (Llama conc 120, Mistral conc 125); K16/V8
-              realizes 1.333× KV capacity, symmetric FP8 2×, both with 0 preemptions vs bf16&rsquo;s 57&ndash;60. These are
-              throughput numbers from one residency sweep; the quality admissibility is the gate, measured separately.
-            </p>
-          </Section>
-
-          {/* 6. kvtuner */}
-          <Section id="kvtuner" kicker="Format before allocation" title="Test the number format before building a per-layer map">
-            <p>
-              A tempting way to push below K16 is a <em>per-layer</em> bit-allocation map: spend more bits where the model is
-              sensitive. On Qwen2.5-7B that instinct is wrong twice over. First, the sensitivity is not spread across layers
-              &mdash; demoting <strong>layer 0 alone</strong> to FP8-K accounts for <strong>98.6%</strong> of the entire
-              uniform-FP8 damage (+2.832 of +2.859 ΔNLL), and restoring layer 0 to BF16 rescues 98.8% of the failure. Second,
-              a static key-bias map can&rsquo;t even find it: the largest-bias layer is L27 (|bias| 414, demoting it costs only
-              +0.031), while the culprit L0 has only the 2nd-largest bias. Spearman(ΔNLL, K-bias) = +0.22.
-            </p>
-            <p>
-              The deeper reason a per-layer map is the wrong tool: the failure is the <strong>e4m3 format</strong> (3 mantissa
-              bits), not the bit budget. At every granularity FP8 is catastrophic and INT8 is near-lossless &mdash; same 8
-              bits, opposite outcome.
-            </p>
-            <ChartFrame title="Format beats granularity — Qwen2.5-7B, ΔNLL vs BF16 (log scale)"
-              sub="FP8 catastrophic at every granularity; INT8 near-lossless at every granularity. It is the format, not the scaling." height={260}>
-              <BarChart data={KVT_FORMAT} margin={{top:8,right:16,left:0,bottom:8}}>
-                <CartesianGrid strokeDasharray="3 3" stroke={C.slate}/>
-                <XAxis dataKey="gran" stroke="#94a3b8" tick={{fontSize:12}}/>
-                <YAxis stroke="#94a3b8" scale="log" domain={[0.0002, 6]} ticks={[0.001,0.01,0.1,1,5]} tick={{fontSize:11}} label={{value:'ΔNLL (log)', angle:-90, position:'insideLeft', fill:'#94a3b8'}}/>
-                <Tooltip content={<Tip/>}/>
-                <Legend verticalAlign="top" wrapperStyle={{paddingBottom:6, fontSize:12}}/>
-                <Bar dataKey="fp8" name="FP8 e4m3" fill={C.red} radius={[3,3,0,0]}/>
-                <Bar dataKey="int8" name="INT8" fill={C.green} radius={[3,3,0,0]}/>
-              </BarChart>
-            </ChartFrame>
-            <div className="card rounded-xl p-4 my-4 border-l-4" style={{borderLeftColor:C.green}}>
-              <p className="text-sm text-gray-300"><strong className="text-green-400">Uniform INT8-K dominates the per-layer
-              map.</strong> A single uniform INT8-K at 0.5× (ΔNLL +0.008, no per-layer metadata, no detector, no mixed
-              kernel) beats the best per-layer bit-allocation you could build &mdash; because the fix is a format swap, not a
-              budget you distribute. Reach for a per-layer allocator only after a format swap is off the table.</p>
-            </div>
-          </Section>
-
-          {/* 7. decode tier (HELD) */}
-          <Section id="decode-tier" kicker="Held research" title="Beyond storage: routing the decode read (not shipped)">
-            <p>
-              Everything above is about <em>storage</em> bytes. There is a second, distinct axis &mdash; the decode-time
-              <em> read</em> traffic. We evaluated a separate, held result on top of the asymmetric K16/V8
-              cache: a per-token <strong>INT8 key-index page router</strong> that routes decode attention to only the pages that
-              matter: near-lossless on robust models down to <strong>~2&ndash;4% of pages</strong> (Llama KL 0.001&ndash;0.03,
-              greedy agreement 1.0; routed 8K NIAH exactly equals dense). The index must be INT8 &mdash; INT4/FP8 fail on
-              fragile keys, the same fragility the rest of this page is about.
-            </p>
-            <ChartFrame title="Attention-kernel speedup and projected end-to-end decode speedup"
-              sub="Routing to ~3% of pages: the real asym-TC attention kernel is 24.6× faster at 32K; with a fused index-scan kernel the projected end-to-end decode step is ~3.2× (both HELD)." height={260}>
-              <BarChart data={KINDEX} margin={{top:8,right:16,left:0,bottom:8}}>
-                <CartesianGrid strokeDasharray="3 3" stroke={C.slate}/>
-                <XAxis dataKey="ctx" stroke="#94a3b8" tick={{fontSize:12}}/>
-                <YAxis stroke="#94a3b8" tick={{fontSize:11}} label={{value:'× speedup', angle:-90, position:'insideLeft', fill:'#94a3b8'}}/>
-                <Tooltip content={<Tip/>}/>
-                <Legend verticalAlign="top" wrapperStyle={{paddingBottom:6, fontSize:12}}/>
-                <Bar dataKey="kernel" name="attention kernel ×" fill={C.cyan} radius={[3,3,0,0]}/>
-                <Bar dataKey="proj" name="projected end-to-end ×" fill={C.purple} radius={[3,3,0,0]}/>
-              </BarChart>
-            </ChartFrame>
-            <div className="card rounded-xl p-4 my-4 border-l-4" style={{borderLeftColor:C.amber}}>
-              <p className="text-sm text-gray-300"><strong className="text-amber-400">Why it is HELD, not shipped.</strong>
-              {' '}The 24.6× is the <em>attention kernel</em> only. A naive PyTorch index-scan selection costs 1.8&ndash;13.8 ms
-              and makes the total decode step a net loss (0.17&ndash;0.29×); the ~3× end-to-end figure is a projection that
-              assumes a fused index-scan kernel that has not been implemented. The candidate-key
-              fetch doesn&rsquo;t amortize to a small hot cache, so this is more a decode-traffic play than a KV-capacity win.
-              An end-to-end win therefore remains uncertain and depends on that kernel. This is not a deployable recipe.</p>
-            </div>
-          </Section>
-
-          {/* 8. recipe */}
-          <Section id="recipe" kicker="Deployment comparison" title="Choose the byte tier after per-model fragility triage">
-            <p>
-              Put it together as a deployment ladder. First triage each model for key fragility (measure max|K-bias| or run a
-              tiny fake-quant check &mdash; fragile is the Qwen2/2.5 family; tolerant is Llama-3.x and Mistral; Qwen3 and Phi-4 are
-              biasless but flagged material by the atlas preflight &mdash; gate them before symmetric FP8).
-              Then choose by the KV byte budget you need:
-            </p>
-            <div className="overflow-x-auto my-4">
-              <table className="w-full text-sm">
-                <thead><tr className="border-b border-gray-700 text-gray-400 text-xs uppercase">
-                  <th className="text-left py-2 px-3">Byte budget</th><th className="text-left py-2 px-3">Recipe</th><th className="text-left py-2 px-3">Notes</th>
-                </tr></thead>
-                <tbody className="text-gray-300">
-                  <tr className="border-b border-gray-800">
-                    <td className="py-2 px-3 font-mono text-green-400">24 bit&nbsp;·&nbsp;1.33×</td>
-                    <td className="py-2 px-3"><strong className="text-gray-100">K16/V8</strong></td>
-                    <td className="py-2 px-3">BF16 keys + FP8 values. The measured quality-preserving default for fragile-key models, TP-invariant in the tested Qwen path, with no repair metadata. Qualify native V separately for Phi-2 and other value-sensitive models.</td>
-                  </tr>
-                  <tr className="border-b border-gray-800">
-                    <td className="py-2 px-3 font-mono text-green-400">16 bit&nbsp;·&nbsp;2×</td>
-                    <td className="py-2 px-3"><strong className="text-gray-100">Symmetric FP8-KV, robust-key models only</strong></td>
-                    <td className="py-2 px-3">The maximum-capacity production tier after a model passes the quality gate. Prebias restores quality but failed the equal-memory serving gate and its kernel-optimization line is closed (it remains a documented capacity option only); INT8-K needs broader fused-kernel validation.</td>
-                  </tr>
-                  <tr className="border-b border-gray-800">
-                    <td className="py-2 px-3 font-mono text-amber-400">~8 bit&nbsp;·&nbsp;4×</td>
-                    <td className="py-2 px-3">KVQuant / KVTuner / KIVI</td>
-                    <td className="py-2 px-3">Aggressive. Real but small quality cost; fragile models need a mixed 4-bit-key allocation. <span className="text-gray-500">[literature methods]</span></td>
-                  </tr>
-                  <tr className="border-b border-gray-800">
-                    <td className="py-2 px-3 font-mono text-red-400">~2.5 bit&nbsp;·&nbsp;12×</td>
-                    <td className="py-2 px-3">KVLinC / RotateKV / KIVI-2bit</td>
-                    <td className="py-2 px-3">Extreme; a real quality gap, and some rotation methods fail outright on Qwen2.5. Not a safe default. <span className="text-gray-500">[literature; verify against source]</span></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <p>
-              The through-line: <strong className="text-gray-200">keys carry the risk, values carry the savings.</strong>
-              The conservative tier keeps keys at high precision and spends the first compression byte on values. Lower-key
-              tiers are valid only after their model, kernel, and cache lifecycle pass the quality and serving gates. Triage
-              first, then pick the tier. The
-              <a href="bias-aware-kv-quantization.html" className="text-emerald-300 hover:underline"> bias-aware KV policy</a>
-              is the canonical deployment decision; this table is its comparison data.
-            </p>
-          </Section>
-
-          {/* 9. operations */}
-          <Section id="operations" kicker="Capacity planning" title="Carry the policy into planning and runtime evidence">
-            <p>
-              A deployment choice is incomplete until the planner and the serving record agree on what was requested and
-              what actually ran. The
-              <a href="https://github.com/mcgrof/aiconfigurator/tree/2026-09-01-kv-asym-byte-accounting-v2" className="text-cyan-300 hover:underline"> aiconfigurator byte-accounting v2 branch</a>
-              models K16/V8 as a three-byte K/V pair, reports the physical key and value widths, and rejects compressed
-              latent layouts where that split has no meaning. It uses the exact 1.333&times; BF16 capacity factor and does not
-              claim a latency improvement without measured kernel data.
-            </p>
-            <p>
-              The
-              <a href="https://github.com/mcgrof/InferenceX/tree/2026-09-01-kv-dtype-provenance-v2" className="text-cyan-300 hover:underline"> InferenceX dtype-provenance v2 branch</a>
-              records allowlisted key/value dtype requests and a fingerprint without storing raw command lines. It keeps
-              the requested and effective dtypes separate; an omitted flag stays unspecified, and the effective dtype stays
-              unattested unless the engine supplies a strict sidecar. Together, these branches cover planning intent and
-              runtime evidence without pretending that one proves the other.
-            </p>
-          </Section>
-
-          {/* 10. reproduce */}
-          <Section id="reproduce" kicker="Evidence" title="Provenance and reproduction boundaries">
-            <p>
-              The <strong>quality frontier</strong> (recovery Pareto, cross-model ΔNLL, the 8K hardening pass with CIs /
-              retrieval / generation) is faithful fake-quant, teacher-forced, on the published harness &mdash; the 2048 arms
-              run free on a W7900; the 8K pass ran on one H100 (Qwen2.5-7B does not fit at 8K on a 48GB card). The
-              <strong> serving</strong> and <strong>tensor-parallelism</strong> results are a modified vLLM v1 + FlashInfer
-              stack on H100 / 2&times;H100. Serving-gate result 85fa7b2d (countersigned c82c5db9); tile-path
-              result f75960a6; serving stack: vLLM fork 8a1714108, FlashInfer fork 6dfdc833. The <strong>KVTuner</strong> mechanism test and the <strong>K-index</strong> decode
-              study are free-GPU fake-quant plus a real FlashInfer asym-TC kernel measurement (K-index end-to-end is a
-              projection, held). Numbers marked as literature methods should be confirmed against their source before you
-              rely on them.
-            </p>
-            <p>
-              For <em>why</em> symmetric FP8 keys fail in the first place &mdash; the causal mechanism, the bias-magnitude
-              predictor, the failure taxonomy, and the release-time preflight &mdash; see the
-              <a href="fp8-kv-failure-atlas.html" className="text-amber-300 hover:underline"> FP8 KV-cache failure atlas</a>.
-              The <a href="bias-aware-kv-quantization.html" className="text-emerald-300 hover:underline">bias-aware KV
-              policy</a> owns the deployment decision; this frontier owns the comparison.
-            </p>
-          </Section>
-
-          <footer className="text-center text-gray-600 text-sm border-t border-gray-800 pt-8 mt-4">
-            <p className="mb-2">
-              <a href="fp8-kv-failure-atlas.html" className="hover:text-gray-400">FP8 failure atlas</a>
-              <span className="mx-2">&middot;</span>
-              <a href="bias-aware-kv-quantization.html" className="hover:text-gray-400">Bias-aware KV policy</a>
-              <span className="mx-2">&middot;</span>
-              <a href="paper_memory_decode.html" className="hover:text-gray-400">Asymmetric decode</a>
-              <span className="mx-2">&middot;</span>
-              <a href="index.html" className="hover:text-gray-400">knlp</a>
-            </p>
-            <p>Keys carry the risk, values carry the savings &mdash; protect the keys, quantize the values, choose key precision by measured fragility.</p>
-          </footer>
+      <section
+        id="hardening-8k"
+        class="section"
+        aria-labelledby="quality-title"
+      >
+        <div class="section-heading">
+          <p class="eyebrow">Quality</p>
+          <h2 id="quality-title">
+            How much prediction quality did each format lose?
+          </h2>
+          <p>
+            The chart measures
+            <strong>change in next-token prediction loss (ΔNLL)</strong> against
+            K16/V16. Zero means the same measured loss. Positive is worse; a
+            small negative value means a small improvement on this sample. This
+            is not answer accuracy.
+          </p>
         </div>
-      );
-    }
-    ReactDOM.render(<App/>, document.getElementById('root'));
-  </script>
-</body>
+        <div class="quality-chart">
+          <div class="quality-controls">
+            <div>
+              <label for="quality-model">Choose a model</label
+              ><select id="quality-model" disabled>
+                <option value="qwen25">Qwen2.5-7B-Instruct</option>
+                <option value="llama31">Llama-3.1-8B-Instruct</option>
+                <option value="qwen3">Qwen3-4B</option>
+                <option value="mistral">Mistral-7B-v0.3</option>
+              </select>
+            </div>
+            <p id="quality-caption" aria-live="polite">
+              Qwen2.5-7B-Instruct · 8,192 tokens · 24 WikiText-103 documents ·
+              95% intervals across documents
+            </p>
+          </div>
+          <div class="plot-heading">
+            <span>Format</span><span>Added loss · nats per token</span
+            ><span>Mean and 95% interval</span>
+          </div>
+          <div class="quality-row" data-method="k16v8">
+            <div class="quality-label">
+              <strong>K16/V8</strong><span>16-bit keys · 8-bit values</span>
+            </div>
+            <div class="quality-track" aria-hidden="true">
+              <span
+                class="quality-interval"
+                style="left: 1.716981%; width: 0.201887%"
+              ></span
+              ><span class="quality-marker" style="left: 1.813208%"></span>
+            </div>
+            <div class="quality-reading">
+              <strong class="quality-value">−0.00039</strong
+              ><span class="quality-ci">95% CI −0.00090 to +0.00017</span>
+            </div>
+          </div>
+          <div class="quality-row" data-method="prebias">
+            <div class="quality-label">
+              <strong>Pre-bias K8/V8</strong
+              ><span>8-bit keys and values · bias kept separately</span>
+            </div>
+            <div class="quality-track" aria-hidden="true">
+              <span
+                class="quality-interval"
+                style="left: 0.933962%; width: 0.783019%"
+              ></span
+              ><span class="quality-marker" style="left: 1.322642%"></span>
+            </div>
+            <div class="quality-reading">
+              <strong class="quality-value">−0.00299</strong
+              ><span class="quality-ci">95% CI −0.00505 to −0.00090</span>
+            </div>
+          </div>
+          <div class="quality-row" data-method="k16v2">
+            <div class="quality-label">
+              <strong>K16/V2 + residual</strong
+              ><span>16-bit keys · 2-bit values</span>
+            </div>
+            <div class="quality-track" aria-hidden="true">
+              <span
+                class="quality-interval"
+                style="left: 13.543396%; width: 2.339623%"
+              ></span
+              ><span class="quality-marker" style="left: 14.633962%"></span>
+            </div>
+            <div class="quality-reading">
+              <strong class="quality-value">+0.06756</strong
+              ><span class="quality-ci">95% CI +0.06178 to +0.07418</span>
+            </div>
+          </div>
+          <div class="quality-row" data-method="kivi">
+            <div class="quality-label">
+              <strong>KIVI K2/V2 + residual</strong
+              ><span>2-bit keys · 2-bit values</span>
+            </div>
+            <div class="quality-track" aria-hidden="true">
+              <span
+                class="quality-interval"
+                style="left: 88.115094%; width: 8.303774%"
+              ></span
+              ><span class="quality-marker" style="left: 92.216981%"></span>
+            </div>
+            <div class="quality-reading">
+              <strong class="quality-value">+0.47875</strong
+              ><span class="quality-ci">95% CI +0.45701 to +0.50102</span>
+            </div>
+          </div>
+          <div class="quality-axis-layout" aria-hidden="true">
+            <div></div>
+            <div class="quality-axis">
+              <span style="left: 1.886792%">0</span
+              ><span style="left: 20.754717%">0.1</span
+              ><span style="left: 39.622642%">0.2</span
+              ><span style="left: 58.490566%">0.3</span
+              ><span style="left: 77.358491%">0.4</span
+              ><span style="left: 96.226415%">0.5</span>
+            </div>
+            <div></div>
+          </div>
+          <p class="chart-note">
+            Dots show means; horizontal lines show 95% confidence intervals. The
+            axis stays fixed when you switch models. Near-zero differences are
+            easier to read in the numbers.
+          </p>
+        </div>
+        <div class="quality-conclusions">
+          <div>
+            <h3>K16/V8 stays close to native.</h3>
+            <p>
+              Its largest positive loss change was +0.00029 on Llama. That is
+              tiny, but it is not exact equivalence: Llama’s interval is
+              slightly above zero.
+            </p>
+          </div>
+          <div>
+            <h3>Lower bits buy a different trade-off.</h3>
+            <p>
+              KIVI here compresses
+              <strong>both keys and values to 2 bits</strong>. K16/V2 keeps keys
+              at 16 bits. They do not have the same byte budget, so these points
+              are not an equal-memory ranking.
+            </p>
+          </div>
+        </div>
+        <p class="note residual-note">
+          Both 2-bit methods keep a 128-token full-precision residual window.
+          Their true memory use also includes scales and metadata. “Pre-bias”
+          stores the key bias separately before compressing keys; its serving
+          result is discussed below.
+        </p>
+        <details id="cross-model">
+          <summary>See all four models and the test method</summary>
+          <div class="details-body">
+            <div
+              class="table-scroll"
+              tabindex="0"
+              role="region"
+              aria-label="All model prediction-loss results"
+            >
+              <table id="quality-data">
+                <caption>
+                  Mean ΔNLL against each model’s native K16/V16 baseline
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Model</th>
+                    <th scope="col">K16/V8</th>
+                    <th scope="col">Pre-bias K8/V8</th>
+                    <th scope="col">K16/V2 + residual</th>
+                    <th scope="col">KIVI K2/V2 + residual</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr data-model="qwen25" data-label="Qwen2.5-7B-Instruct">
+                    <th scope="row">Qwen2.5-7B-Instruct</th>
+                    <td
+                      data-method="k16v8"
+                      data-low="-0.00090"
+                      data-high="0.00017"
+                    >
+                      −0.00039
+                    </td>
+                    <td
+                      data-method="prebias"
+                      data-low="-0.00505"
+                      data-high="-0.00090"
+                    >
+                      −0.00299
+                    </td>
+                    <td
+                      data-method="k16v2"
+                      data-low="0.06178"
+                      data-high="0.07418"
+                    >
+                      +0.06756
+                    </td>
+                    <td
+                      data-method="kivi"
+                      data-low="0.45701"
+                      data-high="0.50102"
+                    >
+                      +0.47875
+                    </td>
+                  </tr>
+                  <tr data-model="llama31" data-label="Llama-3.1-8B-Instruct">
+                    <th scope="row">Llama-3.1-8B-Instruct</th>
+                    <td
+                      data-method="k16v8"
+                      data-low="0.00005"
+                      data-high="0.00052"
+                    >
+                      +0.00029
+                    </td>
+                    <td
+                      data-method="prebias"
+                      data-low="0.00230"
+                      data-high="0.00323"
+                    >
+                      +0.00277
+                    </td>
+                    <td
+                      data-method="k16v2"
+                      data-low="0.04390"
+                      data-high="0.04783"
+                    >
+                      +0.04583
+                    </td>
+                    <td
+                      data-method="kivi"
+                      data-low="0.19033"
+                      data-high="0.20377"
+                    >
+                      +0.19713
+                    </td>
+                  </tr>
+                  <tr data-model="qwen3" data-label="Qwen3-4B">
+                    <th scope="row">Qwen3-4B</th>
+                    <td
+                      data-method="k16v8"
+                      data-low="-0.00171"
+                      data-high="0.00003"
+                    >
+                      −0.00082
+                    </td>
+                    <td
+                      data-method="prebias"
+                      data-low="-0.00045"
+                      data-high="0.00164"
+                    >
+                      +0.00056
+                    </td>
+                    <td
+                      data-method="k16v2"
+                      data-low="0.03156"
+                      data-high="0.04131"
+                    >
+                      +0.03656
+                    </td>
+                    <td
+                      data-method="kivi"
+                      data-low="0.07575"
+                      data-high="0.09267"
+                    >
+                      +0.08429
+                    </td>
+                  </tr>
+                  <tr data-model="mistral" data-label="Mistral-7B-v0.3">
+                    <th scope="row">Mistral-7B-v0.3</th>
+                    <td
+                      data-method="k16v8"
+                      data-low="-0.00005"
+                      data-high="0.00016"
+                    >
+                      +0.00006
+                    </td>
+                    <td
+                      data-method="prebias"
+                      data-low="0.00119"
+                      data-high="0.00167"
+                    >
+                      +0.00143
+                    </td>
+                    <td
+                      data-method="k16v2"
+                      data-low="0.01664"
+                      data-high="0.01867"
+                    >
+                      +0.01766
+                    </td>
+                    <td
+                      data-method="kivi"
+                      data-low="0.07222"
+                      data-high="0.07816"
+                    >
+                      +0.07516
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Measured July 21, 2026 on 24 WikiText-103 documents at 8,192
+              tokens. The uncertainty interval uses 2,000 bootstrap resamples of
+              whole documents. These are simulated quantization tests on an H100
+              80GB, with the correct previous tokens supplied at each step. They
+              measure representation quality, not a packed serving
+              implementation’s speed.
+            </p>
+            <p>
+              Phi-2 is omitted here because its native context is 2,048 tokens.
+              The Mistral checkpoint in this quality test is the base model, not
+              the Instruct checkpoint used in the separate serving sweep.
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary>
+            Does low prediction loss guarantee the same generated answer?
+          </summary>
+          <div class="details-body">
+            <p>
+              No. Next-token loss, finding a hidden passkey, and matching a
+              generated continuation test different behaviors. Passing one is
+              not proof of the others.
+            </p>
+            <p>
+              The separate generation-divergence probe used
+              <strong>512-token prompts and eight examples</strong>, not 8K
+              prompts. Exact token agreement measures whether continuations
+              match; it does not tell us whether a different answer is wrong.
+            </p>
+          </div>
+        </details>
+      </section>
+
+      <section
+        id="served-fragility"
+        class="section"
+        aria-labelledby="speed-title"
+      >
+        <div class="section-heading">
+          <p class="eyebrow">Serving speed</p>
+          <h2 id="speed-title">More cache room helped at high concurrency.</h2>
+          <p>
+            In this historical sweep, compressed caches served more output
+            tokens per second. The native cache ran out of room often enough to
+            pause and reschedule requests; the compressed formats avoided those
+            preemptions at the points shown.
+          </p>
+        </div>
+        <p class="experiment-label">
+          July 13, 2026 · H100 SXM 80GB · Prefix caching off · 2,048 input /
+          2,048 output tokens
+        </p>
+        <div class="speed-grid">
+          <figure class="speed-chart">
+            <figcaption>
+              <strong>Llama-3.1-8B-Instruct</strong
+              ><span>120 concurrent requests</span>
+            </figcaption>
+            <div class="speed-row native">
+              <div class="speed-label">
+                <strong>K16/V16</strong><span>Baseline</span>
+              </div>
+              <div class="speed-track">
+                <span style="width: 56.914286%"></span>
+              </div>
+              <strong class="speed-value">3,984</strong>
+            </div>
+            <div class="speed-row asym">
+              <div class="speed-label">
+                <strong>K16/V8</strong><span>+26%</span>
+              </div>
+              <div class="speed-track">
+                <span style="width: 71.485714%"></span>
+              </div>
+              <strong class="speed-value">5,004</strong>
+            </div>
+            <div class="speed-row symmetric">
+              <div class="speed-label">
+                <strong>FP8 K8/V8</strong><span>+61%</span>
+              </div>
+              <div class="speed-track">
+                <span style="width: 91.614286%"></span>
+              </div>
+              <strong class="speed-value">6,413</strong>
+            </div>
+            <div class="speed-axis" aria-hidden="true">
+              <span>0</span><span>3,500</span><span>7,000</span>
+            </div>
+          </figure>
+          <figure class="speed-chart">
+            <figcaption>
+              <strong>Mistral-7B-Instruct-v0.3</strong
+              ><span>125 concurrent requests</span>
+            </figcaption>
+            <div class="speed-row native">
+              <div class="speed-label">
+                <strong>K16/V16</strong><span>Baseline</span>
+              </div>
+              <div class="speed-track">
+                <span style="width: 58.728571%"></span>
+              </div>
+              <strong class="speed-value">4,111</strong>
+            </div>
+            <div class="speed-row asym">
+              <div class="speed-label">
+                <strong>K16/V8</strong><span>+27%</span>
+              </div>
+              <div class="speed-track"><span style="width: 74.6%"></span></div>
+              <strong class="speed-value">5,222</strong>
+            </div>
+            <div class="speed-row symmetric">
+              <div class="speed-label">
+                <strong>FP8 K8/V8</strong><span>+67%</span>
+              </div>
+              <div class="speed-track">
+                <span style="width: 97.842857%"></span>
+              </div>
+              <strong class="speed-value">6,849</strong>
+            </div>
+            <div class="speed-axis" aria-hidden="true">
+              <span>0</span><span>3,500</span><span>7,000</span>
+            </div>
+          </figure>
+        </div>
+        <p class="chart-note">
+          Output tokens per second; higher is faster. Both charts start at zero
+          and use the same 7,000-token/s scale. Percentages compare with each
+          chart’s K16/V16 baseline. Native preemptions: 57 for Llama, 60 for
+          Mistral; compressed formats: zero.
+        </p>
+        <div class="finding">
+          <strong
+            >These are workload-level gains, not a faster-kernel
+            guarantee.</strong
+          >
+          They combine cache capacity, scheduling and the tested runtime.
+          Quality was checked separately. They do not override the failed
+          agreement checks in the newer prefix-cached TurboQuant experiment.
+        </div>
+        <p class="note">
+          Runtime: modified vLLM and FlashInfer on their July 6 mixed-precision
+          branches, with GPU memory utilization set to 0.85. These two models
+          tolerated FP8 keys in the study. The same conclusion does not transfer
+          to fragile-key Qwen2.5.
+        </p>
+      </section>
+
+      <section id="kvtuner" class="section" aria-labelledby="format-title">
+        <div class="section-heading">
+          <p class="eyebrow">Why the format matters</p>
+          <h2 id="format-title">Eight bits can mean very different things.</h2>
+          <p>
+            On Qwen2.5-7B, floating-point FP8 keys and affine integer INT8 keys
+            produced sharply different prediction losses. Both use eight bits
+            per key element; values stayed FP8 in this test.
+          </p>
+        </div>
+        <div
+          class="table-scroll format-table"
+          tabindex="0"
+          role="region"
+          aria-label="FP8 versus INT8 quality"
+        >
+          <table>
+            <caption>
+              Added prediction loss (ΔNLL) · lower is better<br />
+              2,048-token context · 16 calibration chunks · values FP8
+              per-tensor
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Where the scale is shared</th>
+                <th scope="col">FP8 E4M3 keys</th>
+                <th scope="col">INT8 keys</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Across the tensor</th>
+                <td class="loss-large">+2.859</td>
+                <td>+0.027</td>
+              </tr>
+              <tr>
+                <th scope="row">Per token</th>
+                <td class="loss-large">+4.091</td>
+                <td>+0.008</td>
+              </tr>
+              <tr>
+                <th scope="row">Per channel</th>
+                <td class="loss-large">+2.315</td>
+                <td>+0.0003</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="finding">
+          Changing the number format mattered far more than changing the
+          scale-sharing granularity <strong>in this experiment</strong>. The
+          result supports testing the format before tuning a per-layer bit map;
+          it does not prove every mixed-precision method is inferior.
+        </p>
+      </section>
+
+      <section id="recipe" class="section" aria-labelledby="choice-title">
+        <div class="section-heading">
+          <p class="eyebrow">What to take from the comparisons</p>
+          <h2 id="choice-title">
+            The smallest cache is not automatically the best.
+          </h2>
+        </div>
+        <div class="choice-grid">
+          <article>
+            <h3>Protect sensitive keys.</h3>
+            <p>
+              K16/V8 was the conservative quality choice in these tests.
+              Qwen2/2.5 was sensitive to FP8 keys. Some models also need
+              higher-precision values; Phi-2 needs separate value-side
+              qualification.
+            </p>
+          </article>
+          <article>
+            <h3>Test the exact model and runtime.</h3>
+            <p>
+              Llama and Mistral benefited from symmetric FP8 in the historical
+              serving sweep. Bias-free keys alone do not certify a model, and a
+              quality result does not certify a serving implementation.
+            </p>
+          </article>
+        </div>
+        <p class="related-result">
+          <a href="asymmetric-lowram.html"
+            >Related: K16/V8 versus a LowRAM-style predictor</a
+          ><span
+            >At half the native value bytes, K16/V8 won the separate quality
+            comparison on three models. That test measured quality and fitting
+            time, not full-system speed.</span
+          >
+        </p>
+        <details id="tp-composition">
+          <summary>
+            What happened when the cache was split across two GPUs?
+          </summary>
+          <div class="details-body">
+            <p>
+              In the tested Qwen2.5-7B vLLM + FlashInfer path, K16/V8 matched
+              the native baseline’s measured loss at both one and two GPUs. A
+              separate decode check reported 100% token agreement with native
+              precision. These checks qualify that path and sample, not every
+              tensor-parallel configuration.
+            </p>
+            <p>
+              Symmetric FP8 added about +1.585 nats of prediction loss on one
+              GPU and +1.586 on two. Splitting the heads across GPUs did not
+              repair this model’s key-precision problem.
+            </p>
+          </div>
+        </details>
+        <details>
+          <summary>
+            Why not use the pre-bias repair if its quality is good?
+          </summary>
+          <div class="details-body">
+            <p>
+              The repair recovered representation quality, but its tested
+              serving path lost: <strong>0.654× request throughput</strong> and
+              <strong>2.056× p95 request latency</strong> relative to the
+              comparison at equal memory. That is why a near-zero point in the
+              quality chart is not a deployment recommendation.
+            </p>
+            <p>
+              <a href="bias-aware-kv-quantization.html"
+                >Read the pre-bias experiment and its negative serving
+                result.</a
+              >
+            </p>
+          </div>
+        </details>
+        <details id="decode-tier">
+          <summary>What happened to the 24.6× attention speedup?</summary>
+          <div class="details-body">
+            <p>
+              It measured only the attention kernel while reading a small subset
+              of cache pages. Including the prototype’s page-selection work made
+              the full decode step slower: <strong>0.17–0.29×</strong> the
+              baseline speed.
+            </p>
+            <p>
+              The old roughly 3× end-to-end number assumed a fused selection
+              kernel that had not been implemented. It is a projection, not a
+              measured system speedup.
+            </p>
+          </div>
+        </details>
+        <details id="operations">
+          <summary>How should this enter capacity planning?</summary>
+          <div class="details-body">
+            <p>
+              Count the actual key and value widths, plus metadata, residual
+              windows and allocation overhead. Keep the requested format
+              separate from the format the engine actually used. Derive latency
+              and throughput from the measured runtime, not from the byte ratio.
+            </p>
+          </div>
+        </details>
+      </section>
+
+      <section
+        id="reproduce"
+        class="section sources"
+        aria-labelledby="sources-title"
+      >
+        <div class="section-heading">
+          <p class="eyebrow">Sources and context</p>
+          <h2 id="sources-title">
+            Follow the experiment that answers your question.
+          </h2>
+          <p>
+            These studies use different models, contexts and runtimes. They are
+            separate comparisons, not one controlled Pareto frontier.
+          </p>
+        </div>
+        <div class="source-grid">
+          <a href="asymmetric-quantization.html"
+            ><strong>Current asymmetric KV overview</strong
+            ><span>Feature, qualification and installation</span></a
+          ><a href="turboquant-comparison.html"
+            ><strong>TurboQuant comparison</strong
+            ><span>Recent quality, memory and serving results</span></a
+          ><a href="fp8-kv-failure-atlas.html"
+            ><strong>FP8 failure atlas</strong
+            ><span>Model sensitivity and the key-bias mechanism</span></a
+          ><a href="asymmetric-results.html"
+            ><strong>Detailed asymmetric results</strong
+            ><span>Serving evidence and its scope</span></a
+          ><a href="bias-aware-kv-quantization.html"
+            ><strong>Pre-bias repair study</strong
+            ><span>Quality recovery and failed serving comparison</span></a
+          ><a
+            href="https://github.com/mcgrof/knlp/blob/1032eab3c3db00b34ab74acfeb3fb7137266ca10/docs/kv-compression-frontier.html"
+            ><strong>Earlier published numerical snapshot</strong
+            ><span
+              >Historical values; corrected interpretation on this page</span
+            ></a
+          >
+        </div>
+        <details class="editor-note">
+          <summary>Corrections made in this presentation</summary>
+          <div class="details-body">
+            <p>
+              The KIVI label now identifies both 2-bit keys and 2-bit values,
+              and the unequal-budget comparison is explicit. The generation
+              probe is identified as 512 tokens. The quality chart uses the
+              archived document-level confidence intervals, including Llama’s
+              small positive K16/V8 interval. The serving chart names the
+              Mistral Instruct checkpoint correctly. Attention-only speedups and
+              unimplemented system projections are no longer plotted as
+              comparable gains.
+            </p>
+          </div>
+        </details>
+      </section>
+    </main>
+    <footer class="page-width site-footer">
+      <a href="index.html">knlp research</a
+      ><span
+        >Presentation reviewed December 7, 2026 · Experiment dates shown with
+        results</span
+      >
+    </footer>
+  </body>
 </html>
