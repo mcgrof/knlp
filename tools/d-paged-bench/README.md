@@ -68,7 +68,10 @@ python3 d_paged_bench.py report --input /tmp/dpaged-suite/suite.json \
 
 `--directory` names a directory, never a raw device. The replay creates
 its own exclusive temporary file and removes it. It does not overwrite
-an existing file. Default buffered reads measure a warm page-cache path.
+an existing file. `--source-file FILE` keeps the data instead: the file
+is created and filled when it does not exist, and only read when it
+does, so repeated runs skip the fill. An existing file must have the
+size of the geometry, and the first checked run finds any wrong byte. Default buffered reads measure a warm page-cache path.
 `--direct` requests aligned `O_DIRECT` and fails if unsupported; it does
 not silently switch back to buffered reads. It rejects known RAM-backed
 filesystems. `--drop-cache-hint` is an advisory eviction request, not proof
@@ -144,8 +147,10 @@ it is done, and its time counts from when it was due, so a path that
 cannot keep up shows a growing delay and an achieved rate below the
 offered one. The file holds `--pace-regions` copies of the data, read
 in turn. The first and the last restore are byte checked. The output
-gives the achieved rate, the quantiles of the time from due, and one
-entry per restore. This mode makes restore traffic beside another
+gives the achieved rate, the quantiles of the time from due, one entry
+per restore and the monotonic clock value of the first due time. A
+stop signal ends the stream after the restore in progress and still
+prints the result. This mode makes restore traffic beside another
 workload on the same drive or GPU; it measures nothing about that
 workload itself.
 

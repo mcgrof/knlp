@@ -295,8 +295,45 @@ class NativeReplayTests(unittest.TestCase):
         self.assertGreater(paced["achieved_gib_s"], 0.05)
         self.assertGreaterEqual(paced["time_from_due_ms"]["p50"], 0)
 
+    def test_source_file_is_created_once_and_then_only_read(self):
+        with tempfile.TemporaryDirectory(prefix="d-paged-source-test-") as directory:
+            source = Path(directory) / "source.bin"
+            args = [
+                str(self.binary),
+                "--bytes",
+                "1048576",
+                "--iterations",
+                "2",
+                "--source-file",
+                str(source),
+            ]
+            first = subprocess.run(args, text=True, capture_output=True, check=True)
+            self.assertEqual(source.stat().st_size, 1048576)
+            before = (source.read_bytes(), source.stat().st_mtime_ns)
+            second = subprocess.run(args, text=True, capture_output=True, check=True)
+            self.assertEqual(before, (source.read_bytes(), source.stat().st_mtime_ns))
+            a, b = json.loads(first.stdout), json.loads(second.stdout)
+            self.assertEqual(
+                a["results"][0]["samples"][0]["checksum"],
+                b["results"][0]["samples"][0]["checksum"],
+            )
+            # Another geometry does not fit the file, and a wrong byte is found.
+            other = subprocess.run(
+                args[:2] + ["2097152"] + args[3:], text=True, capture_output=True
+            )
+            self.assertNotEqual(other.returncode, 0)
+            self.assertIn("exists and is not a regular file", other.stderr)
+            data = bytearray(source.read_bytes())
+            data[4096] ^= 1
+            source.write_bytes(data)
+            wrong = subprocess.run(args, text=True, capture_output=True)
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertIn("byte validation failed", wrong.stderr)
+
     def test_invalid_options_fail_without_fallback(self):
         for args in [
+            ["--source-file", "/nonexistent-directory/x", "--bytes", "4096"],
+            ["--source-file", "x", "--memory"],
             ["--pace-gib-s", "1"],
             ["--pace-seconds", "2"],
             ["--pace-gib-s", "1", "--pace-seconds", "2", "--memory"],

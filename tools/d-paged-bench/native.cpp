@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -201,6 +202,8 @@ struct Config {
   size_t idle_ms = 0;
   // A block device statistics file, to count the requests of each run.
   std::string stat_path;
+  // A source file that stays after the run, so that a later run can read it.
+  std::string source_file;
   // Paced mode: restores of one path at an offered rate for a set time.
   double pace_gib_s = 0;
   size_t pace_seconds = 0;
@@ -211,6 +214,7 @@ struct Config {
   bool cold() const { return direct && !reuse_blocks; }
   bool dmabuf() const { return dest != "host"; }
   size_t regions() const { return paced() ? pace_regions : cold() ? 3 : 1; }
+  size_t file_bytes() const { return regions() * bytes + (cold() ? spoil : 0); }
 };
 
 [[noreturn]] void fail_errno(const std::string &what) {
@@ -230,29 +234,50 @@ struct Buffer {
   Buffer &operator=(const Buffer &) = delete;
 };
 
-// This file is private, newly created, and removed on exit. Never accept a raw
-// device or a pre-existing file as a target.
+// By default this file is private, newly created, and removed on exit. Never
+// accept a raw device as a target, and never write to a file that exists.
+// --source-file names a file that stays: it is created and filled if it does
+// not exist, and only read if it does.
 struct TempFile {
   int fd = -1;
   bool memory_backed = false;
+  bool existing = false;
   explicit TempFile(const Config &c) {
     struct stat st {};
-    if (stat(c.directory.c_str(), &st) != 0) fail_errno("stat directory");
-    if (!S_ISDIR(st.st_mode))
-      throw std::runtime_error("--directory must name a directory");
-    std::string name = c.directory + "/d-paged-bench-XXXXXX";
-    std::vector<char> path(name.begin(), name.end());
-    path.push_back('\0');
-    fd = mkstemp(path.data());
-    if (fd < 0) fail_errno("create temporary benchmark file");
-    // An open unlinked file survives until its descriptor is closed; a crash
-    // cannot leave a named benchmark file behind.
-    if (unlink(path.data()) != 0) {
-      int saved = errno;
-      close(fd);
-      fd = -1;
-      errno = saved;
-      fail_errno("unlink temporary benchmark file");
+    if (!c.source_file.empty()) {
+      fd = open(c.source_file.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      if (fd < 0 && errno == EEXIST) {
+        // Read only: nothing in an existing file is ever changed. Its bytes
+        // are checked by the first verified run.
+        fd = open(c.source_file.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) fail_errno("open the source file");
+        if (fstat(fd, &st) != 0) fail_errno("stat the source file");
+        if (!S_ISREG(st.st_mode) || static_cast<size_t>(st.st_size) != c.file_bytes()) {
+          close(fd);
+          fd = -1;
+          throw std::runtime_error("--source-file exists and is not a regular file of " +
+                                   std::to_string(c.file_bytes()) + " bytes for this geometry");
+        }
+        existing = true;
+      } else if (fd < 0) fail_errno("create the source file");
+    } else {
+      if (stat(c.directory.c_str(), &st) != 0) fail_errno("stat directory");
+      if (!S_ISDIR(st.st_mode))
+        throw std::runtime_error("--directory must name a directory");
+      std::string name = c.directory + "/d-paged-bench-XXXXXX";
+      std::vector<char> path(name.begin(), name.end());
+      path.push_back('\0');
+      fd = mkstemp(path.data());
+      if (fd < 0) fail_errno("create temporary benchmark file");
+      // An open unlinked file survives until its descriptor is closed; a crash
+      // cannot leave a named benchmark file behind.
+      if (unlink(path.data()) != 0) {
+        int saved = errno;
+        close(fd);
+        fd = -1;
+        errno = saved;
+        fail_errno("unlink temporary benchmark file");
+      }
     }
 #ifdef __linux__
     struct statfs fs {};
@@ -292,7 +317,7 @@ Config parse(int argc, char **argv) {
     if (key == "--help") {
       std::cout << "Usage: native [--bytes N] [--fragment-bytes N] [--block-bytes N]\n"
                    "  [--max-read-bytes N] [--active-fraction F] [--selection random|clustered]\n"
-                   "  [--iterations N] [--seed N] [--directory DIR]\n"
+                   "  [--iterations N] [--seed N] [--directory DIR | --source-file FILE]\n"
                    "  [--direct | --drop-cache-hint | --memory]\n"
                    "  [--order random|rotate] [--reuse-blocks] [--spoil-bytes N]\n"
                    "  [--idle-ms N] [--blockdev-stat /sys/block/DEV/stat]\n"
@@ -311,6 +336,8 @@ Config parse(int argc, char **argv) {
                    "just before. --reuse-blocks restores one shared copy and one\n"
                    "selection; drives can answer such repeated reads much faster.\n"
                    "--idle-ms waits before each timed run, for a drive that was idle.\n"
+                   "--source-file keeps the data in the named file: the file is created\n"
+                   "and filled when it does not exist, and only read when it does.\n"
                    "--blockdev-stat reads the named statistics file around each timed\n"
                    "run and reports the read requests and bytes that the device\n"
                    "completed; other readers of the same device are counted too.\n"
@@ -349,6 +376,7 @@ Config parse(int argc, char **argv) {
     }
     else if (key == "--directory") c.directory = value;
     else if (key == "--blockdev-stat") c.stat_path = value;
+    else if (key == "--source-file") c.source_file = value;
     else if (key == "--selection") c.selection = value;
     else if (key == "--io") c.io = value;
     else if (key == "--dest") c.dest = value;
@@ -401,8 +429,10 @@ Config parse(int argc, char **argv) {
     throw std::runtime_error("--reuse-blocks applies to --direct only");
   if (c.spoil % alignment || c.spoil > max_bytes)
     throw std::runtime_error("spoil bytes must be a multiple of 4096 and at most 2 GiB");
-  if (!c.stat_path.empty() && c.memory)
-    throw std::runtime_error("--blockdev-stat applies to file reads");
+  if ((!c.stat_path.empty() || !c.source_file.empty()) && c.memory)
+    throw std::runtime_error("--blockdev-stat and --source-file apply to file reads");
+  if (!c.source_file.empty() && c.drop)
+    throw std::runtime_error("--source-file excludes --drop-cache-hint");
   if (c.idle_ms > 10000 || (c.idle_ms && c.memory))
     throw std::runtime_error("idle time is at most 10000 ms and applies to file reads");
   if (c.pace_path != "descriptor" && c.pace_path != "staged" && c.pace_path != "block")
@@ -444,9 +474,20 @@ uint64_t mix(uint64_t a, uint64_t b) {
 
 // Every region holds the same logical bytes. The last part is scratch data
 // that only the read before each timed run touches.
+void enable_direct(int fd, const Config &c) {
+  if (!c.direct) return;
+#ifdef O_DIRECT
+  int flags = fcntl(fd, F_GETFL);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_DIRECT) != 0)
+    fail_errno("enable O_DIRECT (no buffered fallback)");
+#else
+  throw std::runtime_error("O_DIRECT is unavailable on this platform");
+#endif
+}
+
 void initialize_file(int fd, const Config &c) {
   Buffer chunk(1024 * 1024);
-  const size_t total = c.regions() * c.bytes + (c.cold() ? c.spoil : 0);
+  const size_t total = c.file_bytes();
   for (size_t off = 0; off < total;) {
     size_t n = std::min(chunk.size, total - off);
     for (size_t j = 0; j < n; ++j) chunk.data[j] = byte_at((off + j) % c.bytes);
@@ -460,15 +501,7 @@ void initialize_file(int fd, const Config &c) {
     off += n;
   }
   if (fsync(fd) != 0) fail_errno("fsync benchmark file");
-  if (c.direct) {
-#ifdef O_DIRECT
-    int flags = fcntl(fd, F_GETFL);
-    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_DIRECT) != 0)
-      fail_errno("enable O_DIRECT (no buffered fallback)");
-#else
-    throw std::runtime_error("O_DIRECT is unavailable on this platform");
-#endif
-  }
+  enable_direct(fd, c);
 }
 
 struct Run { size_t first, count; };
@@ -1208,6 +1241,9 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
   }
   std::cout << "  ]\n}\n";
 }
+volatile std::sig_atomic_t stop_requested = 0;
+void request_stop(int) { stop_requested = 1; }
+
 double quantile(std::vector<double> values, double q) {
   // Nearest rank: no value that was not observed.
   std::sort(values.begin(), values.end());
@@ -1230,8 +1266,13 @@ int run_paced(const Config &c, Experiment &e) {
   const double interval = useful / (c.pace_gib_s * 1073741824.0);
   const double window = double(c.pace_seconds);
   std::vector<double> latency, waited, service;
+  // A stop signal ends the stream after the restore in progress.
+  std::signal(SIGTERM, request_stop);
+  std::signal(SIGINT, request_stop);
   double cpu_start = cpu_seconds();
   auto start = std::chrono::steady_clock::now();
+  const auto start_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      start.time_since_epoch()).count();
   auto elapsed = [&] {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   };
@@ -1239,7 +1280,7 @@ int run_paced(const Config &c, Experiment &e) {
   uint64_t read_bytes = 0, submissions = 0;
   for (;; ++due) {
     double at = double(due) * interval;
-    if (at >= window) break;
+    if (at >= window || stop_requested) break;
     double now = elapsed();
     // Restores that are still due after 1.5 windows count as not served.
     if (now > 1.5 * window) break;
@@ -1249,6 +1290,7 @@ int run_paced(const Config &c, Experiment &e) {
       pause.tv_sec = static_cast<time_t>(wait);
       pause.tv_nsec = static_cast<long>((wait - double(pause.tv_sec)) * 1e9);
       nanosleep(&pause, nullptr);
+      if (stop_requested) break;
     }
     double begin = elapsed();
     last = due % plans.size();
@@ -1282,6 +1324,8 @@ int run_paced(const Config &c, Experiment &e) {
             << "  \"useful_bytes_per_restore\": " << static_cast<uint64_t>(useful) << ",\n"
             << "  \"paced\": {\"offered_gib_s\": " << c.pace_gib_s
             << ", \"window_s\": " << window << ", \"interval_ms\": " << interval * 1e3
+            << ", \"start_monotonic_ns\": " << start_ns
+            << ", \"stopped_early\": " << (stop_requested ? "true" : "false")
             << ", \"restores_due\": " << scheduled << ", \"restores_served\": " << served
             << ", \"restores_done_in_window\": " << in_window
             << ", \"achieved_gib_s\": " << double(in_window) * useful / 1073741824.0 / window
@@ -1314,7 +1358,8 @@ int main(int argc, char **argv) {
     std::unique_ptr<TempFile> file;
     if (!c.memory) {
       file = std::make_unique<TempFile>(c);
-      initialize_file(file->fd, c);
+      if (file->existing) enable_direct(file->fd, c);
+      else initialize_file(file->fd, c);
     }
     Experiment e(c, file ? file->fd : -1);
     if (c.paced()) return run_paced(c, e);
