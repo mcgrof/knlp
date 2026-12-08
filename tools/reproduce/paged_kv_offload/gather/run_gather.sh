@@ -8,6 +8,10 @@
 # sglang, PKV_ENV_LMCACHE for lmcache: the prefix of the Python
 # environment that holds the engine. Only those of the tests named are
 # needed.
+# GATHER_SEED sets the scattered pages of every test. The lmcache test
+# also reads GATHER_LMCACHE_TESTS, GATHER_LMCACHE_CASES,
+# GATHER_DISPATCH_CELLS and GATHER_SEEDS; bench_lmcache.py describes
+# them.
 set -u
 OUT=${PKV_OUT:?set PKV_OUT to the output directory of this run}
 H=$(cd "$(dirname "$0")" && pwd)
@@ -32,6 +36,7 @@ mkdir -p "$OUT"
 {
   date -u +%FT%TZ; uname -r
   nvidia-smi --query-gpu=name,memory.total,memory.used,pcie.link.gen.current,pcie.link.width.current --format=csv,noheader
+  nvidia-smi --query-gpu=driver_version --format=csv,noheader
   free -g | sed -n 2p
   sha256sum "$H"/*.py
 } > "$OUT/meta.txt"

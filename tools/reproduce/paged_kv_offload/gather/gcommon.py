@@ -17,10 +17,12 @@ holds one of the 8 KV heads and every piece is 8 times smaller.
 GATHER_CELLS replaces a test's list of page sizes.
 
 GATHER_SEED sets the seed that chooses the scattered pages. Each output
-line carries it. GATHER_PATTERNS limits the page patterns.
+line carries it. GATHER_SEEDS is a list of seeds for a test that repeats
+its scattered cells, and GATHER_PATTERNS limits the page patterns.
 """
 
 import json
+import math
 import os
 import statistics
 import time
@@ -39,6 +41,7 @@ POOL_TOKENS = int(os.environ.get("GATHER_POOL_TOKENS", 4 * SEQ_TOKENS))
 TRIALS = int(os.environ.get("GATHER_TRIALS", 5))
 PATTERNS = tuple(os.environ.get("GATHER_PATTERNS", "contiguous,scattered").split(","))
 SEED = int(os.environ.get("GATHER_SEED", 20261124))
+SEEDS = [int(x) for x in os.environ.get("GATHER_SEEDS", str(SEED)).split(",")]
 SEQ_BYTES = SEQ_TOKENS * TOKEN_BYTES
 
 
@@ -97,9 +100,15 @@ def timed(fn, sync, trials=TRIALS, warmup=1):
     return out
 
 
-def cells(default):
+def pct(values, q):
+    """Nearest-rank quantile q of the samples; no value is interpolated."""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(q * len(ordered)) - 1)]
+
+
+def cells(default, var="GATHER_CELLS"):
     """Page sizes of a test: GATHER_CELLS="64:64,16:16" or "64,1,16"."""
-    text = os.environ.get("GATHER_CELLS")
+    text = os.environ.get(var)
     if not text:
         return default
     out = []

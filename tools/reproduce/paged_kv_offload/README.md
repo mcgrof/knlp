@@ -371,6 +371,66 @@ replace a test's list of page sizes; `gather/gcommon.py` describes
 the form. `GATHER_SEED` sets the seed that chooses the scattered
 pages of every test, and each output line carries it.
 
+### The copy path that LMCache chooses
+
+`bench_lmcache.py` runs two tests. The `primitive` test calls
+LMCache's block transfer kernel directly, so it gives the cost of
+that kernel. The `dispatcher` test calls what the LMCache 0.5.8
+server calls for each store and each retrieve,
+`transfer_kv_per_object_group`. That function chooses the copy path:
+a batched driver copy between the pinned host objects and the pages
+when a per-layer block is at least 32 KiB and the layout, the build
+and the driver allow it, and the kernel through a GPU staging buffer
+otherwise. The test builds the cache context with the server's
+factory, takes the host objects from the server's allocator, and
+passes the block numbers as the server's handlers do. It hands the
+context tensors of its own process, where the server maps the
+engine's tensors from another process. It does not start the server,
+and it does not measure a copy that runs beside inference.
+
+Each cell runs the call three ways. `auto` is the call as the server
+makes it. `forced_kernel` withholds the host list of block numbers,
+which is LMCache's own way to keep the kernel. `forced_direct` sets
+the 32 KiB floor to zero in the test process; a shape that LMCache's
+native check refuses gives a skipped line. Each output line names
+the branch of the dispatcher that ran and the native entry points
+that it called. It gives three times for each trial: until the call
+returned, until the GPU finished, and between two GPU events on the
+context's stream. The order of the three cases rotates from trial to
+trial. Outside the timed part, the test compares every byte after a
+store and after a load, checks that the unused pages of the pool and
+two guard objects did not change, and repeats the load with a prefix
+that must stay as it was. A check that fails marks the line.
+
+A per-layer block of this layout is block tokens x heads x 2 x head
+dimension x 2 bytes, with K and V in one plane. With the 8 KV heads
+of the model, blocks of 4, 8 and 16 tokens are 16, 32 and 64 KiB:
+
+```
+GATHER_TRIALS=20 GATHER_LMCACHE_TESTS=dispatcher \
+GATHER_DISPATCH_CELLS=4:256,8:256,16:256 \
+PKV_OUT=$OUT/copy-dispatch ./gather/run_gather.sh lmcache
+```
+
+A cell is block tokens, a colon, and the tokens of an LMCache chunk.
+Other head counts give the widths next to the floor: 7 heads with
+8-token blocks give 28 KiB and 9 heads give 36 KiB, and 15 or 17
+heads with 4-token blocks give 30 or 34 KiB. `GATHER_SEQ_TOKENS`
+keeps the volume near 1.5 GB and must be whole chunks.
+`GATHER_SEEDS` repeats the scattered cells with each seed of a list:
+
+```
+GATHER_HEADS=7 GATHER_SEQ_TOKENS=11776 GATHER_TRIALS=20 \
+GATHER_SEEDS=1,7,19,41,97 GATHER_LMCACHE_TESTS=dispatcher \
+GATHER_DISPATCH_CELLS=8:128,8:256,8:512 \
+PKV_OUT=$OUT/copy-dispatch-28k ./gather/run_gather.sh lmcache
+```
+
+`GATHER_LMCACHE_CASES` limits the cases, and `GATHER_PATTERNS` the
+page patterns. With `GATHER_DEVICE=cpu` and no GPU, the dispatcher
+test runs through LMCache's CPU context. That checks the test's own
+logic and gives no copy rate of a GPU.
+
 ## A raw drive read straight into GPU memory
 
 The tools in [`smallobj/`](smallobj/) test the drive side of a path
