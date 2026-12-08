@@ -589,6 +589,29 @@
       .summary .barlabel strong {
         margin-left: auto;
       }
+      .key.repeat {
+        background: var(--blue);
+      }
+      .key.k16 {
+        background: var(--violet);
+        border-radius: 0;
+      }
+      .repeat-line {
+        fill: none;
+        stroke: var(--blue);
+        stroke-width: 3;
+        stroke-dasharray: 7 5;
+      }
+      .repeat-dot {
+        fill: var(--blue);
+        stroke: var(--panel);
+        stroke-width: 2;
+      }
+      .k16-dot {
+        fill: var(--violet);
+        stroke: var(--panel);
+        stroke-width: 2;
+      }
     </style>
   </head>
   <body>
@@ -630,7 +653,7 @@
         </p>
         <p class="scope">
           Two readers: Qwen3-8B and Qwen3-14B · Four patient records · 80
-          questions · Six samples per question
+          questions · Six samples per question · Store alone on a third reader, gpt-oss-20b
         </p>
         <div class="summary">
           <div>
@@ -691,6 +714,7 @@
       <nav aria-label="On this page" class="subnav">
         <a href="#comparison">What was tested</a
         ><a href="#chart">Quality &amp; memory</a
+        ><a href="#gpt-oss-20b">Third reader</a
         ><a href="#compute">Build cost</a
         ><a href="#method">Method &amp; limits</a
         ><a href="#evidence">Data &amp; corrections</a>
@@ -1542,6 +1566,220 @@
           </p>
         </details>
       </section>
+      <section id="gpt-oss-20b">
+        <h2>A third reader, store alone.<br />The step moves to four times the budget.</h2>
+        <p class="intro">
+          gpt-oss-20b is OpenAI&rsquo;s open-weight mixture-of-experts reader
+          (21B parameters, 3.6B active, reasoning at medium effort). It sits
+          outside the Qwen family and has attention sinks, sliding windows and
+          MXFP4 experts, which the cartridge trainer does not support.
+          <strong>No cartridge was trained on it; only the store was run.</strong>
+          Budgets are shares of a <em>cartridge-sized reference</em>: the bytes
+          a recipe-sized K16/V16 cartridge would take on this reader, one row in
+          20 of the record in the layers that hold it, plus the window rows.
+          For patient 01 that is 17.5 MB.
+        </p>
+        <p class="intro">
+          Only 12 of the 24 layers hold the record; the other 12 attend over a
+          128-row window. The whole record is 290 MB in those layers. Cells are
+          coded with 8-bit keys and 8-bit values (K8/V8): the K8/V4 coder of the
+          Qwen runs did not pass the store&rsquo;s read check on this reader.
+          Every store also carries a fixed 7.3 MB of template and window rows,
+          included in the sizes below. These runs were added December 7, 2026
+          and are not part of the December 6 review.
+        </p>
+        <div class="legend">
+          <span><i class="key"></i>Selected store · KVzip+ scorer + K8/V8 coder</span
+          ><span><i class="key repeat"></i>Selected store · KVzip repeat-pass scorer + K8/V8</span
+          ><span><i class="key k16"></i>Selected store · KVzip+ scorer · K16/V16 (half the cells)</span>
+        </div>
+        <article class="plot">
+          <span class="tag caution">Level with the whole record from 400%</span>
+          <h3>gpt-oss-20b</h3>
+          <p class="small">100% budget: 24.6 MB for patient 01 (17.5 MB reference plus the fixed part)</p>
+          <p class="small">
+            Green line: selected cells scored by KVzip+, then coded with 8-bit
+            keys and 8-bit values. The whole record is 290 MB, about 1,660% of
+            the reference, off this axis.
+          </p>
+          <svg aria-labelledby="goss-title goss-desc" role="img" viewbox="0 0 550 360">
+            <title id="goss-title">Accuracy by memory budget, gpt-oss-20b</title>
+            <desc id="goss-desc">
+              Store accuracy stays near the no-record line up to 100% of the
+              reference, rises steeply between 100% and 200%, and is level with
+              the whole record from 400%. Points are measured means. Whole-record
+              and no-record accuracies are horizontal references. All exact
+              scores are in the table below.
+            </desc>
+              <path class="gridline" d="M58 310.0H520"></path>
+              <text text-anchor="end" x="47" y="315.0">0</text>
+              <path class="gridline" d="M58 242.5H520"></path>
+              <text text-anchor="end" x="47" y="247.5">25</text>
+              <path class="gridline" d="M58 175.0H520"></path>
+              <text text-anchor="end" x="47" y="180.0">50</text>
+              <path class="gridline" d="M58 107.5H520"></path>
+              <text text-anchor="end" x="47" y="112.5">75</text>
+              <path class="gridline" d="M58 40.0H520"></path>
+              <text text-anchor="end" x="47" y="45.0">100</text>
+              <text text-anchor="middle" x="58.0" y="334">0</text>
+              <text text-anchor="middle" x="135.0" y="334">100</text>
+              <text text-anchor="middle" x="212.0" y="334">200</text>
+              <text text-anchor="middle" x="366.0" y="334">400</text>
+              <text text-anchor="middle" x="520.0" y="334">600</text>
+            <text x="58" y="21">Accuracy (%)</text>
+            <text text-anchor="middle" x="290" y="355">
+              Budget (% of cartridge-sized reference)
+            </text>
+            <path class="reference" d="M58 86.17H520"></path>
+            <text text-anchor="end" x="515" y="79.17">Whole record 82.9%</text>
+            <path class="reference" d="M58 214.96H520"></path>
+            <text text-anchor="end" x="515" y="234.96">No record 35.2%</text>
+            <path class="reference" d="M135.0 40V310"></path>
+            <text x="141.0" y="58">Cartridge-sized</text>
+            <text x="141.0" y="78">reference, 100%</text>
+            <polyline class="repeat-line" points="117.29,163.66 366.0,98.59"></polyline>
+            <polyline class="store-line" points="87.64,208.21 117.29,216.58 135.0,201.46 212.0,116.41 366.0,93.46 520.0,98.59"></polyline>
+              <circle class="store-dot" cx="87.64" cy="208.21" r="5">
+                <title>KVzip+ store · K8/V8 · 38.5% budget, 14 MB: 37.7%</title>
+              </circle>
+              <circle class="store-dot" cx="117.29" cy="216.58" r="5">
+                <title>KVzip+ store · K8/V8 · 77% budget, 20.6 MB: 34.6%</title>
+              </circle>
+              <circle class="store-dot" cx="135.0" cy="201.46" r="5">
+                <title>KVzip+ store · K8/V8 · 100% budget, 24.6 MB: 40.2%</title>
+              </circle>
+              <circle class="store-dot" cx="212.0" cy="116.41" r="5">
+                <title>KVzip+ store · K8/V8 · 200% budget, 41.7 MB: 71.7%</title>
+              </circle>
+              <circle class="store-dot" cx="366.0" cy="93.46" r="5">
+                <title>KVzip+ store · K8/V8 · 400% budget, 76 MB: 80.2%</title>
+              </circle>
+              <circle class="store-dot" cx="520.0" cy="98.59" r="5">
+                <title>KVzip+ store · K8/V8 · 600% budget, 110.3 MB: 78.3%</title>
+              </circle>
+              <circle class="repeat-dot" cx="117.29" cy="163.66" r="5">
+                <title>KVzip repeat-pass store · K8/V8 · 77% budget, 20.6 MB: 54.2%</title>
+              </circle>
+              <circle class="repeat-dot" cx="366.0" cy="98.59" r="5">
+                <title>KVzip repeat-pass store · K8/V8 · 400% budget, 76 MB: 78.3%</title>
+              </circle>
+              <rect class="k16-dot" height="8" width="8" x="208.0" y="201.24">
+                <title>KVzip+ store · K16/V16 · 200% budget, 43.4 MB: 38.8%</title>
+              </rect>
+              <rect class="k16-dot" height="8" width="8" x="516.0" y="92.7">
+                <title>KVzip+ store · K16/V16 · 600% budget, 112 MB: 79%</title>
+              </rect>
+          </svg>
+          <p class="finding">
+            At 100% of the reference the KVzip+ store scores <strong>40.2%</strong>,
+            against 35.2% with no record. At 200% it scores 71.7%, at 400%
+            (76 MB) <strong>80.2%</strong> against <strong>82.9%</strong> with the
+            whole record (290 MB). That last difference is inconclusive; it is
+            not a proof of equivalence. On the Qwen readers the same step sat
+            between 20% and 38.5% of a reference four to five times larger in
+            rows.
+          </p>
+          <details>
+            <summary>All gpt-oss-20b scores</summary>
+            <div aria-label="All measured scores on gpt-oss-20b" class="table-scroll" role="region" tabindex="0">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Method</th>
+                    <th scope="col">Budget / size, MB</th>
+                    <th scope="col">Full-layer cells kept</th>
+                    <th scope="col">Accuracy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">No record</th><td>0.0</td><td>0%</td><td>35.2%</td></tr>
+                  <tr><th scope="row">Whole record</th><td>290 (full cache)</td><td>100%</td><td>82.9%</td></tr>
+                  <tr><th scope="row">KVzip+ store · K8/V8 · 38.5% budget</th><td>14.0</td><td>5.7%</td><td>37.7%</td></tr>
+                  <tr><th scope="row">KVzip+ store · K8/V8 · 77% budget</th><td>20.6</td><td>10%</td><td>34.6%</td></tr>
+                  <tr><th scope="row">KVzip+ store · K8/V8 · 100% budget</th><td>24.6</td><td>13%</td><td>40.2%</td></tr>
+                  <tr><th scope="row">KVzip+ store · K8/V8 · 200% budget</th><td>41.7</td><td>25%</td><td>71.7%</td></tr>
+                  <tr><th scope="row">KVzip+ store · K8/V8 · 400% budget</th><td>76.0</td><td>49%</td><td>80.2%</td></tr>
+                  <tr><th scope="row">KVzip+ store · K8/V8 · 600% budget</th><td>110.3</td><td>73%</td><td>78.3%</td></tr>
+                  <tr><th scope="row">KVzip store · K8/V8 · 77% budget</th><td>20.6</td><td>10%</td><td>54.2%</td></tr>
+                  <tr><th scope="row">KVzip store · K8/V8 · 400% budget</th><td>76.0</td><td>49%</td><td>78.3%</td></tr>
+                  <tr><th scope="row">KVzip+ store · K16/V16 · 200% budget</th><td>43.4</td><td>13%</td><td>38.8%</td></tr>
+                  <tr><th scope="row">KVzip+ store · K16/V16 · 600% budget</th><td>112.0</td><td>39%</td><td>79.0%</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Sizes are for patient 01; scores cover all four records, 80
+              questions, six samples each, the sampler of the Qwen runs. Answers
+              reason inside the 4,096-token cap; the KVzip+ store at 77% hit the
+              cap 43 times in 480 answers and the repeat-pass store at 77% 166
+              times.
+            </p>
+          </details>
+          <details>
+            <summary>Statistical comparisons on gpt-oss-20b</summary>
+            <div aria-label="Statistical comparisons on gpt-oss-20b" class="table-scroll" role="region" tabindex="0">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Comparison</th>
+                    <th scope="col">Gain</th>
+                    <th scope="col">95% interval</th>
+                    <th scope="col">Sign-test p</th>
+                    <th scope="col">Reading</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Whole record vs no record</th><td>+47.7 pp</td><td>+39.0 to +56.0</td><td>2e-13</td><td>Reader check</td></tr>
+                  <tr><th scope="row">KVzip+ 100% vs whole record</th><td>&minus;42.7 pp</td><td>&minus;50.4 to &minus;35.0</td><td>7e-14</td><td>Store loses</td></tr>
+                  <tr><th scope="row">KVzip+ 200% vs 100%</th><td>+31.5 pp</td><td>+22.7 to +40.0</td><td>6e-8</td><td>The step</td></tr>
+                  <tr><th scope="row">KVzip+ 400% vs 200%</th><td>+8.5 pp</td><td>+4.0 to +13.3</td><td>0.002</td><td>Store gains</td></tr>
+                  <tr><th scope="row">KVzip+ 400% vs whole record</th><td>&minus;2.7 pp</td><td>&minus;7.1 to +1.5</td><td>0.49</td><td>Inconclusive</td></tr>
+                  <tr><th scope="row">KVzip+ 600% vs 400%</th><td>&minus;1.9 pp</td><td>&minus;5.6 to +1.9</td><td>0.44</td><td>Flat</td></tr>
+                  <tr><th scope="row">KVzip+ 600% vs whole record</th><td>&minus;4.6 pp</td><td>&minus;8.5 to &minus;0.8</td><td>0.30</td><td>Inconclusive</td></tr>
+                  <tr><th scope="row">KVzip repeat 77% vs KVzip+ 77%</th><td>+19.6 pp</td><td>+11.3 to +27.9</td><td>7e-7</td><td>Repeat wins at a small budget</td></tr>
+                  <tr><th scope="row">KVzip+ 400% vs KVzip repeat 400%</th><td>+1.9 pp</td><td>&minus;2.7 to +6.7</td><td>1</td><td>Inconclusive</td></tr>
+                  <tr><th scope="row">K8/V8 200% vs K16/V16 200%</th><td>+32.9 pp</td><td>+24.2 to +41.7</td><td>1e-7</td><td>More cells beat more bits</td></tr>
+                  <tr><th scope="row">K8/V8 600% vs K16/V16 600%</th><td>&minus;0.6 pp</td><td>&minus;4.8 to +3.1</td><td>0.41</td><td>Inconclusive</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Same method as the Qwen comparisons: six samples aggregated per
+              question, a sign test and a 10,000-draw bootstrap across 80
+              questions, no multiple-comparison correction.
+            </p>
+          </details>
+          <details>
+            <summary>Build and evaluation time on gpt-oss-20b</summary>
+            <p>
+              A four-record store build (model load with 42 GB of weights
+              dequantized from MXFP4, one prefill per record in 512-row chunks
+              under eager attention, scoring, selection, coding and the read
+              check) took 123 to 136 seconds on an H100, 31 to 34 seconds per
+              record. The 480-answer panels took 0.35 hours with no record, 1.4
+              to 2.7 hours per store and 2.4 hours with the whole record: eager
+              attention and 300 to 1,500-token reasoning answers make them longer
+              than on the Qwen readers.
+            </p>
+          </details>
+        </article>
+        <div class="note">
+          <p>
+            <strong>What this reader changes.</strong> The store&rsquo;s accuracy
+            against bytes is a step between 13% and 25% of the full-layer cells,
+            flat from half the cells up. The repeat-pass scorer beats KVzip+ by
+            19.6 points at the small budget and ties it at the large one, where
+            on both Qwen readers KVzip+ led at every budget. With K8/V8 the read
+            check passes at 0.87 to 0.98 across records; K8/V4 fails it. A
+            reading, not a demonstrated mechanism: this reader keeps the record
+            in 96 cells per row (8 heads of width 64 in 12 layers) against 320
+            on Qwen3-14B, so each kept cell carries less, and narrower keys
+            tolerate less rounding. Whether a trained 17.5 MB cartridge would
+            read the record here is the open question this page cannot answer;
+            the store at that size does not.
+          </p>
+        </div>
+      </section>
       <section id="compute">
         <h2>Seconds to build. Hours to train.</h2>
         <p class="intro">
@@ -1640,7 +1878,11 @@
             record.
           </dd>
           <dt>Readers</dt>
-          <dd>Qwen3-8B and Qwen3-14B in bfloat16, with thinking enabled.</dd>
+          <dd>
+            Qwen3-8B and Qwen3-14B in bfloat16, with thinking enabled. gpt-oss-20b
+            (store alone) in bfloat16 with MXFP4 experts dequantized, reasoning
+            at medium effort.
+          </dd>
           <dt>Evaluation</dt>
           <dd>
             Six sampled answers per question; temperature 0.6, top-k 20, top-p
@@ -1696,6 +1938,13 @@
               cartridge below the coded budget nor a controlled lifetime-cost
               comparison is available here.
             </li>
+            <li>
+              <strong>Third reader:</strong> on gpt-oss-20b no cartridge was
+              trained, so the store is placed against the whole record and no
+              record only. The K8/V4 coder failed its read check there; the
+              K8/V8 numbers are not byte-for-byte comparable with the Qwen
+              stores.
+            </li>
           </ul>
         </div>
       </section>
@@ -1706,6 +1955,10 @@
           three archived JSON readouts for the 8B scorer comparison, its
           additional budgets, and the 14B comparison. This review did not rerun
           training or independently rescore every answer.
+        </p>
+        <p class="intro">
+          The gpt-oss-20b section was added on December 7, 2026 from that
+          day&rsquo;s panel readout and is not part of the December 6 review.
         </p>
         <a class="download" download="" href="data/cartridges-vs-stores.json"
           >Download reviewed scores and statistics (JSON)</a
@@ -1828,7 +2081,7 @@
         </div>
       </section>
       <footer>
-        knlp · Reviewed December 6, 2026 · <a href="#main">Back to top</a>
+        knlp · Reviewed December 6, 2026 · Updated December 7, 2026 · <a href="#main">Back to top</a>
       </footer>
     </main>
     <script>
