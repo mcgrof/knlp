@@ -959,6 +959,50 @@ python -m research.kv_compactor.parity STORE.safetensors --model Qwen/Qwen3-14B 
           difference of exactly zero on a CPU. On a GPU the null repeat sets
           the tolerance; the test passes or fails on that number.
         </p>
+        <h3>Measured on real stores, December 8, 2026</h3>
+        <p>
+          The same tool ran on the 44 saved gpt-oss-20b store files from the
+          <a href="cartridges-vs-stores.html#gpt-oss-20b">store-only
+          comparison</a>, on a CPU, with no GPU and no spend. Every file
+          reassembled from shuffled block reads with 16 repeats to the
+          written bytes and decoded bit for bit to the resident tensors.
+          Three patient 01 stores then continued the real reader, with its
+          experts widened to 16 bits on the CPU: identical greedy tokens and
+          a logit difference of exactly zero. The memory column is the new
+          number. The decoded store is 1.7 to 5.3 times the packed file.
+        </p>
+        <div aria-label="Packed and decoded bytes of real gpt-oss-20b stores" class="table-scroll" role="region" tabindex="0">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">gpt-oss-20b store, patient 01</th>
+                <th scope="col">Packed file</th>
+                <th scope="col">Decoded in reader memory</th>
+                <th scope="col">Expansion</th>
+                <th scope="col">Parity</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">KVzip+ · K8/V8 · 77% budget</th><td>20.6 MB</td><td>84.3 MB</td><td>4.1x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">KVzip+ · K8/V8 · 100% budget</th><td>24.6 MB</td><td>102.0 MB</td><td>4.1x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">KVzip+ · K8/V8 · 400% budget</th><td>76.0 MB</td><td>229.4 MB</td><td>3.0x</td><td>bytes, decode, continuation</td></tr>
+              <tr><th scope="row">KVzip+ · K8/V8 · 600% budget</th><td>110.3 MB</td><td>272.6 MB</td><td>2.5x</td><td>bytes, decode</td></tr>
+              <tr><th scope="row">KVzip+ · K16/V16 · 200% budget</th><td>43.4 MB</td><td>102.5 MB</td><td>2.4x</td><td>bytes, decode</td></tr>
+              <tr><th scope="row">KVzip repeat pass · K8/V8 · 77% budget</th><td>20.6 MB</td><td>102.5 MB</td><td>5.0x</td><td>bytes, decode</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          The file holds 8-bit cells for the kept positions only. The loader
+          widens them to 16 bits, pads every head to the longest head of its
+          layer and adds the template and window rows. Against the 290 MB
+          whole-record cache the 20.6 MB store saves 3.4 times the memory,
+          not 14. The Qwen3-14B stores behind the historical table above were
+          not kept after their run, so the 77.5 MB figure there still has no
+          measured decoded number; by the same loader a K8/V4 store expands
+          about five times, so about 390 MB is the expectation, not a
+          measurement.
+        </p>
         <div class="note">
           <p>
             <strong>What these tests do not do.</strong> They do not touch a
