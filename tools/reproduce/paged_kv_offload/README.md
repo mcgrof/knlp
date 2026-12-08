@@ -368,7 +368,8 @@ GATHER_HEADS=1 GATHER_SEQ_TOKENS=81920 PKV_OUT=$OUT/copy-one-head \
 
 `GATHER_CELLS_vllm`, `GATHER_CELLS_sglang` and `GATHER_CELLS_lmcache`
 replace a test's list of page sizes; `gather/gcommon.py` describes
-the form.
+the form. `GATHER_SEED` sets the seed that chooses the scattered
+pages of every test, and each output line carries it.
 
 ## A raw drive read straight into GPU memory
 

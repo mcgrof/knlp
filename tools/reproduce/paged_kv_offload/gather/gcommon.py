@@ -15,6 +15,9 @@ GATHER_HEADS and GATHER_LAYERS change the geometry. One KV head stands
 for one GPU of an 8-way tensor-parallel deployment, where each GPU
 holds one of the 8 KV heads and every piece is 8 times smaller.
 GATHER_CELLS replaces a test's list of page sizes.
+
+GATHER_SEED sets the seed that chooses the scattered pages. Each output
+line carries it. GATHER_PATTERNS limits the page patterns.
 """
 
 import json
@@ -34,17 +37,21 @@ TOKEN_BYTES = LAYERS * TOKEN_LAYER
 SEQ_TOKENS = int(os.environ.get("GATHER_SEQ_TOKENS", 10240))
 POOL_TOKENS = int(os.environ.get("GATHER_POOL_TOKENS", 4 * SEQ_TOKENS))
 TRIALS = int(os.environ.get("GATHER_TRIALS", 5))
-PATTERNS = ("contiguous", "scattered")
+PATTERNS = tuple(os.environ.get("GATHER_PATTERNS", "contiguous,scattered").split(","))
+SEED = int(os.environ.get("GATHER_SEED", 20261124))
 SEQ_BYTES = SEQ_TOKENS * TOKEN_BYTES
 
 
-def page_ids(pattern, n_pages, pool_pages, seed=20261124):
+def page_ids(pattern, n_pages, pool_pages, seed=None):
     """GPU page numbers of the sequence, in sequence order.
 
     contiguous: the pages lie next to each other, as on a fresh server.
     scattered: the pages are a random sample of the pool in random
-    order, as after other sequences have come and gone.
+    order, as after other sequences have come and gone. The sample
+    follows from the seed, GATHER_SEED when none is given.
     """
+    if seed is None:
+        seed = SEED
     if pattern == "contiguous":
         return np.arange(n_pages, dtype=np.int64)
     if pattern == "scattered":
@@ -108,6 +115,7 @@ def emit(nbytes=SEQ_BYTES, wall=None, engine_s=None, enqueue_s=None, **kw):
     rec["heads"] = HEADS
     rec["layers"] = LAYERS
     rec["seq_tokens"] = SEQ_TOKENS
+    rec.setdefault("seed", SEED)
     if wall:
         rec["wall_s"] = [round(x, 5) for x in wall]
         rec["wall_median_gb_s"] = round(nbytes / statistics.median(wall) / 1e9, 2)
