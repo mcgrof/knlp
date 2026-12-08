@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: MIT
+"""Checks of the overlap client, table and curve against a stand-in server.
+
+No model, GPU or drive is used. The stand-in server either keeps its
+background tokens at their pace during a restore or holds them, so the
+checks know which answer the table must give.
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import requests
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from overlap_client import mark_inside, merge_intervals  # noqa: E402
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class MarkTests(unittest.TestCase):
+    def test_intervals_merge_and_marks_follow_them(self):
+        merged = merge_intervals([(10, 20), (15, 30), (40, 50)])
+        self.assertEqual(merged, [[10, 30], [40, 50]])
+        self.assertEqual(
+            mark_inside([5, 10, 25, 30, 35, 45, 51], merged), [0, 1, 1, 1, 0, 1, 0]
+        )
+        self.assertEqual(mark_inside([1, 2], []), [0, 0])
+
+
+class Bench:
+    """One stand-in server and the commands that drive it."""
+
+    def __init__(self, case, mode):
+        self.case = case
+        self.tmp = tempfile.TemporaryDirectory(prefix="overlap-test-")
+        case.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.out = self.dir / "requests.jsonl"
+        self.spans = self.dir / "spans.jsonl"
+        port = free_port()
+        server = subprocess.Popen(
+            [
+                sys.executable,
+                str(HERE / "overlap_mock_server.py"),
+                "--port",
+                str(port),
+                "--mode",
+                mode,
+                "--rate",
+                "200",
+                "--restore-delay",
+                "0.3",
+                "--spans",
+                str(self.spans),
+            ]
+        )
+        case.addCleanup(server.kill)
+        self.base = f"http://127.0.0.1:{port}"
+        for _ in range(100):
+            try:
+                requests.get(f"{self.base}/v1/models", timeout=1)
+                break
+            except requests.RequestException:
+                time.sleep(0.05)
+
+    def client(self, label, *args, level="3", load="decode"):
+        cmd = [sys.executable, str(HERE / "overlap_client.py")]
+        cmd += ["--base", self.base, "--model", "mock", "--out", str(self.out)]
+        cmd += ["--large-sessions", "4", "--large-words", "40", "--bg-tokens", "150"]
+        cmd += ["--prefill-words", "50", "--label", label]
+        cmd += ["--load", load, "--level", level, *args]
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    def table(self, *args):
+        path = self.dir / "table.json"
+        cmd = [sys.executable, str(HERE / "overlap_tab.py"), str(self.out)]
+        cmd += ["--spans", str(self.spans), "--json", str(path), *args]
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        rows = {r["label"]: r for r in json.loads(path.read_text())}
+        return done, rows, path
+
+
+RUN = ["run", "--lead-in", "0.5", "--drain", "1", "--window", "2"]
+RUN += ["--restore-tokens", "49"]
+
+
+class ClientTests(unittest.TestCase):
+    def test_overlap_mode_keeps_tokens_inside_restores(self):
+        b = Bench(self, "overlap")
+        self.assertEqual(b.client("fill", "fill").returncode, 0)
+        tags = ["--tag", "method=lmcache", "--tag", "tier=host"]
+        for offered, rate in (("0", "0"), ("1", "2")):
+            done = b.client(
+                f"both-{offered}",
+                *RUN,
+                "--restores-per-s",
+                rate,
+                *tags,
+                "--tag",
+                f"offered={offered}",
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+        done = b.client(
+            "fresh", *RUN, *tags, "--tag", "offered=0", load="prefill", level="5"
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        done, rows, path = b.table()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("fill: 4/4 correct", done.stdout)
+        both = rows["both-1"]
+        self.assertEqual(both["restores_scheduled"], 4)
+        self.assertEqual(both["restores_correct"], 4)
+        self.assertEqual(both["restores_late"], 0)
+        self.assertEqual(both["ready_achieved"], 3)
+        # A restore takes 0.3 s in the stand-in server.
+        self.assertGreater(both["ttft_median_s"], 0.28)
+        self.assertLess(both["ttft_median_s"], 0.45)
+        self.assertEqual(both["cached_share"], 1.0)
+        self.assertGreater(both["restore_achieved_gib_s"], 0)
+        self.assertEqual(both["restore_achieved_gib_s"], both["restore_on_time_gib_s"])
+        self.assertEqual(both["restores_with_no_inference_token"], 0)
+        self.assertEqual(both["attainment"], 1.0)
+        self.assertGreater(both["goodput_tok_s"], 400)
+        self.assertEqual(both["goodput_tok_s"], both["inference_tok_s"])
+        copy = both["spans"]["mock.copy"]
+        self.assertEqual(copy["n"], 4)
+        self.assertEqual(copy["with_token"], 4)
+        alone = rows["both-0"]
+        self.assertEqual(alone["restores"], 0)
+        self.assertEqual(alone["itl_in_n"], 0)
+        fresh = rows["fresh"]
+        self.assertGreaterEqual(fresh["inference_requests"], 9)
+        self.assertEqual(fresh["attainment"], 1.0)
+        # A new prompt counts its prompt tokens: about 70 words and 16 tokens.
+        self.assertGreater(fresh["inference_tok_s"], 300)
+
+        # The curve from these windows, and the refusal to write in the tree.
+        out_dir = b.dir / "curve"
+        cmd = [sys.executable, str(HERE / "overlap_curve.py"), str(path)]
+        done = subprocess.run(
+            cmd + ["--out-dir", str(out_dir)], capture_output=True, text=True
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        curve = json.loads((out_dir / "curve.json").read_text())
+        points = {
+            (p["load"], p["offered_gib_s"]): p
+            for p in curve["points"]
+            if p["method"] == "lmcache"
+        }
+        self.assertEqual(points[("decode", 1.0)]["at_level"], 3)
+        self.assertGreater(points[("decode", 1.0)]["max_sustained_tok_s"], 400)
+        self.assertEqual(points[("decode", 1.0)]["restores_scheduled"], 4)
+        self.assertIn(("prefill", 0.0), points)
+        self.assertTrue((out_dir / "curve.svg").read_text().startswith("<svg"))
+        self.assertTrue((out_dir / "curve.csv").read_text().startswith("method"))
+        done = subprocess.run(
+            cmd + ["--out-dir", str(HERE / "no-such-dir")],
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse((HERE / "no-such-dir").exists())
+
+    def test_serialized_mode_misses_the_gap_target(self):
+        b = Bench(self, "serialized")
+        self.assertEqual(b.client("fill", "fill").returncode, 0)
+        for label, rate in (("held", "1.5"), ("held-more", "3")):
+            done = b.client(label, *RUN, "--restores-per-s", rate)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        _, rows, _ = b.table()
+        held = rows["held"]
+        self.assertEqual(held["restores_correct"], held["restores"])
+        # No background token leaves while a restore is pending.
+        self.assertEqual(held["spans"]["mock.copy"]["with_token"], 0)
+        self.assertGreater(held["stall_median_s"], 0.25)
+        self.assertLess(held["rate_ratio_median"], 0.3)
+        self.assertEqual(held["rate_ratio_slower_inside"], held["rate_ratio_streams"])
+        # Gaps of 0.3 s on more than 5% of the tokens break the 0.1 s target.
+        # A stream that ends before the first hold of its window can still
+        # meet it, so the bound is not zero.
+        more = rows["held-more"]
+        self.assertLessEqual(more["attainment"], 0.34)
+        self.assertGreater(more["inference_tok_s"], 0.0)
+        self.assertLess(more["goodput_tok_s"], 0.5 * more["inference_tok_s"])
+
+    def test_side_load_fills_the_restore_columns(self):
+        b = Bench(self, "overlap")
+        env = dict(os.environ)
+        env.update(
+            SIDE_RATE_GIB_S="12",
+            SIDE_DURATION_S="2.5",
+            SIDE_RESTORE_BYTES=str(2**30),
+            SIDE_DEADLINE_S="1",
+            SIDE_OUT=str(b.dir / "side-beside.jsonl"),
+        )
+        side = subprocess.Popen(
+            [sys.executable, str(HERE / "overlap_side_load_stub.py")], env=env
+        )
+        done = b.client("beside", *RUN, "--tag", "method=side-host")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(side.wait(timeout=20), 0)
+        _, rows, _ = b.table("--side-dir", str(b.dir))
+        row = rows["beside"]
+        self.assertEqual(row["restore_source"], "side_load")
+        self.assertEqual(row["restore_offered_gib_s"], 12.0)
+        # The stand-in moves 8 GiB/s, so 12 GiB/s overloads it.
+        self.assertLess(row["restore_achieved_gib_s"], 11.0)
+        self.assertGreater(row["restores_unfinished"], 0)
+        self.assertIn("side.restore", row["spans"])
+        self.assertEqual(row["attainment"], 1.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

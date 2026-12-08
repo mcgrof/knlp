@@ -1,0 +1,155 @@
+Spans of the KV load to the GPU and of the storage read in SGLang
+0.5.23, and a serialized control. Not part of SGLang; apply to a
+private copy only. SGLang is licensed under Apache-2.0.
+
+PKV_OVERLAP_SPANS=FILE  one JSON line per storage read
+  (sglang.prefetch_io) and per load to the GPU (sglang.load_back), on
+  CLOCK_MONOTONIC in nanoseconds. A load line holds the submit time
+  t0, the time t1 at which the scheduler acknowledged the load, the
+  GPU time between the start and finish events of the load (gpu_ms)
+  and the GPU time from the start to each layer (layer_ms).
+PKV_SERIALIZE_KV_LOAD=1  the scheduler waits for the whole load
+  before it runs the prefill batch: the serialized control.
+
+--- a/sglang/srt/managers/cache_controller.py
++++ b/sglang/srt/managers/cache_controller.py
+@@ -50,6 +50,26 @@
+ 
+ device_module = get_device_module()
+ 
++# Overlap instrumentation, not part of SGLang. PKV_OVERLAP_SPANS names a
++# file that receives one JSON line per storage read and per load to the
++# GPU, on the CLOCK_MONOTONIC clock in nanoseconds. PKV_SERIALIZE_KV_LOAD=1
++# makes the scheduler wait for the whole load before the prefill batch.
++import json as _pkv_json  # noqa: E402
++import os as _pkv_os  # noqa: E402
++
++_PKV_SPANS = _pkv_os.environ.get("PKV_OVERLAP_SPANS")
++_PKV_SERIALIZE = _pkv_os.environ.get("PKV_SERIALIZE_KV_LOAD") == "1"
++_pkv_lock = threading.Lock()
++
++
++def _pkv_emit(record: dict) -> None:
++    if not _PKV_SPANS:
++        return
++    record["pid"] = _pkv_os.getpid()
++    with _pkv_lock:
++        with open(_PKV_SPANS, "a") as f:
++            f.write(_pkv_json.dumps(record) + "\n")
++
+ 
+ def storage_model_name(
+     model_name: Optional[str], host_pool: HostKVCache | LogicalHostPool
+@@ -65,8 +85,11 @@
+ class LayerLoadingEvent:
+     def __init__(self, num_layers: int):
+         self._num_layers = num_layers
+-        self.load_events = [device_module.Event() for _ in range(num_layers)]
+-        self.start_event = device_module.Event()  # start event on controller stream
++        # Timing events let the instrumentation read the GPU time of each layer.
++        kwargs = {"enable_timing": True} if _PKV_SPANS else {}
++        self.load_events = [device_module.Event(**kwargs) for _ in range(num_layers)]
++        # start event on controller stream
++        self.start_event = device_module.Event(**kwargs)
+ 
+     def complete(self, layer_index: int):
+         assert 0 <= layer_index < self._num_layers
+@@ -821,6 +844,7 @@
+         self.load_queue.clear()
+         self.ack_write_queue.clear()
+         self.ack_load_queue.clear()
++        self.__dict__.pop("_pkv_pending", None)
+         if self.enable_storage:
+             self.prefetch_queue.queue.clear()
+             self.backup_queue.queue.clear()
+@@ -1029,6 +1053,7 @@
+         if len(self.load_queue) == 0:
+             return -1
+ 
++        pkv_submit_ns = time.monotonic_ns()
+         producer_id = self.layer_done_counter.update_producer()
+         op = CacheOperation.merge_ops(self.load_queue)
+         host_indices, device_indices, pool_transfers = self._move_op_indices(op)
+@@ -1066,8 +1091,48 @@
+                 num_bytes=self._transfer_num_bytes(op),
+             )
+         )
++        if _PKV_SPANS:
++            self.__dict__.setdefault("_pkv_pending", []).append(
++                (
++                    pkv_submit_ns,
++                    time.monotonic_ns(),
++                    producer_event,
++                    len(op.device_indices),
++                    self._transfer_num_bytes(op),
++                    len(op.node_ids),
++                )
++            )
++        if _PKV_SERIALIZE:
++            # Serialized control: the prefill batch starts after the load.
++            completion.finish_event.synchronize()
+         return producer_id
+ 
++    def _pkv_load_ack(self, ack) -> None:
++        """Emit the span of one load that the scheduler has acknowledged."""
++        pending = self.__dict__.get("_pkv_pending")
++        if not _PKV_SPANS or not pending:
++            return
++        submit_ns, queued_ns, event, tokens, num_bytes, nodes = pending.pop(0)
++        record = {
++            "span": "sglang.load_back",
++            "t0": submit_ns,
++            "t_queued": queued_ns,
++            "t1": time.monotonic_ns(),
++            "tokens": tokens,
++            "bytes": num_bytes,
++            "nodes": nodes,
++            "serialized": _PKV_SERIALIZE,
++        }
++        try:
++            if ack.timing_enabled:
++                record["gpu_ms"] = ack.start_event.elapsed_time(ack.finish_event)
++            record["layer_ms"] = [
++                round(event.start_event.elapsed_time(e), 3) for e in event.load_events
++            ]
++        except Exception as error:  # the span stays useful without GPU times
++            record["timing_error"] = repr(error)[:160]
++        _pkv_emit(record)
++
+     def evict_host(self, host_indices: torch.Tensor, backup_only: bool = True) -> int:
+         if not backup_only:
+             raise ValueError("Other eviction policies are not supported yet.")
+@@ -1153,6 +1218,22 @@
+         return count
+ 
+     def _page_transfer(self, operation: PrefetchOperation) -> int:
++        pkv_start_ns = time.monotonic_ns()
++        completed_pages = self._pkv_page_transfer(operation)
++        _pkv_emit(
++            {
++                "span": "sglang.prefetch_io",
++                "t0": pkv_start_ns,
++                "t1": time.monotonic_ns(),
++                "rid": str(operation.request_id),
++                "submit_mono_s": operation.start_time,
++                "pages": len(operation.hash_value),
++                "tokens": completed_pages * self.page_size,
++            }
++        )
++        return completed_pages
++
++    def _pkv_page_transfer(self, operation: PrefetchOperation) -> int:
+         # Transfer batch by batch
+         prefix_keys = operation.prefix_keys
+         kv_derived_transfers = [
+--- a/sglang/srt/mem_cache/unified_radix_cache.py
++++ b/sglang/srt/mem_cache/unified_radix_cache.py
+@@ -3553,6 +3553,8 @@
+         while finish_count > 0:
+             ack = cc.ack_load_queue.pop(0)
+             ack.finish_event.synchronize()
++            # Overlap instrumentation, not part of SGLang.
++            getattr(cc, "_pkv_load_ack", lambda _ack: None)(ack)
+             for ack_id in ack.node_ids:
+                 if (
+                     self.buffer_pipeline is not None

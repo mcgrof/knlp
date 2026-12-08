@@ -1,0 +1,28 @@
+{
+ "sglang": {
+  "package": "sglang",
+  "version": "0.5.23",
+  "patch": "sglang-0.5.23-kv-load-spans.patch",
+  "files": {
+   "sglang/srt/managers/cache_controller.py": {
+    "original_sha256": "24c7e93163d4dd2b18b4cc7dd445b14d7b9149b038d17c43b20c42f7d66083ec",
+    "patched_sha256": "05fe3d3f49d1fbacf057049f4d48e29f2df3becbaa18bc41abe7645127920e1a"
+   },
+   "sglang/srt/mem_cache/unified_radix_cache.py": {
+    "original_sha256": "9c1a1116081c266301ecfeef4faf4178d18114a8996010765d9aa238cd83deb3",
+    "patched_sha256": "f89b8f86e9e3a43532269fb623828232556876d23ca71a984489ffa2be575bf8"
+   }
+  }
+ },
+ "vllm": {
+  "package": "vllm",
+  "version": "0.33.0",
+  "patch": "vllm-0.33.0-kv-wait-spans.patch",
+  "files": {
+   "vllm/v1/core/sched/scheduler.py": {
+    "original_sha256": "d76cc22257550972137df9c893505d0bd0f5d482374691e6eca4372772de501a",
+    "patched_sha256": "010953f73e8a071a48379f37af368fd475664317475987c15d0a1195384ce05f"
+   }
+  }
+ }
+}

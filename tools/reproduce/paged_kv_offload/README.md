@@ -336,6 +336,112 @@ closing question, and a prompt that shares only the first half of
 the stored prefix. `PKV_GROW_TURNS=N` replaces the two passes with
 conversations of N turns that grow each turn.
 
+### Inference beside restores
+
+The runs above ask what a returning user waits. This test asks what a
+restore costs the requests that are already running, and how much
+inference an engine keeps within fixed latency targets while it
+restores a set volume of KV each second.
+
+[`run_overlap.sh`](run_overlap.sh) starts one engine, fills its cache
+with 16 conversations of about 10,100 tokens, and then runs windows of
+20 seconds. Each window holds an inference load and sends returning
+conversations whose KV is off the GPU, at an offered rate in GiB of
+useful KV per second. There are two inference loads. The decode load
+keeps a number of streams decoding long answers, which is memory
+traffic. The prefill load sends new 2,000-word prompts at a set rate,
+which is compute. A load level is the number of streams, or the
+prompts per second.
+
+```sh
+export PKV_ROOT=/mnt/drive-under-test/pkv PKV_CLIENT_PY=python3
+export PKV_ENV_SGLANG=$HOME/envs/sglang PKV_ENV_LMCACHE=$HOME/envs/lmcache
+./run_overlap.sh sglang-kernel-pf /results/overlap/sglang-kernel-pf
+./run_overlap.sh sglang-direct-pfd /results/overlap/sglang-direct-pfd
+./run_overlap.sh lmcache /results/overlap/lmcache
+OVL_TIER=storage PKV_TRACER_DIR=$HOME/ebpf-syscall \
+    ./run_overlap.sh sglang-kernel-pf /results/overlap/sglang-kernel-pf-storage
+python3 overlap_curve.py /results/overlap/*/overlap.json --out-dir /results/overlap/curve
+```
+
+The methods are `lmcache` (vLLM 0.33.0 with the LMCache 0.5.8
+multiprocess server), four SGLang cells (`sglang-kernel-lf`,
+`sglang-direct-lf`, `sglang-kernel-pf` and `sglang-direct-pfd`: the
+kernel or the direct backend, with the layer-first, page-first or
+page-first-direct host layout, all at 64-token pages), and
+`side-NAME`. `OVL_TIER=storage` uses the file-backed configurations
+with 2 GiB of host memory, so each return reads the drive; the
+default keeps every conversation in host memory. `overlap-meta.txt`
+in the output directory records the layout and backend that the
+engine resolved, the connector that vLLM loaded and the storage
+prefetch policy.
+
+A `side-NAME` method measures a transport by itself. The engine
+serves only the inference load, and the command in
+`PKV_SIDE_LOAD_CMD` moves the restore traffic beside it on the same
+GPU. The command gets the offered rate, the duration and the size of
+one restore in the variables that
+[`overlap_side_load_stub.py`](overlap_side_load_stub.py) documents,
+and writes one JSON line per restore. The stub moves no data; it
+stands in for a real transport in tests.
+
+[`overlap_tab.py`](overlap_tab.py) makes one row per window. A
+request counts toward goodput when its first token came within 1 s
+and the 95th percentile of its gaps between tokens is at most 0.1 s;
+`OVL_TTFT` and `OVL_ITL` change the two targets, and they must be the
+same for every method that is compared. The row also gives the
+restore volume that was offered, that completed and that completed on
+time, and the returns that were late, still open, not sent or failed.
+[`overlap_curve.py`](overlap_curve.py) takes, for each offered restore
+rate, the load level with the largest goodput among the levels where
+90% of the requests met both targets, and draws that against the
+offered rate, with one panel for each load and tier. A window with no
+inference load is the idle copy calibration and stays off the plot.
+
+A return is also a request: after its restore it computes its last
+tokens and decodes its answer over the whole conversation, in the same
+batches as the other requests. To see that cost by itself, `OVL_TIER=gpu`
+runs the same returns with only 2 conversations (`OVL_SESSIONS`), whose
+KV stays on the GPU, so that no return needs a restore. The loss of a
+host or storage cell minus the loss of this control at the same return
+rate is what the restore costs. Check the engine's counters in the
+table: a control window must show hits on the GPU and none from the
+host tier.
+
+Windows without returns fill the host tier with the KV of the
+background streams, and that can push the conversations out of it. So
+before the first window with returns of each load, every conversation
+returns once with no inference load. That window has `prime` in its
+label; it is in the table, where it shows how much of each
+conversation was still in the tier, and it is not on the plot or in
+the calibration. `OVL_PRIME=0` leaves it out.
+
+`OVL_TRACED=1` adds engine-side spans to a run. LMCache and vLLM send
+OpenTelemetry spans to [`overlap_otlp_sink.py`](overlap_otlp_sink.py);
+the span `mp.retrieve` is the copy to the GPU, with ends taken on the
+transfer stream. SGLang 0.5.23 and the vLLM scheduler need a patch
+for this: [`patches/`](patches) holds one for each,
+and `run_overlap.sh` applies it to copies of the modules in the
+output directory, never to the installed environment. It refuses a
+file that is not the one the patch was made for. With tracing on, a
+`bpftrace` probe also counts the driver's batched and single copy
+calls per process, which shows whether SGLang's direct backend used
+the batched call or its per-page fallback. Tracing costs time, so
+compare a traced run with the same run untraced: `overlap_curve.py
+--overhead` prints the ratio.
+
+`OVL_SERIALIZE=1` is a control, not a mode an engine offers. With it
+the patched vLLM scheduler advances no running request while a
+request waits for its KV, and patched SGLang waits for the whole load
+before the prefill batch. The difference between a normal run and
+this control is what overlap is worth; without the control a run
+shows only that overlap happened.
+
+`python3 -m unittest test_overlap` checks the client, the table and
+the curve against [`overlap_mock_server.py`](overlap_mock_server.py),
+which streams tokens with no model. That proves the clock, the marks
+and the arithmetic. It proves nothing about an engine or a GPU.
+
 ## The copy step alone
 
 The scripts in [`gather/`](gather/) move the KV cache of one sequence

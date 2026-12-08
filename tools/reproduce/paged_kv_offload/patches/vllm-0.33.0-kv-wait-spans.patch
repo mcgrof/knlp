@@ -1,0 +1,92 @@
+Spans of the wait for a KV transfer in the vLLM 0.33.0 scheduler, and
+a serialized control. Not part of vLLM; apply to a private copy only.
+vLLM is licensed under Apache-2.0.
+
+PKV_OVERLAP_SPANS=FILE  one JSON line per request that waited for a
+  KV transfer (vllm.wait_remote_kv) and per hold of decode
+  (vllm.decode_hold), on CLOCK_MONOTONIC in nanoseconds. The
+  scheduler sees a wait at its next step, so both ends of a span are
+  late by up to one step.
+PKV_SERIALIZE_KV_LOAD=1  no running request advances while a request
+  waits for its KV transfer: the serialized control. The hold starts
+  at the first step after the transfer was submitted, so one decode
+  step can overlap the start of a transfer.
+
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -80,6 +80,65 @@
+ from vllm.v1.structured_output.utils import strip_speculative_padding
+ from vllm.v1.utils import record_function_or_nullcontext
+ 
++# Overlap instrumentation, not part of vLLM. With PKV_SERIALIZE_KV_LOAD=1
++# no running request advances while a request waits for its KV transfer:
++# the serialized control. PKV_OVERLAP_SPANS names a file that receives one
++# JSON line per wait and per hold, on the CLOCK_MONOTONIC clock in
++# nanoseconds.
++import json as _pkv_json  # noqa: E402
++import os as _pkv_os  # noqa: E402
++
++_PKV_SPANS = _pkv_os.environ.get("PKV_OVERLAP_SPANS")
++_PKV_SERIALIZE = _pkv_os.environ.get("PKV_SERIALIZE_KV_LOAD") == "1"
++_pkv_wait_since: dict[str, int] = {}
++_pkv_hold_since: list[int] = []
++
++
++def _pkv_emit(record: dict) -> None:
++    if not _PKV_SPANS:
++        return
++    record["pid"] = _pkv_os.getpid()
++    with open(_PKV_SPANS, "a") as f:
++        f.write(_pkv_json.dumps(record) + "\n")
++
++
++def _pkv_hold_running(scheduler) -> bool:
++    """Track requests that wait for a KV transfer; say if decode must hold."""
++    if not (_PKV_SPANS or _PKV_SERIALIZE):
++        return False
++    now = time.monotonic_ns()
++    waiting = {
++        request.request_id
++        for queue in (scheduler.waiting, scheduler.kv_holding_waiting)
++        for request in queue
++        if request.status == RequestStatus.WAITING_FOR_REMOTE_KVS
++    }
++    for request_id in waiting - _pkv_wait_since.keys():
++        _pkv_wait_since[request_id] = now
++    for request_id in _pkv_wait_since.keys() - waiting:
++        _pkv_emit(
++            {
++                "span": "vllm.wait_remote_kv",
++                "t0": _pkv_wait_since.pop(request_id),
++                "t1": now,
++                "rid": request_id,
++                "running": len(scheduler.running),
++            }
++        )
++    hold = _PKV_SERIALIZE and bool(waiting)
++    if hold and not _pkv_hold_since:
++        _pkv_hold_since.append(now)
++    elif not hold and _pkv_hold_since:
++        _pkv_emit(
++            {
++                "span": "vllm.decode_hold",
++                "t0": _pkv_hold_since.pop(),
++                "t1": now,
++                "running": len(scheduler.running),
++            }
++        )
++    return hold
++
+ logger = init_logger(__name__)
+ 
+ 
+@@ -792,6 +851,9 @@
+ 
+         # First, schedule the RUNNING requests.
+         req_index = 0
++        if _pkv_hold_running(self):
++            # Serialized control: skip every running request in this step.
++            req_index = len(self.running)
+         while req_index < len(self.running) and token_budget > 0:
+             request = self.running[req_index]
+             if input_budget <= draft_slots:
