@@ -1,0 +1,24 @@
+/* Display styles for the measured TurboQuant comparison. */
+[hidden] { display: none !important; }
+nav { flex-wrap: wrap; gap: 18px; }
+.model-control { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin: 28px 0; }
+select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; max-width: 100%; }
+select:focus-visible { outline: 3px solid #9be8f3; outline-offset: 4px; }
+.model-panel { margin-top: 32px; }
+.model-panel > h3 { font-size: 24px; }
+.quality-chart { max-width: 780px; }
+.quality-chart svg { display: block; width: 100%; height: auto; }
+.quality-chart svg text { fill: var(--muted); font: 14px system-ui, sans-serif; }
+.grid-line { stroke: var(--line); stroke-width: 1; }
+.quality-chart g:focus circle { stroke: #fff; stroke-width: 3; }
+.recipe-number { display: inline-block; min-width: 1.3em; font-weight: 750; }
+.denominator { font-size: 11px; white-space: nowrap; }
+th, td { padding: 14px 16px; }
+tbody th { min-width: 180px; }
+td { font-variant-numeric: tabular-nums; }
+td code { overflow-wrap: anywhere; }
+.warning { border-color: #f4c27d; background: #34271477; }
+details { padding: 18px 22px; margin: 20px 0; border: 1px solid var(--line); border-radius: 8px; }
+summary { cursor: pointer; font-weight: 650; }
+summary:focus-visible { outline: 3px solid #9be8f3; outline-offset: 4px; }
+@media (max-width: 700px) { th, td { padding: 12px; } .quality-chart { padding: 16px 8px; } details { padding: 16px; } }

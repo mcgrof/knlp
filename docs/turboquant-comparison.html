@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TurboQuant vs asymmetric KV: quality, memory and serving — knlp</title>
+<meta name="description" content="Measured TurboQuant, symmetric FP8 and asymmetric KV comparison on three models: seven quality tasks, GPU memory, contexts through 128K and prefix-cached serving failures.">
+<link rel="canonical" href="https://knlp.io/turboquant-comparison.html">
+<link rel="stylesheet" href="assets/asymmetric-guide.css?v=20261020b">
+<link rel="stylesheet" href="assets/turboquant-comparison.css">
+<script src="assets/turboquant-comparison.js" defer></script>
+</head><body>
+<a class="skip" href="#main">Skip to content</a>
+<header><a class="brand" href="./">knlp<span> / inference</span></a><nav aria-label="Page navigation"><a href="#quality">Quality &amp; memory</a><a href="#keys">Key precision</a><a href="#context">Long context</a><a href="#serving">Serving</a><a href="#methods">Methods</a></nav></header>
+<main id="main">
+<section class="hero" aria-labelledby="page-title">
+<p class="eyebrow">Measured comparison · December 7, 2026</p>
+<h1 id="page-title">TurboQuant vs<br>asymmetric KV</h1>
+<p class="lead">TurboQuant saves more cache memory than fixed K16/V8 in these tests. Keeping keys at 16 bits rescues one Qwen2.5 recipe, but does not deliver a consistent quality gain across models. The optimized serving comparison found prefix-cache output mismatches, so it establishes no serving winner.</p>
+<div class="hero-actions"><a class="button" href="#quality">Explore the measurements <span aria-hidden="true">↓</span></a><a href="kv-compression-frontier.html">Broader KV compression frontier →</a></div>
+<div class="overview-grid">
+<div><span class="overview-label">Quality</span><strong>3 models · 7 tasks</strong><p>Full task sets for six original recipes, plus a controlled all-layer key-precision comparison.</p></div>
+<div><span class="overview-label">Memory &amp; context</span><strong>Measured GPU memory</strong><p>Cache backing and whole-process peaks. All three models through 32K; Ministral through 128K.</p></div>
+<div><span class="overview-label">Optimized serving</span><strong>10 / 24 trials passed</strong><p>Fourteen stopped at the fresh-versus-cached output check. Both native controls passed all trials.</p></div>
+</div>
+<p class="scope">This is a comparison of pinned implementations and model checkpoints, not every KV quantizer or a claim about the best current TurboQuant implementation. Older KIVI, KVTuner and other comparisons remain on the <a href="kv-compression-frontier.html">broader frontier page</a>; their different workloads must not be pooled into this experiment.</p>
+</section>
+<section id="quality" aria-labelledby="quality-title">
+<p class="eyebrow">Equal cache capacity · measured storage</p>
+<h2 id="quality-title">Memory savings are clear. Quality depends on the model.</h2>
+<p>Each original recipe has 73,728 physical cache-token slots, with 73,664 usable after the reserved block. The chart uses strict GSM8K accuracy and actual cache backing. The tables include the other six quality tasks and whole-process GPU peaks, which also include weights, execution buffers and setup.</p>
+<div class="model-control" hidden><label for="model-select">Model</label><select id="model-select">
+<option value="qwen3-8b">Qwen3-8B</option><option value="qwen25-7b">Qwen2.5-7B-Instruct</option><option value="ministral3-14b">Ministral 3 14B Instruct</option></select></div>
+
+<div class="model-panel" data-model="qwen3-8b"><h3>Qwen3-8B</h3>
+<figure class="quality-chart"><svg viewBox="0 0 650 360" role="img" aria-labelledby="plot-qwen3-8b-title plot-qwen3-8b-desc"><title id="plot-qwen3-8b-title">Qwen3-8B: measured KV memory versus GSM8K accuracy</title><desc id="plot-qwen3-8b-desc">Six recipes at identical token capacity. Vertical axis 87.5 to 90.5 percent. Exact values are in the following table. Higher quality and lower memory are preferred; uncertainty is not plotted.</desc><path d="M64 300.00H614" class="grid-line"/><text x="54" y="305.00" text-anchor="end">87.5</text><path d="M64 240.00H614" class="grid-line"/><text x="54" y="245.00" text-anchor="end">88.2</text><path d="M64 180.00H614" class="grid-line"/><text x="54" y="185.00" text-anchor="end">89.0</text><path d="M64 120.00H614" class="grid-line"/><text x="54" y="125.00" text-anchor="end">89.8</text><path d="M64 60.00H614" class="grid-line"/><text x="54" y="65.00" text-anchor="end">90.5</text><text x="64.00" y="325" text-anchor="middle">0.0</text><text x="201.50" y="325" text-anchor="middle">2.8</text><text x="339.00" y="325" text-anchor="middle">5.7</text><text x="476.50" y="325" text-anchor="middle">8.5</text><text x="614.00" y="325" text-anchor="middle">11.3</text><text x="64" y="30">GSM8K strict accuracy (%) ↑</text><text x="340" y="350" text-anchor="middle">Measured KV backing (GiB) · lower is smaller</text><g tabindex="0" aria-label="Native · asymmetric stack: 10.125 GiB, 89.16 percent"><title>Native · asymmetric stack: 10.125 GiB, 89.16%</title><circle cx="555.07" cy="167.32" r="6" fill="#a6c5b4" stroke="#080e0c" stroke-width="2"/><text x="555.07" y="189.32" text-anchor="middle" style="fill:#a6c5b4">1</text></g><g tabindex="0" aria-label="Fixed K16/V8: 7.594 GiB, 89.01 percent"><title>Fixed K16/V8: 7.594 GiB, 89.01%</title><circle cx="432.30" cy="179.45" r="6" fill="#55e6b0" stroke="#080e0c" stroke-width="2"/><text x="432.30" y="165.45" text-anchor="middle" style="fill:#55e6b0">2</text></g><g tabindex="0" aria-label="Native · TurboQuant stack: 10.125 GiB, 88.78 percent"><title>Native · TurboQuant stack: 10.125 GiB, 88.78%</title><circle cx="555.07" cy="197.65" r="6" fill="#d4dce8" stroke="#080e0c" stroke-width="2"/><text x="555.07" y="183.65" text-anchor="middle" style="fill:#d4dce8">3</text></g><g tabindex="0" aria-label="Symmetric FP8: 5.221 GiB, 89.08 percent"><title>Symmetric FP8: 5.221 GiB, 89.08%</title><circle cx="317.21" cy="173.39" r="6" fill="#8bbef1" stroke="#080e0c" stroke-width="2"/><text x="317.21" y="159.39" text-anchor="middle" style="fill:#8bbef1">4</text></g><g tabindex="0" aria-label="Protected K8/V4: 4.570 GiB, 88.93 percent"><title>Protected K8/V4: 4.570 GiB, 88.93%</title><circle cx="285.66" cy="185.52" r="6" fill="#f4c27d" stroke="#080e0c" stroke-width="2"/><text x="285.66" y="171.52" text-anchor="middle" style="fill:#f4c27d">5</text></g><g tabindex="0" aria-label="TurboQuant 4-bit NC: 3.480 GiB, 88.93 percent"><title>TurboQuant 4-bit NC: 3.480 GiB, 88.93%</title><circle cx="232.81" cy="185.52" r="6" fill="#d5a5fb" stroke="#080e0c" stroke-width="2"/><text x="232.81" y="171.52" text-anchor="middle" style="fill:#d5a5fb">6</text></g></svg><figcaption>Observed points, not a certified Pareto frontier. Axis ranges differ by model. Two native controls preserve runtime differences; point estimates do not prove quality equivalence.</figcaption></figure>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Qwen3-8B · equal token capacity"><table id="memory-qwen3-8b"><caption>Qwen3-8B · equal token capacity</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K correct</th><th scope="col">KV backing · GiB</th><th scope="col">GPU process peak · GiB</th></tr></thead><tbody>
+<tr><th scope="row"><span class="recipe-number" style="color:#a6c5b4">1</span> Native · asymmetric stack</th><td>1176/1319 (89.16%)</td><td>10.125</td><td>27.763</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#55e6b0">2</span> Fixed K16/V8</th><td>1174/1319 (89.01%)</td><td>7.594</td><td>25.362</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#d4dce8">3</span> Native · TurboQuant stack</th><td>1171/1319 (88.78%)</td><td>10.125</td><td>27.450</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#8bbef1">4</span> Symmetric FP8</th><td>1175/1319 (89.08%)</td><td>5.221</td><td>22.927</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#f4c27d">5</span> Protected K8/V4</th><td>1173/1319 (88.93%)</td><td>4.570</td><td>21.914</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#d5a5fb">6</span> TurboQuant 4-bit NC</th><td>1173/1319 (88.93%)</td><td>3.480</td><td>20.916</td></tr>
+</tbody></table></div>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Qwen3-8B · correct counts; Qasper and MuSiQue show mean F1 percent"><table id="quality-qwen3-8b"><caption>Qwen3-8B · correct counts; Qasper and MuSiQue show mean F1 percent</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K<br><span class="denominator">n = 1319</span></th><th scope="col">MATH500<br><span class="denominator">n = 500</span></th><th scope="col">IFEval<br><span class="denominator">n = 541</span></th><th scope="col">HumanEval+<br><span class="denominator">n = 164</span></th><th scope="col">MBPP+<br><span class="denominator">n = 378</span></th><th scope="col">Qasper F1<br><span class="denominator">n = 200</span></th><th scope="col">MuSiQue F1<br><span class="denominator">n = 200</span></th></tr></thead><tbody>
+<tr><th scope="row">Native · asymmetric stack</th><td>1176</td><td>416</td><td>442</td><td>132</td><td>276</td><td>47.76</td><td>36.03</td></tr>
+<tr><th scope="row">Fixed K16/V8</th><td>1174</td><td>421</td><td>441</td><td>132</td><td>276</td><td>47.32</td><td>36.24</td></tr>
+<tr><th scope="row">Native · TurboQuant stack</th><td>1171</td><td>420</td><td>439</td><td>132</td><td>276</td><td>47.75</td><td>36.40</td></tr>
+<tr><th scope="row">Symmetric FP8</th><td>1175</td><td>415</td><td>450</td><td>130</td><td>277</td><td>47.87</td><td>34.81</td></tr>
+<tr><th scope="row">Protected K8/V4</th><td>1173</td><td>411</td><td>444</td><td>131</td><td>267</td><td>47.77</td><td>34.38</td></tr>
+<tr><th scope="row">TurboQuant 4-bit NC</th><td>1173</td><td>409</td><td>443</td><td>127</td><td>276</td><td>45.96</td><td>33.55</td></tr>
+</tbody></table></div>
+
+</div>
+<div class="model-panel" data-model="qwen25-7b"><h3>Qwen2.5-7B-Instruct</h3>
+<figure class="quality-chart"><svg viewBox="0 0 650 360" role="img" aria-labelledby="plot-qwen25-7b-title plot-qwen25-7b-desc"><title id="plot-qwen25-7b-title">Qwen2.5-7B-Instruct: measured KV memory versus GSM8K accuracy</title><desc id="plot-qwen25-7b-desc">Six recipes at identical token capacity. Vertical axis 0 to 100 percent. Exact values are in the following table. Higher quality and lower memory are preferred; uncertainty is not plotted.</desc><path d="M64 300.00H614" class="grid-line"/><text x="54" y="305.00" text-anchor="end">0.0</text><path d="M64 240.00H614" class="grid-line"/><text x="54" y="245.00" text-anchor="end">25.0</text><path d="M64 180.00H614" class="grid-line"/><text x="54" y="185.00" text-anchor="end">50.0</text><path d="M64 120.00H614" class="grid-line"/><text x="54" y="125.00" text-anchor="end">75.0</text><path d="M64 60.00H614" class="grid-line"/><text x="54" y="65.00" text-anchor="end">100.0</text><text x="64.00" y="325" text-anchor="middle">0.0</text><text x="201.50" y="325" text-anchor="middle">1.1</text><text x="339.00" y="325" text-anchor="middle">2.2</text><text x="476.50" y="325" text-anchor="middle">3.3</text><text x="614.00" y="325" text-anchor="middle">4.4</text><text x="64" y="30">GSM8K strict accuracy (%) ↑</text><text x="340" y="350" text-anchor="middle">Measured KV backing (GiB) · lower is smaller</text><g tabindex="0" aria-label="Native · asymmetric stack: 3.938 GiB, 88.86 percent"><title>Native · asymmetric stack: 3.938 GiB, 88.86%</title><circle cx="555.07" cy="86.75" r="6" fill="#a6c5b4" stroke="#080e0c" stroke-width="2"/><text x="555.07" y="108.75" text-anchor="middle" style="fill:#a6c5b4">1</text></g><g tabindex="0" aria-label="Fixed K16/V8: 2.953 GiB, 89.61 percent"><title>Fixed K16/V8: 2.953 GiB, 89.61%</title><circle cx="432.30" cy="84.93" r="6" fill="#55e6b0" stroke="#080e0c" stroke-width="2"/><text x="432.30" y="70.93" text-anchor="middle" style="fill:#55e6b0">2</text></g><g tabindex="0" aria-label="Native · TurboQuant stack: 3.938 GiB, 88.55 percent"><title>Native · TurboQuant stack: 3.938 GiB, 88.55%</title><circle cx="555.07" cy="87.48" r="6" fill="#d4dce8" stroke="#080e0c" stroke-width="2"/><text x="555.07" y="73.48" text-anchor="middle" style="fill:#d4dce8">3</text></g><g tabindex="0" aria-label="Symmetric FP8: 2.030 GiB, 0.38 percent"><title>Symmetric FP8: 2.030 GiB, 0.38%</title><circle cx="317.21" cy="299.09" r="6" fill="#8bbef1" stroke="#080e0c" stroke-width="2"/><text x="317.21" y="285.09" text-anchor="middle" style="fill:#8bbef1">4</text></g><g tabindex="0" aria-label="Protected K8/V4: 1.854 GiB, 89.08 percent"><title>Protected K8/V4: 1.854 GiB, 89.08%</title><circle cx="295.29" cy="86.20" r="6" fill="#f4c27d" stroke="#080e0c" stroke-width="2"/><text x="295.29" y="72.20" text-anchor="middle" style="fill:#f4c27d">5</text></g><g tabindex="0" aria-label="TurboQuant 4-bit NC: 1.446 GiB, 88.40 percent"><title>TurboQuant 4-bit NC: 1.446 GiB, 88.40%</title><circle cx="244.32" cy="87.84" r="6" fill="#d5a5fb" stroke="#080e0c" stroke-width="2"/><text x="244.32" y="73.84" text-anchor="middle" style="fill:#d5a5fb">6</text></g></svg><figcaption>Observed points, not a certified Pareto frontier. Axis ranges differ by model. Two native controls preserve runtime differences; point estimates do not prove quality equivalence.</figcaption></figure>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Qwen2.5-7B-Instruct · equal token capacity"><table id="memory-qwen25-7b"><caption>Qwen2.5-7B-Instruct · equal token capacity</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K correct</th><th scope="col">KV backing · GiB</th><th scope="col">GPU process peak · GiB</th></tr></thead><tbody>
+<tr><th scope="row"><span class="recipe-number" style="color:#a6c5b4">1</span> Native · asymmetric stack</th><td>1172/1319 (88.86%)</td><td>3.938</td><td>20.673</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#55e6b0">2</span> Fixed K16/V8</th><td>1182/1319 (89.61%)</td><td>2.953</td><td>19.768</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#d4dce8">3</span> Native · TurboQuant stack</th><td>1168/1319 (88.55%)</td><td>3.938</td><td>20.327</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#8bbef1">4</span> Symmetric FP8</th><td>5/1319 (0.38%)</td><td>2.030</td><td>18.587</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#f4c27d">5</span> Protected K8/V4</th><td>1175/1319 (89.08%)</td><td>1.854</td><td>17.794</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#d5a5fb">6</span> TurboQuant 4-bit NC</th><td>1166/1319 (88.40%)</td><td>1.446</td><td>17.901</td></tr>
+</tbody></table></div>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Qwen2.5-7B-Instruct · correct counts; Qasper and MuSiQue show mean F1 percent"><table id="quality-qwen25-7b"><caption>Qwen2.5-7B-Instruct · correct counts; Qasper and MuSiQue show mean F1 percent</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K<br><span class="denominator">n = 1319</span></th><th scope="col">MATH500<br><span class="denominator">n = 500</span></th><th scope="col">IFEval<br><span class="denominator">n = 541</span></th><th scope="col">HumanEval+<br><span class="denominator">n = 164</span></th><th scope="col">MBPP+<br><span class="denominator">n = 378</span></th><th scope="col">Qasper F1<br><span class="denominator">n = 200</span></th><th scope="col">MuSiQue F1<br><span class="denominator">n = 200</span></th></tr></thead><tbody>
+<tr><th scope="row">Native · asymmetric stack</th><td>1172</td><td>385</td><td>387</td><td>123</td><td>263</td><td>44.50</td><td>29.88</td></tr>
+<tr><th scope="row">Fixed K16/V8</th><td>1182</td><td>379</td><td>388</td><td>128</td><td>258</td><td>43.54</td><td>30.04</td></tr>
+<tr><th scope="row">Native · TurboQuant stack</th><td>1168</td><td>384</td><td>384</td><td>123</td><td>262</td><td>44.48</td><td>28.95</td></tr>
+<tr><th scope="row">Symmetric FP8</th><td>5</td><td>3</td><td>121</td><td>1</td><td>2</td><td>1.90</td><td>2.85</td></tr>
+<tr><th scope="row">Protected K8/V4</th><td>1175</td><td>389</td><td>383</td><td>129</td><td>264</td><td>44.19</td><td>30.18</td></tr>
+<tr><th scope="row">TurboQuant 4-bit NC</th><td>1166</td><td>375</td><td>384</td><td>132</td><td>259</td><td>45.25</td><td>28.70</td></tr>
+</tbody></table></div>
+
+</div>
+<div class="model-panel" data-model="ministral3-14b"><h3>Ministral 3 14B Instruct</h3>
+<figure class="quality-chart"><svg viewBox="0 0 650 360" role="img" aria-labelledby="plot-ministral3-14b-title plot-ministral3-14b-desc"><title id="plot-ministral3-14b-title">Ministral 3 14B Instruct: measured KV memory versus GSM8K accuracy</title><desc id="plot-ministral3-14b-desc">Six recipes at identical token capacity. Vertical axis 83 to 87.5 percent. Exact values are in the following table. Higher quality and lower memory are preferred; uncertainty is not plotted.</desc><path d="M64 300.00H614" class="grid-line"/><text x="54" y="305.00" text-anchor="end">83.0</text><path d="M64 240.00H614" class="grid-line"/><text x="54" y="245.00" text-anchor="end">84.1</text><path d="M64 180.00H614" class="grid-line"/><text x="54" y="185.00" text-anchor="end">85.2</text><path d="M64 120.00H614" class="grid-line"/><text x="54" y="125.00" text-anchor="end">86.4</text><path d="M64 60.00H614" class="grid-line"/><text x="54" y="65.00" text-anchor="end">87.5</text><text x="64.00" y="325" text-anchor="middle">0.0</text><text x="201.50" y="325" text-anchor="middle">3.2</text><text x="339.00" y="325" text-anchor="middle">6.3</text><text x="476.50" y="325" text-anchor="middle">9.5</text><text x="614.00" y="325" text-anchor="middle">12.6</text><text x="64" y="30">GSM8K strict accuracy (%) ↑</text><text x="340" y="350" text-anchor="middle">Measured KV backing (GiB) · lower is smaller</text><g tabindex="0" aria-label="Native · asymmetric stack: 11.250 GiB, 84.76 percent"><title>Native · asymmetric stack: 11.250 GiB, 84.76%</title><circle cx="555.07" cy="206.07" r="6" fill="#a6c5b4" stroke="#080e0c" stroke-width="2"/><text x="555.07" y="228.07" text-anchor="middle" style="fill:#a6c5b4">1</text></g><g tabindex="0" aria-label="Fixed K16/V8: 8.438 GiB, 84.61 percent"><title>Fixed K16/V8: 8.438 GiB, 84.61%</title><circle cx="432.30" cy="214.16" r="6" fill="#55e6b0" stroke="#080e0c" stroke-width="2"/><text x="432.30" y="200.16" text-anchor="middle" style="fill:#55e6b0">2</text></g><g tabindex="0" aria-label="Native · TurboQuant stack: 11.250 GiB, 84.84 percent"><title>Native · TurboQuant stack: 11.250 GiB, 84.84%</title><circle cx="555.07" cy="202.03" r="6" fill="#d4dce8" stroke="#080e0c" stroke-width="2"/><text x="555.07" y="188.03" text-anchor="middle" style="fill:#d4dce8">3</text></g><g tabindex="0" aria-label="Symmetric FP8: 5.801 GiB, 85.67 percent"><title>Symmetric FP8: 5.801 GiB, 85.67%</title><circle cx="317.21" cy="157.55" r="6" fill="#8bbef1" stroke="#080e0c" stroke-width="2"/><text x="317.21" y="143.55" text-anchor="middle" style="fill:#8bbef1">4</text></g><g tabindex="0" aria-label="Protected K8/V4: 5.001 GiB, 86.35 percent"><title>Protected K8/V4: 5.001 GiB, 86.35%</title><circle cx="282.30" cy="121.16" r="6" fill="#f4c27d" stroke="#080e0c" stroke-width="2"/><text x="282.30" y="107.16" text-anchor="middle" style="fill:#f4c27d">5</text></g><g tabindex="0" aria-label="TurboQuant 4-bit NC: 3.775 GiB, 86.13 percent"><title>TurboQuant 4-bit NC: 3.775 GiB, 86.13%</title><circle cx="228.78" cy="133.29" r="6" fill="#d5a5fb" stroke="#080e0c" stroke-width="2"/><text x="228.78" y="119.29" text-anchor="middle" style="fill:#d5a5fb">6</text></g></svg><figcaption>Observed points, not a certified Pareto frontier. Axis ranges differ by model. Two native controls preserve runtime differences; point estimates do not prove quality equivalence.</figcaption></figure>
+<div class="table-wrap" tabindex="0" role="region" aria-label="Ministral 3 14B Instruct · equal token capacity"><table id="memory-ministral3-14b"><caption>Ministral 3 14B Instruct · equal token capacity</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K correct</th><th scope="col">KV backing · GiB</th><th scope="col">GPU process peak · GiB</th></tr></thead><tbody>
+<tr><th scope="row"><span class="recipe-number" style="color:#a6c5b4">1</span> Native · asymmetric stack</th><td>1118/1319 (84.76%)</td><td>11.250</td><td>39.422</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#55e6b0">2</span> Fixed K16/V8</th><td>1116/1319 (84.61%)</td><td>8.438</td><td>35.757</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#d4dce8">3</span> Native · TurboQuant stack</th><td>1119/1319 (84.84%)</td><td>11.250</td><td>38.600</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#8bbef1">4</span> Symmetric FP8</th><td>1130/1319 (85.67%)</td><td>5.801</td><td>33.552</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#f4c27d">5</span> Protected K8/V4</th><td>1139/1319 (86.35%)</td><td>5.001</td><td>32.459</td></tr>
+<tr><th scope="row"><span class="recipe-number" style="color:#d5a5fb">6</span> TurboQuant 4-bit NC</th><td>1136/1319 (86.13%)</td><td>3.775</td><td>31.237</td></tr>
+</tbody></table></div>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Ministral 3 14B Instruct · correct counts; Qasper and MuSiQue show mean F1 percent"><table id="quality-ministral3-14b"><caption>Ministral 3 14B Instruct · correct counts; Qasper and MuSiQue show mean F1 percent</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K<br><span class="denominator">n = 1319</span></th><th scope="col">MATH500<br><span class="denominator">n = 500</span></th><th scope="col">IFEval<br><span class="denominator">n = 541</span></th><th scope="col">HumanEval+<br><span class="denominator">n = 164</span></th><th scope="col">MBPP+<br><span class="denominator">n = 378</span></th><th scope="col">Qasper F1<br><span class="denominator">n = 200</span></th><th scope="col">MuSiQue F1<br><span class="denominator">n = 200</span></th></tr></thead><tbody>
+<tr><th scope="row">Native · asymmetric stack</th><td>1118</td><td>449</td><td>360</td><td>136</td><td>275</td><td>47.75</td><td>47.06</td></tr>
+<tr><th scope="row">Fixed K16/V8</th><td>1116</td><td>445</td><td>358</td><td>138</td><td>269</td><td>48.01</td><td>47.07</td></tr>
+<tr><th scope="row">Native · TurboQuant stack</th><td>1119</td><td>445</td><td>363</td><td>136</td><td>272</td><td>47.79</td><td>47.06</td></tr>
+<tr><th scope="row">Symmetric FP8</th><td>1130</td><td>450</td><td>365</td><td>139</td><td>273</td><td>47.64</td><td>47.84</td></tr>
+<tr><th scope="row">Protected K8/V4</th><td>1139</td><td>455</td><td>366</td><td>138</td><td>271</td><td>47.28</td><td>47.49</td></tr>
+<tr><th scope="row">TurboQuant 4-bit NC</th><td>1136</td><td>444</td><td>362</td><td>139</td><td>276</td><td>46.90</td><td>49.37</td></tr>
+</tbody></table></div>
+
+</div>
+<p><strong>The native controls are separate.</strong> The asymmetric and TurboQuant integrations use different runtime revisions. Compare a compressed recipe with its own native control before comparing deployments. Small differences between the two native rows are visible even before quantization.</p>
+<div class="callout"><strong>Protected K8/V4 is already asymmetric.</strong><p>It uses FP8 keys and TurboQuant 4-bit values, while keeping the first two and last two layers native. Fixed K16/V8 instead uses FP16 keys and calibrated FP8 values. TurboQuant 4-bit NC compresses keys and values and applies norm correction. These are different recipes; the controlled test below isolates key precision more directly.</p></div>
+<p class="scope">GPU peaks were sampled every 100 ms from process launch to exit, including compilation and setup; shorter spikes can be missed. KV backing is measured separately from framework allocation and reservation. GiB means 2<sup>30</sup> bytes. The memory and quality tables use the same original GSM8K runs.</p>
+</section>
+<section id="keys" aria-labelledby="keys-title">
+<p class="eyebrow">Controlled comparison · same TurboQuant V4 codec</p>
+<h2 id="keys-title">Do more precise keys justify their memory cost?</h2>
+<p>This extension compares raw FP8 keys with FP16 keys in <strong>every layer</strong>, using the same TurboQuant V4 value codec. It removes the protected boundary layers used by the original K8/V4 preset. All-layer K16/V4 is our experimental extension, not the standard TurboQuant preset.</p>
+<p>Qwen2.5 collapses with all-layer FP8 keys and recovers with FP16 keys. Qwen3 and Ministral are mixed across tasks. The boundary-layer and scaling contributions remain unresolved; the Qwen2.5 failure does not establish that every 8-bit key recipe fails.</p>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Qwen3-8B · all-layer key-precision comparison"><table id="keys-qwen3-8b"><caption>Qwen3-8B · all-layer key-precision comparison</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K<br><span class="denominator">n = 1319</span></th><th scope="col">MATH500<br><span class="denominator">n = 500</span></th><th scope="col">IFEval<br><span class="denominator">n = 541</span></th><th scope="col">HumanEval+<br><span class="denominator">n = 164</span></th><th scope="col">MBPP+<br><span class="denominator">n = 378</span></th><th scope="col">Qasper F1<br><span class="denominator">n = 200</span></th><th scope="col">MuSiQue F1<br><span class="denominator">n = 200</span></th></tr></thead><tbody>
+<tr><th scope="row">Native · TurboQuant stack</th><td>1171</td><td>420</td><td>439</td><td>132</td><td>276</td><td>47.75</td><td>36.40</td></tr>
+<tr><th scope="row">All-layer K8/V4</th><td>1183</td><td>406</td><td>436</td><td>130</td><td>270</td><td>47.86</td><td>32.82</td></tr>
+<tr><th scope="row">All-layer K16/V4</th><td>1167</td><td>415</td><td>442</td><td>129</td><td>273</td><td>47.77</td><td>35.68</td></tr>
+</tbody></table></div>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Qwen2.5-7B-Instruct · all-layer key-precision comparison"><table id="keys-qwen25-7b"><caption>Qwen2.5-7B-Instruct · all-layer key-precision comparison</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K<br><span class="denominator">n = 1319</span></th><th scope="col">MATH500<br><span class="denominator">n = 500</span></th><th scope="col">IFEval<br><span class="denominator">n = 541</span></th><th scope="col">HumanEval+<br><span class="denominator">n = 164</span></th><th scope="col">MBPP+<br><span class="denominator">n = 378</span></th><th scope="col">Qasper F1<br><span class="denominator">n = 200</span></th><th scope="col">MuSiQue F1<br><span class="denominator">n = 200</span></th></tr></thead><tbody>
+<tr><th scope="row">Native · TurboQuant stack</th><td>1168</td><td>384</td><td>384</td><td>123</td><td>262</td><td>44.48</td><td>28.95</td></tr>
+<tr><th scope="row">All-layer K8/V4</th><td>89</td><td>24</td><td>192</td><td>0</td><td>0</td><td>20.86</td><td>9.97</td></tr>
+<tr><th scope="row">All-layer K16/V4</th><td>1168</td><td>387</td><td>392</td><td>128</td><td>268</td><td>45.24</td><td>29.74</td></tr>
+</tbody></table></div>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Ministral 3 14B Instruct · all-layer key-precision comparison"><table id="keys-ministral3-14b"><caption>Ministral 3 14B Instruct · all-layer key-precision comparison</caption><thead><tr><th scope="col">Recipe</th><th scope="col">GSM8K<br><span class="denominator">n = 1319</span></th><th scope="col">MATH500<br><span class="denominator">n = 500</span></th><th scope="col">IFEval<br><span class="denominator">n = 541</span></th><th scope="col">HumanEval+<br><span class="denominator">n = 164</span></th><th scope="col">MBPP+<br><span class="denominator">n = 378</span></th><th scope="col">Qasper F1<br><span class="denominator">n = 200</span></th><th scope="col">MuSiQue F1<br><span class="denominator">n = 200</span></th></tr></thead><tbody>
+<tr><th scope="row">Native · TurboQuant stack</th><td>1119</td><td>445</td><td>363</td><td>136</td><td>272</td><td>47.79</td><td>47.06</td></tr>
+<tr><th scope="row">All-layer K8/V4</th><td>1144</td><td>445</td><td>370</td><td>139</td><td>270</td><td>48.27</td><td>49.38</td></tr>
+<tr><th scope="row">All-layer K16/V4</th><td>1142</td><td>443</td><td>371</td><td>138</td><td>271</td><td>48.04</td><td>48.88</td></tr>
+</tbody></table></div>
+
+<p>For the matched Ministral 64K/128K process, all-layer K8/V4 used <strong>7.660 GiB</strong> of KV backing and all-layer K16/V4 used <strong>12.662 GiB</strong>. Whole-process GPU peaks were <strong>66.346 and 71.350 GiB</strong>, respectively. The additional key storage did not give a consistent quality gain. This longer-context configuration has a different cache capacity from the original six-recipe chart, so its memory figures are kept separate.</p>
+</section>
+<section id="context" aria-labelledby="context-title">
+<p class="eyebrow">Held-out retrieval and prediction loss</p>
+<h2 id="context-title">Extended context does not reveal a universal K16 advantage.</h2>
+<p>All three models completed 8K, 16K and 32K retrieval and language-model loss panels. Ministral also completed 64K and 128K. Retrieval uses 200 questions per window. Prediction loss is the mean negative log-likelihood (NLL) across held-out documents; lower is better.</p>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Ministral 3 14B Instruct · extended-context results"><table id="extended-context"><caption>Ministral 3 14B Instruct · extended-context results</caption><thead><tr><th scope="col">Recipe</th><th scope="col">64K retrieval</th><th scope="col">128K retrieval</th><th scope="col">128K mean NLL</th></tr></thead><tbody>
+<tr><th scope="row">Native · asymmetric stack</th><td>199/200</td><td>197/200</td><td>2.208455</td></tr>
+<tr><th scope="row">Fixed K16/V8</th><td>199/200</td><td>194/200</td><td>2.208322</td></tr>
+<tr><th scope="row">Native · TurboQuant stack</th><td>199/200</td><td>196/200</td><td>2.208522</td></tr>
+<tr><th scope="row">Symmetric FP8</th><td>199/200</td><td>196/200</td><td>2.207720</td></tr>
+<tr><th scope="row">Protected K8/V4</th><td>197/200</td><td>195/200</td><td>2.207869</td></tr>
+<tr><th scope="row">TurboQuant 4-bit NC</th><td>199/200</td><td>194/200</td><td>2.214999</td></tr>
+<tr><th scope="row">All-layer K8/V4</th><td>198/200</td><td>195/200</td><td>2.213578</td></tr>
+<tr><th scope="row">All-layer K16/V4</th><td>199/200</td><td>193/200</td><td>2.213511</td></tr>
+</tbody></table></div>
+
+<p class="scope">The 64K loss panel contains 56 eligible documents; 128K contains 26. Each document contributes 128 scored target tokens. Different context lengths use different eligible subsets, so comparing their absolute losses is not a context-scaling experiment. Small retrieval-count differences do not by themselves establish superiority.</p>
+<details><summary>Qwen3-8B · 8K–32K results</summary><div class="table-wrap" tabindex="0" role="region" aria-label="Qwen3-8B · common-context panels"><table><caption>Qwen3-8B · common-context panels</caption><thead><tr><th scope="col">Recipe</th><th scope="col">8K retrieval</th><th scope="col">16K retrieval</th><th scope="col">32K retrieval</th><th scope="col">32K mean NLL</th></tr></thead><tbody>
+<tr><th scope="row">Native · asymmetric stack</th><td>164/200</td><td>172/200</td><td>180/200</td><td>2.410421</td></tr>
+<tr><th scope="row">Fixed K16/V8</th><td>167/200</td><td>173/200</td><td>177/200</td><td>2.410040</td></tr>
+<tr><th scope="row">Native · TurboQuant stack</th><td>163/200</td><td>172/200</td><td>183/200</td><td>2.410374</td></tr>
+<tr><th scope="row">Symmetric FP8</th><td>172/200</td><td>169/200</td><td>190/200</td><td>2.417418</td></tr>
+<tr><th scope="row">Protected K8/V4</th><td>163/200</td><td>176/200</td><td>165/200</td><td>2.418373</td></tr>
+<tr><th scope="row">TurboQuant 4-bit NC</th><td>166/200</td><td>160/200</td><td>187/200</td><td>2.453024</td></tr>
+<tr><th scope="row">All-layer K8/V4</th><td>166/200</td><td>174/200</td><td>170/200</td><td>2.416777</td></tr>
+<tr><th scope="row">All-layer K16/V4</th><td>164/200</td><td>177/200</td><td>178/200</td><td>2.412551</td></tr>
+</tbody></table></div>
+</details>
+<details><summary>Qwen2.5-7B-Instruct · 8K–32K results</summary><div class="table-wrap" tabindex="0" role="region" aria-label="Qwen2.5-7B-Instruct · common-context panels"><table><caption>Qwen2.5-7B-Instruct · common-context panels</caption><thead><tr><th scope="col">Recipe</th><th scope="col">8K retrieval</th><th scope="col">16K retrieval</th><th scope="col">32K retrieval</th><th scope="col">32K mean NLL</th></tr></thead><tbody>
+<tr><th scope="row">Native · asymmetric stack</th><td>161/200</td><td>157/200</td><td>161/200</td><td>2.147602</td></tr>
+<tr><th scope="row">Fixed K16/V8</th><td>164/200</td><td>160/200</td><td>161/200</td><td>2.249515</td></tr>
+<tr><th scope="row">Native · TurboQuant stack</th><td>162/200</td><td>155/200</td><td>160/200</td><td>2.147613</td></tr>
+<tr><th scope="row">Symmetric FP8</th><td>0/200</td><td>0/200</td><td>0/200</td><td>8.004620</td></tr>
+<tr><th scope="row">Protected K8/V4</th><td>158/200</td><td>157/200</td><td>156/200</td><td>2.160119</td></tr>
+<tr><th scope="row">TurboQuant 4-bit NC</th><td>162/200</td><td>158/200</td><td>152/200</td><td>2.164002</td></tr>
+<tr><th scope="row">All-layer K8/V4</th><td>60/200</td><td>32/200</td><td>2/200</td><td>6.832179</td></tr>
+<tr><th scope="row">All-layer K16/V4</th><td>167/200</td><td>154/200</td><td>162/200</td><td>2.150903</td></tr>
+</tbody></table></div>
+</details>
+<details><summary>Ministral 3 14B Instruct · 8K–32K results</summary><div class="table-wrap" tabindex="0" role="region" aria-label="Ministral 3 14B Instruct · common-context panels"><table><caption>Ministral 3 14B Instruct · common-context panels</caption><thead><tr><th scope="col">Recipe</th><th scope="col">8K retrieval</th><th scope="col">16K retrieval</th><th scope="col">32K retrieval</th><th scope="col">32K mean NLL</th></tr></thead><tbody>
+<tr><th scope="row">Native · asymmetric stack</th><td>200/200</td><td>199/200</td><td>200/200</td><td>2.163957</td></tr>
+<tr><th scope="row">Fixed K16/V8</th><td>200/200</td><td>199/200</td><td>200/200</td><td>2.164398</td></tr>
+<tr><th scope="row">Native · TurboQuant stack</th><td>200/200</td><td>199/200</td><td>200/200</td><td>2.163968</td></tr>
+<tr><th scope="row">Symmetric FP8</th><td>200/200</td><td>198/200</td><td>200/200</td><td>2.167726</td></tr>
+<tr><th scope="row">Protected K8/V4</th><td>200/200</td><td>200/200</td><td>200/200</td><td>2.167304</td></tr>
+<tr><th scope="row">TurboQuant 4-bit NC</th><td>200/200</td><td>197/200</td><td>200/200</td><td>2.170851</td></tr>
+<tr><th scope="row">All-layer K8/V4</th><td>200/200</td><td>199/200</td><td>200/200</td><td>2.167270</td></tr>
+<tr><th scope="row">All-layer K16/V4</th><td>200/200</td><td>199/200</td><td>200/200</td><td>2.167134</td></tr>
+</tbody></table></div>
+</details>
+</section>
+<section id="serving" aria-labelledby="serving-title">
+<p class="eyebrow">Optimized HTTP serving · Qwen3-8B</p>
+<h2 id="serving-title">All 24 trials ran. Prefix reuse prevented a full speed comparison.</h2>
+<p>The serving path enabled CUDA graphs, automatic prefix caching and chunked prefill with 1,024-token chunks. It used the generic prefill route; the separate compact-prefill optimization was disabled. Six recipes were attempted under two budgets—equal usable capacity of 73,728 tokens and an 8 GiB KV pool—in two process blocks. Each successful process measured healthy and pressure loads for both 8K and 32K reuse workloads.</p>
+<div class="callout warning"><strong>Fourteen trials failed before accepted timed measurements.</strong><p>After clearing the prefix cache, the test generated 128 tokens, then repeated the same prompt using the cached prefix. Both outputs had the requested length and prefix-hit counters increased, but the token sequences differed. The strict agreement check stayed unchanged. These failures are retained as failures, not zero throughput or successful deployments.</p></div>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Complete serving qualification matrix · 24 attempts, 10 passes, 14 failures"><table id="serving-matrix"><caption>Complete serving qualification matrix · 24 attempts, 10 passes, 14 failures</caption><thead><tr><th scope="col">Recipe</th><th scope="col">Block 1<br>equal tokens</th><th scope="col">Block 1<br>8 GiB</th><th scope="col">Block 2<br>equal tokens</th><th scope="col">Block 2<br>8 GiB</th><th scope="col">Passed</th></tr></thead><tbody>
+<tr><th scope="row">Native · asymmetric stack</th><td><span class="status-pass">Pass</span></td><td><span class="status-pass">Pass</span></td><td><span class="status-pass">Pass</span></td><td><span class="status-pass">Pass</span></td><td>4/4</td></tr>
+<tr><th scope="row">Native · TurboQuant stack</th><td><span class="status-pass">Pass</span></td><td><span class="status-pass">Pass</span></td><td><span class="status-pass">Pass</span></td><td><span class="status-pass">Pass</span></td><td>4/4</td></tr>
+<tr><th scope="row">Fixed K16/V8</th><td><span class="status-pass">Pass</span></td><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-pass">Pass</span></td><td>2/4</td></tr>
+<tr><th scope="row">Symmetric FP8</th><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td>0/4</td></tr>
+<tr><th scope="row">Protected K8/V4</th><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td>0/4</td></tr>
+<tr><th scope="row">TurboQuant 4-bit NC</th><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td><span class="status-limited">Prefix mismatch</span></td><td>0/4</td></tr>
+</tbody></table></div>
+
+<p>Both native controls passed all four trials. Fixed K16/V8 passed two; symmetric FP8 and both TurboQuant presets passed none. The failures are specific to this pinned prefix-cached execution path. They do not isolate a kernel defect, prove semantic corruption, or invalidate the separate fresh-prompt quality scores. Earlier graph/compiled/eager checks passed 12 processes, but did not exercise this prefix-reuse condition. TurboQuant 4-bit also retains its earlier exclusion from primary performance inference after a mixed-batch repeat failure.</p>
+<h3>The surviving K16/V8 timings are descriptive only.</h3>
+<p>Below, each entry shows <strong>native → fixed K16/V8</strong> within the same asymmetric stack, block, trace and budget. The other two K16/V8 trials failed, so these rows are a selected subset. They cannot establish an overall performance gain or rank K16/V8 against TurboQuant.</p>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Selected passing processes only · native → fixed K16/V8"><table id="serving-timings"><caption>Selected passing processes only · native → fixed K16/V8</caption><thead><tr><th scope="col">Budget / surviving block</th><th scope="col">Workload</th><th scope="col">Cohort goodput<br>requests/s</th><th scope="col">p95 first token<br>ms</th><th scope="col">p95 mean time/token<br>ms</th></tr></thead><tbody>
+<tr><th scope="row">Equal tokens · block 1</th><td>8K · healthy</td><td>16.8333 → 16.8333</td><td>194.2 → 224.7</td><td>20.67 → 20.11</td></tr>
+<tr><th scope="row">Equal tokens · block 1</th><td>8K · pressure</td><td>29.9000 → 29.9000</td><td>11827.0 → 7035.0</td><td>24.22 → 20.56</td></tr>
+<tr><th scope="row">Equal tokens · block 1</th><td>32K · healthy</td><td>0.0500 → 0.0500</td><td>1546.5 → 1870.5</td><td>10.23 → 9.80</td></tr>
+<tr><th scope="row">Equal tokens · block 1</th><td>32K · pressure</td><td>0.0583 → 0.0583</td><td>7795.0 → 7051.3</td><td>12.78 → 11.34</td></tr>
+<tr><th scope="row">8 GiB · block 2</th><td>32K · pressure</td><td>0.0500 → 0.0500</td><td>1437.9 → 1722.6</td><td>9.31 → 8.76</td></tr>
+<tr><th scope="row">8 GiB · block 2</th><td>32K · healthy</td><td>0.0167 → 0.0167</td><td>1469.3 → 1750.4</td><td>8.58 → 8.40</td></tr>
+<tr><th scope="row">8 GiB · block 2</th><td>8K · pressure</td><td>32.0333 → 32.4333</td><td>13751.9 → 8168.9</td><td>23.43 → 19.55</td></tr>
+<tr><th scope="row">8 GiB · block 2</th><td>8K · healthy</td><td>15.9667 → 15.9667</td><td>84.8 → 90.5</td><td>19.47 → 20.35</td></tr>
+</tbody></table></div>
+
+<p>At 8K pressure, K16/V8 reduced p95 time to first token in both surviving pairs. Cohort goodput was unchanged in one and about 1.25% higher in the other. Other latency comparisons were mixed. With half its trials rejected, this is a diagnostic observation, not evidence of a reliable serving advantage.</p>
+<p class="scope">A request meets the latency target when its first token arrives within 15 seconds and its mean time per output token is at most 50 ms. “Cohort goodput” counts qualifying completions through the drain period and divides by arrival-window seconds. It is neither sustainable throughput nor correct answers per second. p95 latency is over valid completions; time/token is each request’s mean, not p95 individual token latency.</p>
+<h3>Serving GPU memory was measured too.</h3>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Actual serving memory · same two blocks as the surviving K16/V8 timings"><table id="serving-memory"><caption>Actual serving memory · same two blocks as the surviving K16/V8 timings</caption><thead><tr><th scope="col">Passing process</th><th scope="col">Usable tokens</th><th scope="col">KV GiB</th><th scope="col">Timed allocated<br>peak GiB</th><th scope="col">Timed reserved<br>peak GiB</th><th scope="col">Whole-process<br>GPU peak GiB</th></tr></thead><tbody>
+<tr><th scope="row">Equal tokens · block 1<br>Native · asymmetric stack</th><td>73,728</td><td>10.127</td><td>26.436</td><td>26.678</td><td>27.981</td></tr>
+<tr><th scope="row">Equal tokens · block 1<br>Native · TurboQuant stack</th><td>73,728</td><td>10.127</td><td>25.632</td><td>25.879</td><td>27.188</td></tr>
+<tr><th scope="row">Equal tokens · block 1<br>Fixed K16/V8</th><td>73,728</td><td>7.595</td><td>23.613</td><td>23.826</td><td>25.130</td></tr>
+<tr><th scope="row">8 GiB · block 2<br>Native · asymmetric stack</th><td>58,224</td><td>7.998</td><td>24.324</td><td>24.498</td><td>25.802</td></tr>
+<tr><th scope="row">8 GiB · block 2<br>Native · TurboQuant stack</th><td>58,224</td><td>7.998</td><td>23.503</td><td>23.795</td><td>25.405</td></tr>
+<tr><th scope="row">8 GiB · block 2<br>Fixed K16/V8</th><td>77,648</td><td>7.999</td><td>24.033</td><td>24.211</td><td>25.514</td></tr>
+</tbody></table></div>
+
+<p class="scope">Allocated and reserved peaks are the maximum over the four timed phases. Whole-process peaks include startup. The equal-byte budget rounds down to complete pages, so backing can be slightly below 8 GiB. Failed processes have startup measurements but no qualified timed-memory comparison; their peaks are not mixed into this table.</p>
+<details><summary>Workloads, earlier serving work and remaining analysis</summary>
+<p>The two native load pilots selected 16 requests/s as healthy and 32 as pressure for 8K. For 32K, the corresponding rates were 1/32 and 1/16 request/s. The actual prompt lengths were 8,192 and 31,744 tokens, with forced outputs of 128 and 1,024 tokens. Arrival windows were 30 and 120 seconds. Only four development books supplied the reused prefixes. Prefix caches were cleared before each trace, with no prewarming.</p>
+<p>The native, symmetric and K16/V8 deployments used 16-token pages; the protected TurboQuant deployments required 32-token pages. Equal-capacity comparisons correct for that difference. These are deployment comparisons, not an isolated codec-speed experiment.</p>
+<p>Earlier fresh-prompt serving completed two descriptive blocks (24 processes) with prefix caching and chunked prefill disabled. Some mixed-batch repeat checks failed there too. Passing controlled serial repeats allowed diagnostic measurements, but did not restore the failed primary qualification. Those observations are separate from the prefix-cached experiment above.</p>
+<p>The next serving question is why fresh and cached execution diverge. A useful follow-up isolates cache reload from attention routing and graph/batch numerics, using identical tokens and layouts plus native controls. A corrected path then needs a new matched run with enough independent requests for its declared reliability limit. This experiment does not establish sustained capacity, tail reliability, multi-GPU behavior, or held-out correct-answer goodput.</p>
+</details>
+</section>
+<section id="methods" aria-labelledby="methods-title">
+<p class="eyebrow">Interpretation and reproducibility scope</p>
+<h2 id="methods-title">Point estimates do not certify “no quality loss.”</h2>
+<p>The quality target was to rule out more than a one-percentage-point net accuracy drop and more than 2% of all questions changing from correct to incorrect. The original analysis split its error budget between those targets and adjusted for 12 model/candidate comparisons per endpoint. The resulting one-sided level was 0.025/12.</p>
+<p><strong>HumanEval+ has only 164 independent problems.</strong> Even with no newly incorrect answers, that cannot certify the 2% loss limit at this adjusted level; at least 306 independent problems would be needed in the zero-loss case. Repeating seeds or adding test cases to the same problems does not increase the number of independent problems. Consequently, this study does not award any recipe an all-endpoint quality certificate. Counts and F1 values above describe the measurements; close scores do not prove equivalence.</p>
+<p>GSM8K uses strict answer extraction. MATH500 measures mathematical answers; IFEval measures instruction following; HumanEval+ and MBPP+ measure code correctness. Qasper and MuSiQue use 200 questions each and report mean token F1 as a percentage. The QA questions are document-clustered, not 200 independent documents. Context-loss panels are document-level measurements. Weights and compute remained dense FP16; this is KV-cache quantization, not weight quantization.</p>
+
+<div class="table-wrap" tabindex="0" role="region" aria-label="Pinned model revisions"><table><caption>Pinned model revisions</caption><thead><tr><th scope="col">Model checkpoint</th><th scope="col">Revision</th></tr></thead><tbody>
+<tr><th scope="row">Qwen/Qwen3-8B</th><td><code>b968826d9c46dd6066d109eabc6255188de91218</code></td></tr>
+<tr><th scope="row">Qwen/Qwen2.5-7B-Instruct</th><td><code>a09a35458c702b33eeacc393d103063234e8bc28</code></td></tr>
+<tr><th scope="row">mistralai/Ministral-3-14B-Instruct-2512-BF16</th><td><code>e4cc03482199411cf0051723b3303e2c6a93c8b6</code></td></tr>
+</tbody></table></div>
+
+<details><summary>Runtime revisions and measurement conditions</summary>
+<p>The asymmetric vLLM integration was pinned to <code>e5c8d87fd6bbf9cdedf266d160890599d938abb0</code> with FlashInfer <code>800a550f8b736e49f8cfa136b82bfaf6d9d32711</code>. The original TurboQuant integration was pinned to <code>3de5925216d8aa8baafbd320e946dadb84939b02</code>, with vLLM binary base <code>708fea576178631cc5093e93682367926c84e999</code>. The all-layer extension used <code>d94dcec0619e1ba5cf59003a0f60aa3612664dd5</code>. These are research integrations, not a claim about stock upstream support.</p>
+<p>The measurements used single-GPU CUDA execution in the 80 GiB / SM90 class, tensor parallelism one. The original quality runs used CUDA graphs, a 32,768-token maximum sequence length, eight sequences, 1,024 batched tokens and 64-token cache pages. Longer-context and serving runs have their own capacities and page sizes as described above. The asymmetric runtime used PyTorch 2.11 with CUDA 12.9 and Transformers 5.5.3. Runtime differences remain a reason to retain both native controls.</p>
+<p>This page publishes aggregate analysis and display tables. It is not a complete release of the research integrations or a turnkey reproduction package. The exact revisions identify the tested software; later library or model changes require a new check.</p>
+</details>
+<p><a href="asymmetric-quantization.html">Asymmetric quantization overview →</a> · <a href="kv-compression-frontier.html">Broader compression frontier →</a></p>
+</section>
+</main><footer>knlp · Updated December 7, 2026 (Pacific time). Quality, memory and serving are separate claims.</footer>
+</body></html>
