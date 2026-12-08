@@ -18,7 +18,9 @@ GATHER_CELLS replaces a test's list of page sizes.
 
 GATHER_SEED sets the seed that chooses the scattered pages. Each output
 line carries it. GATHER_SEEDS is a list of seeds for a test that repeats
-its scattered cells, and GATHER_PATTERNS limits the page patterns.
+its scattered cells, and GATHER_PATTERNS names the page patterns of a
+run: contiguous, scattered and clustered. The default is the first two.
+GATHER_CLUSTER_PAGES sets the run length of the clustered pattern.
 """
 
 import json
@@ -42,6 +44,7 @@ TRIALS = int(os.environ.get("GATHER_TRIALS", 5))
 PATTERNS = tuple(os.environ.get("GATHER_PATTERNS", "contiguous,scattered").split(","))
 SEED = int(os.environ.get("GATHER_SEED", 20261124))
 SEEDS = [int(x) for x in os.environ.get("GATHER_SEEDS", str(SEED)).split(",")]
+CLUSTER_PAGES = int(os.environ.get("GATHER_CLUSTER_PAGES", 8))
 SEQ_BYTES = SEQ_TOKENS * TOKEN_BYTES
 
 
@@ -52,11 +55,25 @@ def page_ids(pattern, n_pages, pool_pages, seed=None):
     scattered: the pages are a random sample of the pool in random
     order, as after other sequences have come and gone. The sample
     follows from the seed, GATHER_SEED when none is given.
+    clustered: runs of GATHER_CLUSTER_PAGES adjacent pages. The runs
+    lie at random places of the pool, in random order, and never next
+    to each other, so no two runs join. The last run can be shorter.
     """
     if seed is None:
         seed = SEED
     if pattern == "contiguous":
         return np.arange(n_pages, dtype=np.int64)
+    if pattern == "clustered":
+        run = CLUSTER_PAGES
+        n_runs = -(-n_pages // run)
+        # One free page after each place keeps two runs apart.
+        places = pool_pages // (run + 1)
+        if run < 1 or places < n_runs:
+            raise ValueError("the pool is too small for the clustered pattern")
+        rng = np.random.default_rng(seed)
+        starts = rng.permutation(places)[:n_runs].astype(np.int64) * (run + 1)
+        ids = starts[:, None] + np.arange(run, dtype=np.int64)[None, :]
+        return ids.reshape(-1)[:n_pages]
     if pattern == "scattered":
         rng = np.random.default_rng(seed)
         return rng.permutation(pool_pages)[:n_pages].astype(np.int64)
@@ -69,6 +86,53 @@ def runs(ids):
     if len(ids) == 0:
         return 0
     return int(1 + np.count_nonzero(np.diff(ids) != 1))
+
+
+def run_lengths(ids):
+    """Lengths of the maximal runs of adjacent page numbers, in order."""
+    ids = np.asarray(ids)
+    if len(ids) == 0:
+        return np.zeros(0, dtype=np.int64)
+    cuts = np.flatnonzero(np.diff(ids) != 1) + 1
+    edges = np.concatenate(([0], cuts, [len(ids)]))
+    return np.diff(edges)
+
+
+def spread(counts):
+    """Smallest, median, 95th percentile and largest of weighted values.
+
+    counts maps a value to the number of times it occurs. The quantiles
+    are nearest-rank values, so each one is a value that occurs.
+    """
+    total = sum(counts.values())
+    if not total:
+        return None
+    ordered = sorted(counts.items())
+
+    def rank(q):
+        need = max(1, math.ceil(q * total))
+        seen = 0
+        for value, n in ordered:
+            seen += n
+            if seen >= need:
+                return value
+        return ordered[-1][0]
+
+    return {
+        "min": ordered[0][0],
+        "p50": rank(0.5),
+        "p95": rank(0.95),
+        "max": ordered[-1][0],
+    }
+
+
+def histogram(counts):
+    """Counts by size class: the smallest power of two that holds a size."""
+    out = {}
+    for value, n in counts.items():
+        top = 1 << max(0, int(value) - 1).bit_length()
+        out[top] = out.get(top, 0) + n
+    return {str(k): out[k] for k in sorted(out)}
 
 
 class Times(list):

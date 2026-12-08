@@ -66,7 +66,8 @@ Environment, besides that of gcommon.py:
   GATHER_LMCACHE_CASES   auto,forced_kernel,forced_direct (default: all)
   GATHER_DISPATCH_CELLS  block tokens:chunk tokens for the dispatcher,
                          default 16:256,8:256,4:256,64:256
-  GATHER_SEEDS           seeds of the scattered pages for the dispatcher
+  GATHER_SEEDS           seeds of the scattered and the clustered pages
+                         for the dispatcher
   GATHER_DEVICE          cuda. The value cpu runs the dispatcher with
                          LMCache's CPU context, to test this script's
                          own logic; it gives no copy rate of a GPU.
@@ -899,7 +900,7 @@ def dispatcher(block_tokens, chunk_tokens, mods, probe, cases):
     cell = Cell(block_tokens, chunk_tokens, mods, probe)
     try:
         for pattern in G.PATTERNS:
-            seeds = G.SEEDS if pattern == "scattered" else G.SEEDS[:1]
+            seeds = G.SEEDS if pattern != "contiguous" else G.SEEDS[:1]
             for seed in seeds:
                 run_pattern(cell, pattern, seed, cases)
     finally:
