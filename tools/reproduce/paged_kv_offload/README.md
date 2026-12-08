@@ -384,6 +384,13 @@ one restore in the variables that
 [`overlap_side_load_stub.py`](overlap_side_load_stub.py) documents,
 and writes one JSON line per restore. The stub moves no data; it
 stands in for a real transport in tests.
+[`overlap_side_native.py`](overlap_side_native.py) is a real one: it
+runs the paced mode of the
+[d-paged-bench native replay](../../d-paged-bench/README.md), which can
+read from a file straight into a DMA-BUF in GPU memory, and writes the
+same lines. It takes the binary, its source file and its options from
+`DPB_NATIVE`, `DPB_SOURCE_FILE` and `DPB_ARGS`. That replay serves one
+restore at a time and checks the bytes of the first and the last one.
 
 [`overlap_tab.py`](overlap_tab.py) makes one row per window. A
 request counts toward goodput when its first token came within 1 s
