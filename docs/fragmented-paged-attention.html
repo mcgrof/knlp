@@ -238,12 +238,18 @@ prompts produced the first token in 0.17–0.23 seconds. Recomputing those
 prompts took 0.72–0.75 seconds.</strong> The differences under load
 came from how engines grouped transfers, kept reads and copies in flight,
 and made host memory available for incoming restores.</p>
-<p>Our conclusion: <strong>GPU allocation size and storage I/O size
-should be separate decisions.</strong> Batching copies, using a GPU
-kernel, and allocating contiguous blocks each have costs. We are
-evaluating where those costs appear as the workload grows. The results
-here cover Qwen3-4B on one GPU per host; they establish no overall
-engine ranking. <a href="#setup">Test scope and configurations →</a></p>
+<p><strong>These measurements do not establish a winner across models
+or GPUs.</strong> They cover Qwen3-4B on one GPU per host. They do show
+why GPU allocation size and storage I/O size need separate controls:
+batching reduces submission work, gather/scatter moves that work onto
+the GPU, and larger blocks trade fewer ranges for more bytes.
+<a href="#setup">Test scope and configurations →</a></p>
+<p>We built <a href="d-paged-bench.html"><strong>d-paged-bench</strong></a>
+to test those tradeoffs beyond this serving setup. It checks real bytes
+in CPU/file replays and separately projects larger workloads. The first
+small replay already shows a crossover: coarse blocks lose with a warm
+filesystem cache but win with direct file I/O, despite reading 10.1×
+more bytes. That is a result about this replay, not an engine ranking.</p>
 </div>
 <figure class="paging-ab" id="paging-comparison">
 <figcaption><strong>Same requests, same KV data. Different allocation.</strong>
@@ -2532,6 +2538,14 @@ listed above.</p>
 
 <section id="reproduce">
 <h2>Reproduce</h2>
+<p><strong>Start without a GPU:</strong>
+<a href="https://github.com/mcgrof/knlp/tree/main/tools/d-paged-bench">d-paged-bench</a>
+provides a native CPU/file replay, a layout planner and a configurable
+restore model. Change context length, selected-page locality, KV bytes
+per token, return timing and host-memory limits. The
+<a href="d-paged-bench.html">charts show the preliminary measurements
+and sensitivity sweeps</a>, with measured and assumed costs kept separate.
+Use actual GPU copy measurements to calibrate a hardware projection.</p>
 <p>The benchmark harness is in
 <a href="https://github.com/mcgrof/knlp/tree/main/tools/reproduce/paged_kv_offload">tools/reproduce/paged_kv_offload</a>.
 Its <a href="https://github.com/mcgrof/knlp/blob/main/tools/reproduce/paged_kv_offload/README.md">README</a>

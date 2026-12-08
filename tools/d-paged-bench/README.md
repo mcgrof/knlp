@@ -1,0 +1,246 @@
+# d-paged-bench
+
+`d-paged-bench` tests the cost of moving fragmented KV state without
+running a language model. It replays the same selected data through three
+transfer strategies, checks every useful byte, and models how the costs
+change with context length, locality, return timing and memory pressure.
+
+The three strategies are batched descriptors, gather/scatter, and
+contiguous blocks. vLLM, SGLang and MAX motivate the comparison, but this
+is **not an implementation or ranking of those engines**. Real engines
+combine these techniques and choose their storage backends independently.
+
+A GPU is unnecessary for counting transfer amplification, testing host
+buffer limits or measuring CPU and regular-file I/O. A GPU is necessary
+to measure CUDA/HIP submission, GPU gather/scatter, PCIe transfers and
+interference with inference. Keep those two claims separate.
+
+## Run it
+
+Python 3.10+ runs the projection model and produces a self-contained HTML
+report. The native replay needs Linux or another POSIX system and a C++17
+compiler. No model, accelerator, credentials or third-party Python
+packages are required to run the benchmark.
+
+```sh
+cd tools/d-paged-bench
+python3 d_paged_bench.py presets
+python3 d_paged_bench.py run --preset sparse-random --out /tmp/dpaged-one
+python3 d_paged_bench.py suite --out /tmp/dpaged-suite
+python3 -m unittest discover -s . -p 'test_*.py'
+```
+
+Output directories must be new. Each run saves `suite.json` with all
+resolved parameters, source hashes and per-event results, plus
+`report.html` with selectable charts. Keep captured results outside the
+source checkout. The suite is a declared sensitivity grid, not a sample
+of production traffic.
+
+Use `--summary-only` with `run` or `suite` to omit per-event output while
+retaining every resolved input and aggregate metric. This keeps large
+synthetic sweeps small; use the default output when debugging individual
+returns. For example, 10,000 million-token sessions need no payload
+allocation with `--summary-only --preset long-context
+--set workload.sessions=10000 --set workload.turns=1` and the default
+disabled host cache. The simulator still allocates event and bookkeeping
+records. Cache-enabled runs track individual stored objects and have a
+separate safety limit.
+
+Build the native replay, then compare dense and scattered access:
+
+```sh
+python3 d_paged_bench.py build-native --output /tmp/d-paged-native
+/tmp/d-paged-native --memory --bytes 16777216 --iterations 5 \
+    --active-fraction 0.0625 > /tmp/dpaged-memory.json
+/tmp/d-paged-native --directory /mnt/test-volume --bytes 16777216 \
+    --fragment-bytes 4096 --block-bytes 65536 --iterations 5 \
+    --active-fraction 0.0625 --selection random > /tmp/dpaged-warm.json
+/tmp/d-paged-native --directory /mnt/test-volume --bytes 16777216 \
+    --fragment-bytes 4096 --block-bytes 65536 --iterations 5 \
+    --active-fraction 0.0625 --selection random --direct > /tmp/dpaged-direct.json
+python3 d_paged_bench.py report --input /tmp/dpaged-suite/suite.json \
+    --native /tmp/dpaged-warm.json --native /tmp/dpaged-direct.json \
+    --out /tmp/dpaged-report.html
+```
+
+`--directory` names a directory, never a raw device. The replay creates
+its own exclusive temporary file and removes it. It does not overwrite
+an existing file. Default buffered reads measure a warm page-cache path.
+`--direct` requests aligned `O_DIRECT` and fails if unsupported; it does
+not silently switch back to buffered reads. It rejects known RAM-backed
+filesystems. `--drop-cache-hint` is an advisory eviction request, not proof
+of a cold device. A regular file with direct I/O still does not establish
+that the backing device is NVMe or that its controller cache is cold.
+
+The native replay is synchronous, with one read outstanding. It reports
+POSIX syscall counts, not device command counts. Raising queue depth is
+a projection-model experiment until an asynchronous backend is added or
+the existing instrumented offload harness is used.
+
+## What each path does
+
+| Strategy | Native CPU/file replay | Projection model |
+|---|---|---|
+| 1. Batched descriptors | `preadv` reads contiguous source runs into scattered host buffers. Long lists split at the platform iovec limit. | Small GPU pages; CPU cost per descriptor and per batch, followed by link traffic. |
+| 2. Gather/scatter | `pread` reads into a staging buffer, then CPU copies scatter useful fragments. Memory mode performs the same extra copy. | Small pages; configurable direct kernel transfer or staged GPU gather/scatter with local copy traffic. |
+| 3. Contiguous blocks | Read every coarse block touched by the selected fragments; preserve its contiguous destination layout. | All layers of a token block form one range. Fewer descriptors can cost extra bytes and tail allocation. |
+
+All native paths use the same source data, selected useful fragments
+and maximum bytes per read. Physical destination order is shuffled for
+the fragmented paths. A seeded random selection and a clustered
+selection hold the useful-byte count fixed while changing locality.
+Descriptor construction, staging and data movement are timed. Setup,
+buffer clearing and full useful-byte verification are outside timing.
+There is one warmup per path; timed path order rotates between repeats.
+The staged CPU path is **not a GPU-kernel timing estimate**.
+
+Native JSON contains every timed sample, wall and CPU medians, min/max,
+bytes read, read amplification, syscall and descriptor counts, staging
+allocation and correctness status. Five repeats are useful for a smoke
+test; they do not support a production tail-latency claim. Dataset sizes
+are bounded to 2 GiB in this initial native implementation to limit
+accidental host-memory exhaustion; concurrent device saturation belongs
+in the follow-up validation.
+
+## Model geometry and controlled sweeps
+
+The dense geometry is
+
+`layers * (KV heads / tensor parallelism) * head dimension * (K bytes + V bytes)`
+
+bytes per token per rank. `geometry.kv_bytes_per_token` overrides this
+formula for compressed or latent state. `geometry.bounded_state_bytes`
+adds fixed state per session, useful for a local-window component. These
+are byte budgets, not an implementation of a model's attention kernel.
+Tensor parallelism changes per-rank geometry; the model does not simulate
+collectives or claim a multi-GPU result.
+The byte override changes size only; `geometry.layers` still controls
+the assumed per-page segment count. Set both for a different layout.
+
+`layout.storage_mode=normalized` holds storage-object size independent of
+GPU pages. `coupled` ties the stored unit to each path's allocation unit.
+Run both. Otherwise a storage-object improvement can be misreported as a
+copy-kernel improvement. The contiguous path still needs whole contiguous
+blocks; grouping them into larger storage objects can add further reads.
+
+```sh
+python3 d_paged_bench.py run --preset long-context \
+    --set workload.sessions=128 \
+    --set workload.initial_context_tokens=1048576 \
+    --set geometry.kv_bytes_per_token=890 \
+    --set workload.active_fraction=0.1 \
+    --set workload.selection=clustered \
+    --set layout.storage_mode=normalized \
+    --set layout.storage_object_tokens=256 \
+    --set cache.staging_bytes=8589934592 \
+    --out /tmp/dpaged-custom
+```
+
+The 890-byte setting illustrates a published compact persistent-state
+size, not all of that model's live KV, local-window replay cost or serving
+behavior. `active_fraction` means pages explicitly selected for this
+restore. Sparse attention does not by itself authorize discarding the
+unselected state. Unknown future selections may require keeping it all
+recoverable.
+
+`--config` accepts a JSON patch; `--set section.key=value` applies last.
+Unknown fields fail. The built-in suite varies context, sessions, queue
+depth, per-descriptor cost, kernel bandwidth, host-cache capacity and
+access locality. Other independent axes are configurable for agent runs.
+The suite fixes each sweep's listed axis values after applying overrides;
+use separate `run` commands for a completely custom grid.
+
+## Queue and cache model
+
+`model.py` schedules three shared fluid servers in order: storage,
+descriptor submission and copying. Storage service demand is the larger of
+`read_bytes / storage_bandwidth` and
+`ceil(modeled_commands / queue_depth) * command_latency`. The same storage
+bandwidth is shared across requests; it is not multiplied by queue depth.
+This is a service-demand approximation, not a simulated NVMe controller.
+It cannot recover controller scheduling, filesystem effects or device
+latency tails from a single bandwidth and latency pair.
+
+A restore proceeds through the resources in order. Different restores
+can overlap; chunks within one restore do not pipeline in this model.
+The native replay and the projection model therefore have different
+purposes and should not be combined into one throughput ranking.
+
+Finite staging memory and a maximum in-flight count gate admission.
+Requests larger than the pool are rejected and reported, rather than
+quietly assigned zero time or an unlimited buffer. Host-cache retention
+has a separate byte budget. Cache hits come from identity, reuse order
+and capacity; a provider's billed prompt-cache percentage is never
+injected as the probability of a physical storage hit.
+
+The trace generator keeps initial context, generated output, tool-result
+growth, tool waits and user waits separate. Arrivals are open loop:
+modeled delays do not slow future generated arrivals. Mutation changes
+prefix identity; compaction also reduces context length. These are
+synthetic scenarios, not distributions reconstructed from marginal paper
+statistics. A positive prefetch-notice setting assumes advance knowledge
+of a return; the default is zero. Total idle time is not a prediction of
+when a user or tool will return.
+
+The simulator models **restores only**. Store writes, write amplification,
+durability, expiry, speculative-work waste, shared prefixes between
+different sessions, recomputation of invalidated state and GPU inference
+contention remain outside this model. A mutation scenario tests host-cache
+identity and restores from a pre-existing backing store; it does not
+model creating the replacement KV. A short projected restore cannot
+establish that a complete offload/restore cycle fits inside a tool wait.
+
+Default costs are editable assumptions. The 0.25 µs descriptor cost and
+26 GB/s transfer rate are starting points from the
+[single-host offload study](https://knlp.io/fragmented-paged-attention.html#copy).
+They are not portable hardware constants. Kernel launch cost, local
+bandwidth and storage parameters need calibration. Include zero-cost
+and slower/faster-kernel controls before interpreting an apparent win.
+
+## Why these workload axes
+
+The source review is dated 8 December 2026. The presets combine published
+anchors with explicitly synthetic choices; none is a population-weighted
+traffic forecast.
+
+| Evidence | What it supports; what it does not |
+|---|---|
+| [OpenRouter, October recap](https://openrouter.ai/data/october-2026?trk=public_post_comment-text): agentic keys account for 76% of tokens. | Repeated sessions matter. This is token share, not request share, and classification itself uses cache and input/output signals. |
+| [OpenRouter, Cache is Crucial](https://openrouter.ai/data/newsletter/cache-is-crucial): September agentic output plus reasoning is about 1%; cached prompts just under 90% of total tokens. | An input/output aggregate does exist beyond the public rankings feed. It does not reveal per-request lengths or which cache tier served a hit. |
+| [Context demand](https://kvcache.io/context-demand.html): the 1M bucket's traffic ratio rose from 17.2% to 59.4%, January to September. | Include million-token stress cases. Undocumented bucket boundaries and repeated input-plus-output counting do not establish that a typical request is one million tokens. |
+| [Attention trends](https://kvcache.io/attention-trends.html): sparse/selected attention is the largest identified share in the October 6 snapshot. | Test access locality and density separately from retained bytes. Over a third of traffic has unresolved styles. |
+| [FreeInference tool-gap analysis](https://knlp.io/kmesh.html#outlook): median gaps 3.5 s and 1.6 s in two released weeks. | Short tool-gap cases. The 69–75% figure weights result tokens arriving after at least 1 s; it is not session time. |
+| [Copilot v2](https://arxiv.org/html/2608.00101v2): KV idle p50/p95 is 1.2/38 s within turns, 160/4,431 s across turns. | Separate tool loops and user resumes. A lognormal fitted to two quantiles is a sensitivity model, not the released trace. In this population user idle dominates median multi-turn session time. |
+| [M365 residency v1](https://arxiv.org/pdf/2610.22863v1): 90.9% of multi-call Research sessions have a context reduction. | Test compaction and identity changes. That percentage is not a per-call compaction probability. |
+| [OpenRouter's controlled prefix experiment](https://openrouter.ai/blog/tutorials/reduce-token-usage-ai-agents/): changing one first-line timestamp moved cached input from 95% to zero at unchanged input volume. | Invalidation can matter more than input length alone. This is a controlled replay on one model, not a production frequency. |
+| [DeepSeek V4.1 Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash) reports 890 global-KV bytes/token; [MiMo V2.5 Pro](https://huggingface.co/XiaomiMiMo/MiMo-V2.5-Pro) mixes bounded local and growing global state. | Sweep bytes/token and bounded state separately. Context growth alone cannot predict storage demand. |
+
+For a tool-heavy control, [Sutradhara v3](https://arxiv.org/html/2601.12967v3)
+reports tool execution consuming 32%, 61% and 85% of final-answer response
+time at the median, p90 and p99. That metric includes intermediate model
+calls; it is not per-call time to first token or an entire session.
+Keep this workload separate from the Copilot user-idle distribution.
+
+## Replaying other traces
+
+Export a seeded synthetic trace before substituting measured events:
+
+```sh
+python3 d_paged_bench.py trace --preset fast-tools --out /tmp/returns.jsonl
+python3 d_paged_bench.py run --preset fast-tools \
+    --trace /tmp/returns.jsonl --out /tmp/dpaged-replayed
+```
+
+Use the emitted field names and schema documented in `make_trace`.
+Supply logical session and representation identities, not prompt text.
+Preserve input, output and tool-result counts separately when adapting
+traces. A provider-cache counter is not a physical host-cache result.
+The suite records the trace hash. Keep original trace versions and
+tokenizer differences with any externally reported results.
+
+Before drawing hardware conclusions, calibrate on held-out transfer sizes
+and validate prediction error against the actual copy APIs and storage
+path. The existing
+[paged KV harness](../reproduce/paged_kv_offload/README.md) supplies GPU copy,
+serving and device-tracing tests. Preserve failures and rejected cells.
+Do not choose a winning strategy by fixing its unknown costs in its favor.
