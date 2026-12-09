@@ -89,6 +89,19 @@ Those sizes are observations from two drives, not universal thresholds.
 Submission depth, read/copy overlap and host-memory admission each changed
 restore latency without changing the attention layout.</p>
 <p>
+On a busy GPU the copy mechanism mattered less than where the engine
+puts the restore. With 32 streams decoding, a returning 10,000-token
+conversation cost the streams 40 to 58% of their throughput with its KV
+still on the GPU, and 57 to 58% with a restore from host memory. The
+transfer by itself took 1 to 3%. SGLang's copy kernel and its batched
+driver copy cost the streams the same, because both run inside a prefill
+batch that the decode batch waits for. LMCache's copy in a second process
+did not slow the streams, and the returning request waited longer for its
+first token. A restore path is therefore judged by what it holds while it
+runs and by the admission of its staging memory, more than by its copy
+rate. The <a href="fragmented-paged-attention-lmcache-mp.html#measured-overlap">overlap test</a>
+has the numbers and their limits.</p>
+<p>
 A host tier has two competing jobs: reserve space for incoming restores
 and retain data that is likely to be reused. Staging-only mode solved
 the allocation failures but increased reads when shared prefixes no
