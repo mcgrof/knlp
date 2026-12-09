@@ -176,6 +176,10 @@ def main():
         "query": first["query"],
     }
     res = json.loads(json.dumps(res, default=str))
+    # the result of the harness lists the kept cells of every request: tens of
+    # megabytes for one record.  The positions files hold them already.
+    for key in ("per_query_manifests", "per_query_selected", "block_survival"):
+        res.pop(key, None)
     (out / "result.json").write_text(
         json.dumps({"store": store, "harness": res}, indent=1)
     )
