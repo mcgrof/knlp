@@ -69,7 +69,8 @@ it does not disable per-layer host-to-GPU overlap. The
 <a href="https://github.com/mcgrof/knlp/blob/521b162836a23cd1c0c0156bebd80d507e35d7dd/tools/reproduce/paged_kv_offload/gather/bench_sglang.py#L120-L150">SGLang copy microbenchmark</a>
 uses the real host-pool transfer methods and dedicated streams, but times
 completed copies without concurrent inference. It therefore does not
-measure the serving benefit of that overlap.</p>
+measure the serving benefit of that overlap; the
+<a href="#measured-overlap">serving test below</a> does.</p>
 <div class="scroll"><table>
 <caption>Completion boundaries in the inspected versions; capability is not a measured speedup</caption>
 <thead><tr><th scope="col">Boundary</th><th scope="col">LMCache 0.5.8 MP with vLLM 0.33.0</th><th scope="col">SGLang 0.5.23 hierarchical cache</th></tr></thead>

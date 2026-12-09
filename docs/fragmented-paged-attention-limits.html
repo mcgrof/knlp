@@ -16,7 +16,7 @@
 <div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 17 / 17</p></div>
 <section id="limits">
 <h1>Limits</h1>
-<p class="note"><strong>Copy and overlap limits:</strong> the kernel-only LMCache microbenchmark does not measure its size-based dispatcher or MP scheduling. The serving tests include MP, but have no matched MP-on/off baseline or GPU timeline that isolates overlap gains.</p>
+<p class="note"><strong>Copy and overlap limits:</strong> the kernel-only LMCache microbenchmark does not measure its size-based dispatcher or MP scheduling; a <a href="fragmented-paged-attention-copy.html#lmcache-dispatcher">later test</a> calls the dispatcher itself. The overlap of a restore with other requests is measured in a <a href="fragmented-paged-attention-lmcache-mp.html#measured-overlap">serving test</a> with engine spans and a serialized control. That test has one host, one GPU, one model, synthetic loads and one 20 s window for each cell. The serving tests have no matched MP-on/off baseline, and SGLang's default layout from the drive is not measured under load.</p>
 <ul>
 <li>One model, one GPU per host and consumer NVMe drives. We did not test
   multiple GPUs, a faster GPU link, enterprise drives, arrays or a
