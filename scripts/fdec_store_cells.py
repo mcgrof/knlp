@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import os
 import sys
@@ -81,6 +82,15 @@ def cell_name(bricks):
     return "+".join(bricks) if bricks else "none"
 
 
+def data_hash(args):
+    """SHA-256 of the benchmark file.  With ``--data-sha256`` a file with
+    another hash is refused, so two runs read the same questions."""
+    digest = hashlib.sha256(Path(args.data).read_bytes()).hexdigest()
+    want = args.data_sha256
+    assert not want or digest == want, f"{args.data}: SHA-256 is {digest}"
+    return digest
+
+
 def peak_gib():
     if not torch.cuda.is_available():
         return 0.0
@@ -107,6 +117,7 @@ def cmd_cut(args):
     from research.kv_compactor import panel as P
 
     bricks = parse_bricks(args.bricks)
+    digest = data_hash(args)
     P.load_reader = lambda name, revision, device: load_with_bricks(args, bricks)
     layers = args.layers
     if not layers:
@@ -145,6 +156,7 @@ def cmd_cut(args):
         "w8_group": args.w8_group,
         "kv_scale": args.kv_scale,
         "layers": layers,
+        "data_sha256": digest,
         "seconds": round(time.time() - t0, 1),
         "torch": torch.__version__,
         "peak_gib": round(peak_gib(), 2),
@@ -176,6 +188,7 @@ def cmd_read(args):
 
     ev = P.ev
     bricks = parse_bricks(args.bricks)
+    digest = data_hash(args)
     torch.set_grad_enabled(False)
     t0 = time.time()
     tok, model, _ = load_with_bricks(args, bricks)
@@ -285,6 +298,7 @@ def cmd_read(args):
         "attention": "float32 scores, softmax and value sum",
         "read": "option with the highest mean log-probability, thinking off",
         "patients": args.patients.split(),
+        "data_sha256": digest,
         "stores": {
             name: {
                 "path": str(path),
@@ -507,6 +521,7 @@ def main():
         p.add_argument("--model", required=True)
         p.add_argument("--revision", required=True)
         p.add_argument("--data", required=True, help="LongHealth benchmark_v5.json")
+        p.add_argument("--data-sha256", default="", help="refuse another file")
         p.add_argument("--patients", required=True)
         p.add_argument("--max-q", type=int, default=20)
         p.add_argument("--device", default="cuda")
