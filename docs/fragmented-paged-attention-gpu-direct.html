@@ -190,6 +190,38 @@ step much faster than the tested batched driver copy, which fell to
 2.7 GB/s for 4 KiB segments. LMCache and SGLang already have GPU staging
 steps. The tested vLLM native offload path uses per-layer pages without
 such a GPU staging step and routes storage transfers through host memory.</p>
+<h2 id="host-stage-cost">The same transfer through host memory</h2>
+<p>The engines read KV into host memory and then copy it to the GPU. A separate test measured that second hop by itself. The native replay of <a href="d-paged-bench.html">d-paged-bench</a> moved one conversation of the serving tests (1.37 GiB) over three routes in one job on the serving host, whose GPU is a 24 GiB NVIDIA GPU on a PCIe 4.0 x16 link. The first route reads into pinned host memory and then moves the bytes to GPU memory with driver copies. The second reads straight into GPU memory through a DMA-BUF. The third stops in host memory. The source was an XFS file on the NVMe drive, read with direct I/O in reads of 4 MiB, 16 in flight. In the first route the copies start after the last read, which is the order of the engines today, and the time ends when the driver reports the copies done. The host memory was pinned before the timing. An exporter outside this repository supplied the DMA-BUF of this GPU.</p>
+<div class="scroll"><table>
+<caption>One conversation of 1.37 GiB from an NVMe file to GPU memory, by route: median of 10 repetitions</caption>
+<thead>
+<tr>
+<th scope="col">Route</th><th scope="col">Time</th><th scope="col">Useful rate</th><th scope="col">CPU time</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>Host memory, then driver copies to the GPU</td><td>155 ms</td><td>8.8 GiB/s</td><td>60.5 ms</td></tr>
+<tr><td>Straight into GPU memory</td><td>100 ms</td><td>13.7 GiB/s</td><td>2.1 ms</td></tr>
+<tr><td>Host memory only, nothing reaches the GPU</td><td>99.7 ms</td><td>13.8 GiB/s</td><td>5.0 ms</td></tr>
+</tbody>
+</table></div>
+<p><em>Time</em> is the wall time of one conversation. <em>Useful rate</em> is 1.37 GiB divided by that time. <em>CPU time</em> is the CPU time of the reading process for one conversation.</p>
+<p>The route through host memory took 1.55 times as long as the reads straight into GPU memory. The reads took the same 100 ms into either memory. The driver copies added 55 ms, which is 26.6 GB/s, and the two times add up to the total. The thread that waited for the copies also used a CPU core for those 55 ms; the replay keeps the driver's default way to wait. With 64 reads in flight the ratio was 1.64.</p>
+<div class="scroll"><table>
+<caption>Driver copies from pinned host memory to GPU memory, by the size of each copy</caption>
+<thead>
+<tr>
+<th scope="col">One copy for each</th><th scope="col">Bytes moved</th><th scope="col">Copies</th><th scope="col">Time</th><th scope="col">Rate</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>4 MiB read</td><td>1.37 GiB</td><td>351</td><td>55.4 ms</td><td>26.6 GB/s</td></tr>
+<tr><td>64 KiB piece: one layer of a 16-token page</td><td>1.37 GiB</td><td>22,464</td><td>90.0 ms</td><td>16.4 GB/s</td></tr>
+<tr><td>4 KiB piece: one layer of a 1-token page</td><td>16 MiB</td><td>4,096</td><td>6.4 ms</td><td>2.6 GB/s</td></tr>
+</tbody>
+</table></div>
+<p>A driver copy cost about 1.5 microseconds for each call, plus its bytes at 26 GB/s. So the second hop is cheap only for large pieces. For 4 KiB pieces the copies alone took 6.4 ms for 16 MiB, against 1.2 ms for block reads straight into GPU memory. The engines avoid that cost with a gather kernel or with larger pieces; the <a href="fragmented-paged-attention-copy.html">copy tests</a> measure both. This replay route has driver copies only.</p>
+<p>The test has one stream, one GPU and one drive that reads 14.7 GB/s. It does not copy while it reads. An engine that copies each block while it reads the next could hide part of the 55 ms while the drive is slower than the link. It would still hold the pinned host buffer and spend the CPU time. That pipeline was not built or measured.</p>
 <h2 id="beside-inference">Beside a running engine</h2>
 <p>The tests above ran with no inference on the GPU. A further test ran this path beside an engine on the serving host, whose GPU is a 24 GiB NVIDIA GPU. SGLang 0.5.23 served a decode load: 32 streams that generate tokens all the time. Beside it, a second process restored conversations of 1.37 GiB from an XFS file on the NVMe drive at a set rate, straight into memory of the same GPU through a DMA-BUF that io_uring registered. The engine did not use these bytes and no request waited for them. So the test measures what the transport takes from inference, not a complete restore. An exporter outside this repository supplied the DMA-BUF of this GPU. The <a href="https://github.com/mcgrof/knlp/blob/3b5dad5b2dad87e98f233a8ac12401fbe1c595c1/tools/reproduce/paged_kv_offload/README.md#inference-beside-restores">overlap harness</a> runs the reads as a side load: <a href="https://github.com/mcgrof/knlp/blob/3b5dad5b2dad87e98f233a8ac12401fbe1c595c1/tools/reproduce/paged_kv_offload/overlap_side_native.py">a wrapper</a> paces the native replay of <a href="d-paged-bench.html">d-paged-bench</a>.</p>
 <div class="scroll"><table>
