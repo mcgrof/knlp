@@ -1,62 +1,71 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Auto Research — from paper queue to useful evidence | knlp</title>
-  <meta name="description" content="How knlp connects the AI Post Transformers paper queue, scoped Chores assistance and CPU-first experiments. The first use case: Prefix Integrity Analysis of SnapStream and HiSparse.">
-  <link rel="canonical" href="https://knlp.io/auto-research.html">
-  <link rel="stylesheet" href="assets/knlp.css">
-  <link rel="stylesheet" href="assets/auto-research.css">
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Automatic research, explained with small reads | knlp</title>
+<meta name="description" content="Learn what an MCP server is through simple storage queries, then build a paper and ecosystem research loop with Kconfig, optional Chores, Codex or Claude, and measured evidence.">
+<link rel="canonical" href="https://knlp.io/auto-research.html">
+<link rel="stylesheet" href="assets/knlp.css"><link rel="stylesheet" href="assets/auto-research.css"><link rel="stylesheet" href="assets/small-reads.css">
+<script src="assets/small-reads.js" defer></script>
 </head>
 <body class="site-page">
-  <a class="site-skip" href="#main">Skip to content</a>
-  <header class="site-nav">
-    <a class="site-brand" href="index.html" aria-label="knlp home">knlp</a>
-    <nav class="site-nav-links" aria-label="Main navigation"><a href="index.html#ecosystem">AI Ecosystem</a><a href="index.html#research">AI R&amp;D</a><a href="concepts.html">Concepts</a><a href="https://github.com/mcgrof/knlp">GitHub ↗</a></nav>
-  </header>
-  <main id="main" class="site-wrap auto-research">
-    <section class="site-hero" aria-labelledby="intro-title">
-      <p class="site-eyebrow">AI R&amp;D · research automation</p>
-      <h1 id="intro-title">From paper queue<br><span class="site-gradient">to useful evidence.</span></h1>
-      <p class="site-lead">AI Auto Research connects a stream of new papers with scoped agent work and reproducible experiments. The goal is to turn relevant ideas into testable questions, then spend compute on the questions that remain.</p>
-      <p class="auto-intro">Our current adaptation combines automated paper discovery, explicitly scoped evaluation and human review. It has already supported two CPU Prefix Integrity Analysis case studies. Chores and AI Post Transformers are components of this pipeline.</p>
-      <div class="site-actions"><a class="site-button primary" href="#pipeline">Follow the pipeline ↓</a><a class="site-button" href="#findings">Read the findings ↗</a></div>
-    </section>
-
-    <section id="components" class="site-section research" aria-labelledby="components-title">
-      <div class="site-section-head"><div><span class="site-section-label">Two components, distinct roles</span><h2 id="components-title">A research stream.<br>A way to organize the work.</h2></div><p>The paper queue supplies candidates. Chores gives each evaluation a bounded task, evidence and a review path.</p></div>
-      <div class="auto-components">
-        <article class="site-card">
-          <div class="site-card-kicker">Discovery · primary sources</div>
-          <h3><a href="https://podcast.do-not-panic.com/">AI Post Transformers</a></h3>
-          <p>The podcast&rsquo;s public paper queue collects candidates for future episodes. We reuse that research stream to find papers relevant to active knlp questions, including adaptive KV-cache compression and sparse attention.</p>
-          <p>A queue match starts an investigation. The evaluator reads the primary paper, identifies the mechanism and checks it against existing results.</p>
-          <div class="site-card-links"><a href="https://podcast.do-not-panic.com/queue.html">Browse the paper queue</a><a href="https://podcast.do-not-panic.com/queue.xml">Queue feed</a><a href="https://podcast.do-not-panic.com/">Podcast</a></div>
-        </article>
-        <article class="site-card">
-          <div class="site-card-kicker">Scoped assistance · review</div>
-          <h3><a href="https://chores.knlp.io/">Chores</a></h3>
-          <p>Chores is a broader framework for small, evidence-producing tasks across security, reliability, research and maintainer work. Our adaptation uses that discipline to organize paper evaluation.</p>
-          <p>Each research task has named inputs, a specific question, an expected result and human review. The result includes the evidence and its limits, so the next person can assess or repeat it.</p>
-          <div class="site-card-links"><a href="https://chores.knlp.io/">Chores design</a><a href="https://chores.knlp.io/#research-adaptation">The PIA adaptation</a></div>
-        </article>
-      </div>
-    </section>
-
-    <section id="pipeline" class="site-section research" aria-labelledby="pipeline-title">
-      <div class="site-section-head"><div><span class="site-section-label">The workflow we use</span><h2 id="pipeline-title">Make the question executable.</h2></div><p>The first application asks whether a transformed KV-cache object remains safe to restore and share across requests.</p></div>
-      <ol class="auto-pipeline">
-        <li><div><h3>Find a relevant paper</h3><p>Use the public queue to identify a candidate against an active research question. Keep the paper link, revision and reason for the match.</p></div></li>
-        <li><div><h3>Read the mechanism</h3><p>Inspect the primary paper and prior evidence. For cache methods, identify what is saved, whether selection depends on the query, and which positions and mutable state must survive restoration.</p></div></li>
-        <li><div><h3>Run the cheapest useful test</h3><p>Model the contract with a deterministic Cartridge-based fixture on a CPU. Hold the prefix fixed, vary the query, repeat the transformation, and check cache identity, block geometry and layout requirements.</p></div></li>
-        <li><div><h3>Review and preserve the result</h3><p>Retain source revisions, inputs, outputs and the verdict. Review a passing contract, a failing contract and a misuse control on their own terms. A useful result can rule out a suspected problem.</p></div></li>
-        <li><div><h3>Escalate the unresolved question</h3><p>Use real KV tensors, a model or a serving stack when the question requires them. Quality, restoration correctness and throughput each need their own matched baseline and measurements.</p></div></li>
-      </ol>
-    </section>
-
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav"><a class="site-brand" href="index.html">knlp</a><nav class="site-nav-links" aria-label="Main navigation"><a href="small-reads-mcp.html">Small reads MCP</a><a href="prefix-integrity-analysis.html">Prefix integrity</a><a href="https://github.com/mcgrof/knlp">GitHub ↗</a></nav></header>
+<main id="main" class="site-wrap sr auto-research">
+<section class="site-hero"><p class="site-eyebrow">A guide for engineers · from one call to a research loop</p><h1>An agent asks.<br><span class="accent">A program measures.</span><br>The evidence decides.</h1><p class="site-lead">An MCP server lets an agent discover and call ordinary software tools. Start with a storage calculation. Then use the same interface to inspect traces, test a hypothesis, and investigate a newly published workflow.</p><p class="intro"><strong>An LLM is not required inside the server.</strong> Our small-reads server runs measurement and analysis code. An optional background Codex or Claude worker can read papers and propose new adapters.</p><div class="site-actions"><a class="site-button primary" href="#first-call">Start with one call ↓</a><a class="site-button" href="small-reads-mcp.html">See the working server ↗</a></div></section>
+<nav class="nav-pills" aria-label="On this page"><a href="#first-call">1. One call</a><a href="#components">2. The parts</a><a href="#measurement">3. Real evidence</a><a href="#pipeline">4. Research loop</a><a href="#kconfig">5. Kconfig</a><a href="#chores">6. Your automation</a><a href="#findings">7. Prefix integrity</a></nav>
+<section id="first-call" class="section"><p class="eyebrow">01 · Begin with something familiar</p><h2>“I needed 64 bytes.<br>The device read 4,096. What is the ratio?”</h2><p>A program can answer that with division. MCP, the <strong>Model Context Protocol</strong>, supplies a standard way for a client to discover that operation, learn its arguments and call it.</p>
+<div class="demo" data-arithmetic><span class="eyebrow">Interactive explanation · supplied numbers</span><div class="controls"><label for="intent-bytes">Application needs</label><select id="intent-bytes"><option value="64">64 bytes</option><option value="256">256 bytes</option><option value="1024">1,024 bytes</option><option value="4096">4,096 bytes</option></select><span class="small">Assume one 4,096-byte device read.</span></div><div class="big-number" data-ratio aria-live="polite">64×</div><p>Device bytes divided by useful application bytes.</p>
+<div class="exchange"><div><span class="eyebrow">Call · calculate_amplification</span><pre><code data-call>{"intent_bytes":64,"device_bytes":4096}</code></pre></div><div><span class="eyebrow">Server result</span><pre><code data-answer>{"amplification":64.0}</code></pre></div></div><p class="small">This browser control illustrates the implemented tool; it does not connect to a server. The numbers are inputs, not measurements. The real tool labels that distinction.</p></div>
+<p>The agent might say, “That is 64× amplification.” The <strong>server returned the number</strong>; the agent supplied the explanation. A script can call the same tool with no LLM involved.</p>
+<details><summary>What actually goes over MCP?</summary><p>The host opens a connection and initializes the session. <code>tools/list</code> discovers names, descriptions and argument schemas. It then sends a <code>tools/call</code> request:</p><pre><code>{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "calculate_amplification",
+    "arguments": {"intent_bytes": 64, "device_bytes": 4096}
+  }
+}</code></pre><p>The MCP SDK packages the returned object as structured content and text content. We use local standard input/output: the server is a process, not necessarily a web service or a separate machine.</p></details>
+</section>
+<section id="components" class="section"><p class="eyebrow">02 · Know which part does what</p><h2>MCP is the interface.<br>The server runs the tool.</h2>
+<div class="table-scroll"><table><thead><tr><th>Part</th><th>In this example</th><th>Does it need an LLM?</th></tr></thead><tbody>
+<tr><td><strong>Host and agent</strong></td><td>The application holding your conversation; an agent chooses a tool and interprets its result.</td><td>The conversational agent does. A scripted host can operate without one.</td></tr>
+<tr><td><strong>MCP client</strong></td><td>The host's protocol connection to the small-reads server.</td><td>No. It sends requests and receives results.</td></tr>
+<tr><td><strong>MCP server</strong></td><td>A Python process exposing named tools and saved evidence.</td><td>No. Calculation and measurement are ordinary code.</td></tr>
+<tr><td><strong>Runner and sensors</strong></td><td>The workload runner, application intent instrumentation and NVMe tracepoint monitor.</td><td>No. These perform the experiment and record observations.</td></tr>
+<tr><td><strong>Optional model worker</strong></td><td>A separately configured Codex or Claude job that reads source and proposes an adapter.</td><td>Yes, when this particular capability is enabled.</td></tr>
+</tbody></table></div><p>An MCP server can call a model internally; the protocol does not prohibit it or require it. Here that is an explicit background-job tool, separate from deterministic analysis.</p>
+</section>
+<section id="measurement" class="section"><p class="eyebrow">03 · Replace supplied numbers with evidence</p><h2>“Did this change reduce storage reads?”</h2><p>This is harder than division. The server needs an application-specific definition of useful work, a capture of file reads, and a trustworthy observation at the device boundary.</p>
+<ol class="steps"><li><div><h3>Discover what can be inspected</h3><p>Call <code>list_workflows()</code>. Generated records can run immediately; DGraphFin and Kumo have import adapters. MUVERA and Memorilla are candidates. Installed execution profiles are listed separately.</p></div></li><li><div><h3>Import a known capture</h3><p>Call <code>import_capture</code> with an operator-registered input ID. The adapter validates and hashes the evidence, defines the denominator and returns a capture ID.</p></div></li><li><div><h3>Ask for the analysis</h3><p><code>analyze_capture</code> reports application, file and device counts separately. Missing device evidence stays unknown. Dropped or incomplete traces cannot establish a device improvement.</p></div></li><li><div><h3>Compare a specific intervention</h3><p><code>compare_captures</code> checks workload identity, returned bytes, memory and cache controls. A lower submitted-byte count alone does not pass a device-benefit claim.</p></div></li></ol>
+<div class="note"><p><strong>The Kumo example:</strong> cold stock submitted 763.91 MB; batch reuse submitted 522.21 MB. Both read 258.57 MB from NVMe. The conclusion is fewer submissions with unchanged device traffic. An agent should preserve that finding, even if it hoped the optimization would save device reads.</p></div>
+<p>DGraphFin teaches a different caution: page-aware sampling can change the useful work and selected neighbors. A storage trace cannot establish unchanged model quality. These lessons become <a class="text-link" href="small-reads-mcp.html#recipes">machine-readable experiment recipes</a>.</p>
+</section>
+<section id="pipeline" class="section"><p class="eyebrow">04 · Now scale the question</p><h2>“A new paper or merged feature appeared.<br>Is it another workflow worth testing?”</h2>
+<div class="cards two"><article class="card"><span class="number">PAPERS QUEUE</span><h3>A new method</h3><p>The <a class="text-link" href="https://podcast.do-not-panic.com/queue.html">AI Post Transformers paper stream</a> supplies a paper URL, version and source evidence. An evaluator asks whether its application has a useful storage question.</p></article><article class="card"><span class="number">ECOSYSTEM QUEUE · PRODUCER PLANNED</span><h3>A new implementation</h3><p>A future repository tracker can supply merged PRs, releases and feature changes from popular AI projects. Keep the repository and exact commit so an evaluator examines what actually changed.</p></article></div>
+<p>Both feed the implemented <code>enqueue_candidate</code> interface. They remain separate queues. Duplicate source/revision/event deliveries are deduplicated; a new revision is a new candidate. The future ecosystem scraper is not implemented by this server.</p>
+<ol class="steps"><li><div><h3>Assess the candidate</h3><p><code>start_candidate_assessment</code> returns a job ID. An installed model worker inspects the paper or source tree and identifies application intent, the storage path, a bounded CPU reproduction and missing evidence. It returns <code>candidate</code>, <code>not_candidate</code> or <code>needs_evidence</code>.</p></div></li><li><div><h3>Propose an adapter</h3><p>A completed positive assessment permits <code>start_workflow_implementation</code>. The worker edits an isolated checkout at a pinned revision and produces a patch, workflow descriptor, measurement contract and test report.</p></div></li><li><div><h3>Qualify it independently</h3><p>Check the patch with a separate runner: known byte counts, complete outputs, warm zero reads, missing-device data, dropped events and incorrect attribution. The server leaves the proposal inactive; the model's own report cannot activate it. An independently qualified orchestration policy can automate promotion.</p></div></li><li><div><h3>Install and run a bounded experiment</h3><p>Merge the qualified adapter and admit a source-pinned execution profile. Choose a recipe, preserve a baseline and intervention, and compare evidence under matched controls. Repeat promising results before escalating.</p></div></li></ol>
+<p class="note"><strong>This is an implemented job interface, not a claim of unattended scientific discovery.</strong> Live model access and host measurement still need installation and qualification. Model-generated assessments remain labeled as assessments; benchmark conclusions must come from recorded experiments.</p>
+<details><summary>What does a background model actually receive?</summary><p>The candidate's source identity, workflow catalog, recipes, capture schema and a task asking it to identify intent and instrumentation. Implementation jobs additionally receive the positive assessment and workflow schema. The model is asked to preserve source citations, write a patch and identify limitations.</p><p>Each job has a timeout, output limits, a saved request and evidence hashes. Calls return promptly; <code>get_job</code> retrieves progress or results. Server restart does not erase a job. Provider credentials, model spending limits and operating-system quotas are configured by the operator.</p></details>
+<details><summary>How does this relate to Paper2Agent?</summary><p><a class="text-link" href="https://github.com/jmiao24/Paper2Agent">Paper2Agent</a> is an example of turning research code into callable MCP tools. In this loop, generated wrappers are proposals. Useful automation also needs a measurement definition, reproducible input, correctness controls and independent tests. A callable tool is not yet a validated research result.</p></details>
+</section>
+<section id="kconfig" class="section"><p class="eyebrow">05 · A benefit of knlp's existing design</p><h2>Kconfig gives the agent<br>a smaller translation problem.</h2><p><strong>Yes: we are exploiting a domain-specific configuration language.</strong> Kconfig already names options, types, defaults, ranges and dependencies. An LLM can inspect that contract instead of guessing how arbitrary command-line flags fit together.</p>
+<div class="exchange"><div><span class="eyebrow">Typed tool arguments</span><pre><code>resolve_config({
+  "workflow_id": "kumo",
+  "parameters": {
+    "seeds": 128,
+    "queue_depth": 8
+  }
+})</code></pre></div><div><span class="eyebrow">Resolved Kconfig excerpt</span><pre><code>CONFIG_KNLP_DISKGRAPH_SEEDS=128
+CONFIG_KNLP_DISKGRAPH_QD=8</code></pre><p class="small">The server saves the full configuration and digest. The existing Makefile consumes these options.</p></div></div>
+<p>The workflow descriptor maps tool parameters to symbols. The server reads real dependencies, rejects invalid or silently adjusted values, and reports parameters that still belong only to a runner. This provides a reusable configuration contract for both people and agents.</p><p class="note"><strong>Kconfig does not infer what a read means.</strong> The adapter must define intent, connect the correct sensors and preserve outputs. The recipe defines the hypothesis and comparison. Kconfig reduces configuration guesswork; it does not turn every repository into a measurable workflow by itself.</p>
+</section>
+<section id="chores" class="section"><p class="eyebrow">06 · Adapt the orchestration to your lab</p><h2>Chores can organize the loop.<br>You can use another scheduler.</h2><div class="cards two"><article class="card"><h3>A small research chore</h3><p>Take one candidate, record its source revision and research question, admit one bounded assessment, and preserve the result. Schedule implementation or experiments only when the required evidence is present.</p><p>Use job IDs and idempotency keys so a reconnect or duplicate queue delivery does not launch a second experiment.</p></article><article class="card"><h3>A deliberate promotion step</h3><p>Separate discovery, agent proposals, independent qualification and installed runners. A colleague can review a patch without a discovery event silently changing the measurement service.</p><p>Share the same service with a custom CI worker, cron-based queue or another agent framework.</p></article></div>
+<p><a class="text-link" href="https://chores.knlp.io/">Chores</a> supplies one approach to scoped tasks and retained evidence. The small-reads MCP server supplies tools and durable jobs, not a complete scheduler. The public <a class="text-link" href="https://github.com/mcgrof/knlp/blob/main/research/small_reads/README.md">installation guide</a> includes operator profiles and the extension contract.</p><p><strong>Research and publication are separate decisions.</strong> A paper or ecosystem event can enter a research queue whether or not it becomes an AI Post Transformers podcast episode. The discovery project does not need a dependency on knlp; a downstream feeder can submit its events.</p>
+</section>
     <section id="findings" class="site-section research" aria-labelledby="findings-title">
-      <div class="site-section-head"><div><span class="site-section-label">The first application</span><h2 id="findings-title">Two PIA case studies.</h2></div><p>Prefix Integrity Analysis (PIA) checks whether a saved cache object keeps the identity and geometry needed for safe reuse. These findings come from CPU contract models.</p></div>
+      <div class="site-section-head"><div><span class="site-section-label">07 · The next example</span><h2 id="findings-title">The same pattern, applied to prefix integrity.</h2></div><p>Prefix Integrity Analysis (PIA) checks whether a saved cache object keeps the identity and geometry needed for safe reuse. These findings come from CPU contract models.</p></div>
       <div class="auto-findings">
         <article class="auto-finding">
           <p class="auto-verdict risk">Prefix-only identity fails</p>
@@ -77,17 +86,7 @@
       <div class="site-actions"><a class="site-button" href="prefix-integrity-analysis.html#chores-paper-queue">Full PIA analysis ↗</a><a class="site-button" href="https://github.com/mcgrof/knlp/blob/main/routing/prefix_integrity/README.md">Use the public harness ↗</a></div>
     </section>
 
-    <section id="cpu-scaling" class="site-section research" aria-labelledby="cpu-title">
-      <div class="site-section-head"><div><span class="site-section-label">Why CPU-first matters</span><h2 id="cpu-title">Scale the screening.<br>Reserve GPUs for model questions.</h2></div><p>More candidate papers should not automatically mean more GPU jobs.</p></div>
-      <div class="auto-prose">
-        <p>Many early failures concern identity and bookkeeping: two queries produce different objects under one key, positions are lost, or a compact layout cannot be restored by an ordinary connector. Small CPU fixtures can expose those problems without loading a model or rerunning prefill.</p>
-        <p>That makes broader screening practical. Each candidate can use small frozen inputs, repeatable checks and a bounded output. The approach can expand across papers, parameters and query cases on ordinary CPU resources while preserving GPU time for questions about actual tensors, logits and serving behavior.</p>
-        <p>The two case studies demonstrate the workflow. They do not measure a large-scale autonomous research system. Our goal is to increase the number of ideas we can examine carefully, with evidence and review at each step.</p>
-      </div>
-    </section>
 
-    <section class="site-resources" aria-labelledby="resources-title"><h2 id="resources-title">Explore the components</h2><nav aria-label="Research components"><a href="https://chores.knlp.io/">Chores ↗</a><a href="https://podcast.do-not-panic.com/">AI Post Transformers ↗</a><a href="https://podcast.do-not-panic.com/queue.html">Paper queue ↗</a><a href="prefix-integrity-analysis.html">PIA ↗</a></nav></section>
-    <footer class="site-footer"><p><a href="index.html#research">← AI R&amp;D</a></p><p>knlp · Kernel-Style Machine Learning</p></footer>
-  </main>
-</body>
-</html>
+<section id="cpu-scaling" class="section"><p class="eyebrow">08 · Spend compute on the unresolved question</p><h2>CPU screens make more ideas testable.</h2><p>Small-read fixtures can verify byte accounting and returned records without a GPU. PIA fixtures can expose cache-identity collisions or broken geometry before model loading. These cheap tests narrow the question.</p><p>Real NVMe experiments still need a qualified storage environment. Retrieval or sampling changes need task-quality evaluation. Prefix integrity under a modeled contract does not establish logit equivalence or production serving performance. Escalate to those tests when the hypothesis requires them.</p><div class="source-list"><a href="https://modelcontextprotocol.io/docs/learn/architecture">MCP architecture ↗</a><a href="https://docs.kernel.org/kbuild/kconfig-language.html">Kconfig language ↗</a><a href="https://github.com/jmiao24/Paper2Agent">Paper2Agent ↗</a><a href="https://chores.knlp.io/">Chores ↗</a><a href="small-reads-mcp.html">Small-reads service ↗</a></div></section>
+<footer class="site-footer"><p><a href="index.html#research">← AI R&amp;D</a></p><p>Updated December 9, 2026 · knlp</p></footer>
+</main></body></html>

@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Small reads MCP — measure what reached storage | knlp</title>
+<meta name="description" content="An MCP server for application intent, file reads and NVMe amplification. Runnable CPU demo, DGraphFin and Kumo adapters, experiment recipes and optional research agents.">
+<link rel="canonical" href="https://knlp.io/small-reads-mcp.html">
+<link rel="stylesheet" href="assets/knlp.css"><link rel="stylesheet" href="assets/small-reads.css">
+<script src="assets/small-reads.js" defer></script>
+</head>
+<body class="site-page">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav"><a class="site-brand" href="index.html">knlp</a><nav class="site-nav-links" aria-label="Main navigation"><a href="auto-research.html">Learn MCP &amp; research</a><a href="kumo.html">Kumo</a><a href="https://github.com/mcgrof/knlp/tree/main/research/small_reads">Source ↗</a></nav></header>
+<main id="main" class="site-wrap sr">
+<section class="site-hero hero-grid">
+<div><p class="site-eyebrow">Storage research · working MCP server</p><h1>Small reads.<br><span class="accent">Evidence at every layer.</span></h1><p class="site-lead">Ask what an AI workflow needed, what it asked files to read, and what actually reached NVMe. Then test a specific way to reduce the extra work.</p><p class="intro"><strong>The key lesson from Kumo:</strong> fewer file-read submissions did not reduce cold NVMe traffic. This server keeps those outcomes separate.</p><div class="site-actions"><a class="site-button primary" href="#try">Run the CPU demo ↓</a><a class="site-button" href="auto-research.html">MCP, explained slowly ↗</a></div></div>
+<aside class="measure-card" aria-label="Generated CPU example"><span class="eyebrow">A runnable example</span><dl><div><dt>Application needs</dt><dd>16 KiB</dd></div><div><dt>Separate page reads request</dt><dd>1 MiB</dd></div><div><dt>Batch reuse requests</dt><dd class="accent">128 KiB</dd></div></dl><p>Identical returned records. Real file reads on generated data. Device bytes remain <strong>unknown</strong> until a device sensor runs.</p></aside>
+</section>
+<nav class="nav-pills" aria-label="On this page"><a href="#layers">Three measurements</a><a href="#kumo">Kumo result</a><a href="#workflows">Workflow support</a><a href="#recipes">Testable solutions</a><a href="#try">Run it</a><a href="#agents">Research agents</a></nav>
+<section id="layers" class="section"><p class="eyebrow">01 · The measurement contract</p><h2>A 64-byte request can cause a 4 KiB read.</h2><p>That would be 64× amplification at the measured device boundary. But a page-cache hit could serve the same request with zero device reads. We need to observe each layer.</p>
+<div class="cards"><article class="card"><span class="number">APPLICATION</span><h3>Useful bytes</h3><p>Which features, graph records or retrieval records did the application need? The adapter defines this boundary and whether repeated requests count again.</p></article><article class="card"><span class="number">FILE INTERFACE</span><h3>Requested bytes</h3><p>What lengths were submitted through file I/O? Keep measured completions separate: a requested read can be short, fail, or extend beyond EOF.</p></article><article class="card"><span class="number">NVMe INTERFACE</span><h3>Device bytes</h3><p>What read commands reached the namespace and belong to the workload? Pair submissions and completions; account for dropped events and attribution.</p></article></div>
+<p class="note"><strong>Unknown is not zero.</strong> A complete warm capture with no reads is zero. No capture is unknown. Host NVMe traffic also does not reveal internal NAND media amplification.</p><p>The collector is <a class="text-link" href="https://github.com/SamsungDS/ebpf-syscall">ebpf-syscall</a>. Its NVMe tracepoint monitor supplies device evidence. Syscall traces alone do not cover all io_uring, mmap, readahead and page-cache behavior.</p>
+</section>
+<section id="kumo" class="section"><p class="eyebrow">02 · A result that prevents a wrong conclusion</p><h2>Kumo: fewer submissions.<br>The same cold device traffic.</h2><p>The archived 512-root audit has the same planner demand in all three views below. Batch reuse reduces submitted file bytes. The warm run demonstrates why file requests and physical reads must remain separate.</p>
+<div class="demo" data-kumo-demo><span class="eyebrow">Archived measurements · not a live benchmark</span><div class="controls" role="group" aria-label="Choose recorded Kumo run"><button type="button" data-kumo="stock" aria-pressed="true">Stock · cold</button><button type="button" data-kumo="reuse" aria-pressed="false">Reuse · cold</button><button type="button" data-kumo="warm" aria-pressed="false">Stock · warm</button></div>
+<div class="bar-row"><span class="bar-label">Planner intent</span><div class="track"><div class="bar" data-bar="intent" style="width:6.651%"></div></div><output data-value="intent">50.81 MB</output></div>
+<div class="bar-row"><span class="bar-label">File submissions</span><div class="track"><div class="bar file" data-bar="file" style="width:100%"></div></div><output data-value="file">763.91 MB</output></div>
+<div class="bar-row"><span class="bar-label">Attributed NVMe</span><div class="track"><div class="bar device" data-bar="device" style="width:33.848%"></div></div><output data-value="device">258.57 MB</output></div>
+<p data-kumo-verdict aria-live="polite"><strong>15.03× file amplification; 5.09× NVMe amplification.</strong> These are two different ratios.</p><p class="small">Shared linear scale, decimal MB. Exact intent: 50,808,962 B. Stock submissions: 763,908,096 B. Reuse submissions: 522,207,232 B. Cold NVMe: 258,572,288 B in both arms; warm stock: 0 B.</p></div>
+<p><strong>Programmatic lesson:</strong> a reuse recipe must measure NVMe bytes, CPU cost, latency and total memory. The operating system may already avoid those device reads. An extra userspace cache can also compete with the page cache. See the <a class="text-link" href="kumo-diskgraph-page-cache.html">full Kumo study and pressure results</a>.</p>
+</section>
+<section id="workflows" class="section"><p class="eyebrow">03 · What exists today</p><h2>Two adapters, a runnable demo,<br>and two candidates to qualify.</h2>
+<div class="table-scroll"><table><thead><tr><th>Workflow</th><th>Available now</th><th>Boundary to respect</th></tr></thead><tbody>
+<tr><td><strong>Generated records</strong><br><span class="badge">Runnable CPU demo</span></td><td>Real file reads; separate reads versus batch page reuse.</td><td>Synthetic workload; no NVMe sensor or model-quality claim.</td></tr>
+<tr><td><strong>DGraphFin</strong><br><span class="badge">Import adapters</span></td><td>Force-SSD summary and ebpf-syscall phase/trace captures.</td><td>Existing intent counts supervised seed feature bytes. Changed sampling needs a quality evaluation.</td></tr>
+<tr><td><strong>Kumo DiskGraph</strong><br><span class="badge">Import adapters</span></td><td>Planner intent, Buffered submissions, extent-attributed NVMe traces and archived receipts.</td><td>Complete capture and qualified file-to-device mapping; record repeated and distinct intent separately.</td></tr>
+<tr><td><strong>MUVERA</strong><br><span class="badge pending">Candidate</span></td><td>Descriptor, source references and record-packing experiment recipe.</td><td>Qualify the Google MUVERA path; legacy approximations and assumed request sizes are insufficient.</td></tr>
+<tr><td><strong>Memorilla</strong><br><span class="badge pending">Candidate</span></td><td>Descriptor and bounded bank-prefetch experiment recipe.</td><td>CPU bank replay can test byte identity. Mapping counters are not device traffic; model quality is separate.</td></tr>
+</tbody></table></div><p>Each real workload also needs an installed execution profile for its environment. The server reports which profiles exist. A candidate cannot run merely because it appears in the catalog.</p></section>
+<section id="recipes" class="section"><p class="eyebrow">04 · Turn experience into an experiment</p><h2>Give the agent a testable recipe.</h2><p>A recipe records when a technique might apply, what to change, what must stay fixed, and what would count as success. It guides investigation without promising a benefit.</p>
+<div class="table-scroll"><table><thead><tr><th>Recipe</th><th>Look for</th><th>Required check</th></tr></thead><tbody>
+<tr><td><code>page_locality</code></td><td>Related immutable records spread across pages; a layout that can change.</td><td>Same logical records and outputs after reordering; held-out queries.</td></tr>
+<tr><td><code>page_aware_batching</code></td><td>Queries that can share page fetches.</td><td>Keep work equal. If neighbors change, evaluate model quality.</td></tr>
+<tr><td><code>batch_page_reuse</code></td><td>Repeated immutable pages within a batch.</td><td>Equal total memory, identical features, actual device savings and CPU/latency cost.</td></tr>
+<tr><td><code>record_packing</code></td><td>Retrieval records whose layout wastes reads.</td><td>Reconstruct complete records, including records larger than a page.</td></tr>
+<tr><td><code>bounded_prefetch</code></td><td>Upcoming bank reads known early enough to overlap.</td><td>Count unused prefetched bytes. Faster latency need not mean fewer reads.</td></tr>
+</tbody></table></div>
+<p><code>recommend_recipes</code> checks prerequisites. <code>plan_experiment</code> saves controls and required evidence. <code>compare_captures</code> rejects unsupported conclusions when workload, cache, memory or output checks are missing.</p><p class="note">The recipes encode lessons from DGraphFin and Kumo. They do not automatically rewrite an arbitrary application's storage engine. The chosen runner or a reviewed patch implements the intervention.</p></section>
+<section id="try" class="section"><p class="eyebrow">05 · From a question to a tool call</p><h2>Start with one division.</h2><p>An MCP server is a program with discoverable, typed operations. This call runs ordinary Python arithmetic. The result does not require an LLM.</p>
+<div class="exchange"><div><span class="eyebrow">Call · calculate_amplification</span><pre><code>{
+  "intent_bytes": 64,
+  "device_bytes": 4096
+}</code></pre></div><div><span class="eyebrow">Returned object</span><pre><code>{
+  "intent_bytes": 64,
+  "device_bytes": 4096,
+  "amplification": 64.0,
+  "evidence_kind":
+    "arithmetic_on_supplied_numbers"
+}</code></pre></div></div>
+<p>Then run the file-read experiment. From a knlp checkout:</p><pre><code>python -m pip install -r research/small_reads/requirements-mcp.txt
+python -m research.small_reads demo
+
+# Local MCP transport; the host launches this process:
+python -m research.small_reads serve</code></pre>
+<p>The demo returns capture IDs, per-layer analysis and a comparison. It reports <code>INCONCLUSIVE</code> for a device-I/O benefit because no device tracer ran. That is the correct result even when submitted file bytes fall eightfold.</p>
+<details><summary>Follow a real capture through the tools</summary><ol class="prose"><li>An operator registers external trace files and optional hashes under an input ID.</li><li>Call <code>import_capture({"input_id":"kumo-stock-cold"})</code>.</li><li>Use the returned capture ID with <code>analyze_capture</code> and <code>recommend_recipes</code>.</li><li>Create a plan; run a baseline and intervention through installed profiles.</li><li>Compare captures, verify evidence, and repeat promising pairs.</li></ol><p>These are compact method examples, not raw JSON-RPC envelopes. The <a class="text-link" href="https://github.com/mcgrof/knlp/blob/main/research/small_reads/README.md">installation guide</a> has exact MCP, CLI and operator examples.</p></details>
+</section>
+<section id="agents" class="section"><p class="eyebrow">06 · Build on the measurement service</p><h2>Optional agents can investigate<br>the next workflow.</h2><div class="cards two"><article class="card"><span class="number">DETERMINISTIC SERVICE</span><h3>Measure and check</h3><p>24 tools expose configuration, captures, recipes, queues and bounded jobs. Results persist across client disconnects and server restarts. CPU analysis needs no model.</p></article><article class="card"><span class="number">OPTIONAL MODEL WORKER</span><h3>Read and propose</h3><p>An installed Codex or Claude profile can inspect a candidate paper or source tree. A second job can produce an adapter patch in an isolated checkout. Its proposal stays inactive pending independent qualification.</p></article></div>
+<p><strong>Kconfig helps with configuration translation.</strong> Its types, defaults and dependencies give the agent an existing vocabulary. The server resolves parameters against real Kconfig and saves the configuration. The adapter still has to define intent and measurement correctly.</p><p class="note"><strong>Current qualification:</strong> local CPU, real stdio protocol and fixture-backed agent tests are implemented. Home deployment, live Codex/Claude calls and new device captures need host qualification. The future ecosystem scraper is an input producer, not part of this server.</p>
+<div class="site-actions"><a class="site-button primary" href="auto-research.html">Walk through automatic research ↗</a><a class="site-button" href="https://github.com/mcgrof/knlp/blob/main/research/small_reads/README.md">Install &amp; extend ↗</a></div></section>
+<footer class="site-footer"><p><a href="index.html#research">← AI R&amp;D</a></p><p>Updated December 9, 2026 · knlp</p></footer>
+</main></body></html>
