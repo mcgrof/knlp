@@ -190,6 +190,27 @@ step much faster than the tested batched driver copy, which fell to
 2.7 GB/s for 4 KiB segments. LMCache and SGLang already have GPU staging
 steps. The tested vLLM native offload path uses per-layer pages without
 such a GPU staging step and routes storage transfers through host memory.</p>
+<h2 id="beside-inference">Beside a running engine</h2>
+<p>The tests above ran with no inference on the GPU. A further test ran this path beside an engine on the serving host, whose GPU is a 24 GiB NVIDIA GPU. SGLang 0.5.23 served a decode load: 32 streams that generate tokens all the time. Beside it, a second process restored conversations of 1.37 GiB from an XFS file on the NVMe drive at a set rate, straight into memory of the same GPU through a DMA-BUF that io_uring registered. The engine did not use these bytes and no request waited for them. So the test measures what the transport takes from inference, not a complete restore. An exporter outside this repository supplied the DMA-BUF of this GPU. The <a href="https://github.com/mcgrof/knlp/blob/3b5dad5b2dad87e98f233a8ac12401fbe1c595c1/tools/reproduce/paged_kv_offload/README.md#inference-beside-restores">overlap harness</a> runs the reads as a side load: <a href="https://github.com/mcgrof/knlp/blob/3b5dad5b2dad87e98f233a8ac12401fbe1c595c1/tools/reproduce/paged_kv_offload/overlap_side_native.py">a wrapper</a> paces the native replay of <a href="d-paged-bench.html">d-paged-bench</a>.</p>
+<div class="scroll"><table>
+<caption>Tokens per second of 32 decode streams within both latency targets, while a second process restores KV from storage at the offered rate</caption>
+<thead>
+<tr>
+<th scope="col">Offered restores</th><th scope="col">Blocks read in place</th><th scope="col">Pages read in place</th><th scope="col">Staging region, then a GPU scatter</th><th scope="col">Host memory only</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>0 GiB/s</td><td>2,659</td><td>2,661</td><td>2,653</td><td>2,661</td></tr>
+<tr><td>1 GiB/s</td><td>2,656</td><td>2,656</td><td>2,648</td><td>2,659</td></tr>
+<tr><td>2 GiB/s</td><td>2,651</td><td>2,650</td><td>2,639</td><td>2,659</td></tr>
+<tr><td>4 GiB/s</td><td>2,645</td><td>2,640</td><td>2,618</td><td>2,661</td></tr>
+<tr><td>8 GiB/s</td><td>2,627</td><td>2,622</td><td>2,570</td><td>2,659</td></tr>
+<tr><td>Lost at 8 GiB/s</td><td>1.2%</td><td>1.4%</td><td>3.1%</td><td>0.1%</td></tr>
+</tbody>
+</table></div>
+<p>A stream request counts when its first token came within 1.0 s and the 95th percentile of the gaps between its tokens was at most 0.1 s; every request met both in these cells. <em>Blocks read in place</em> uses reads of 18 MiB, 16 in flight. <em>Pages read in place</em> issues one read for each 64 KiB page of one layer, 64 in flight. The third route reads into a staging region of GPU memory, and one GPU kernel scatters the pages. <em>Host memory only</em> reads the same bytes into host memory and stops there. Each cell is one window of 20 s.</p>
+<p>Reading 8 GiB/s into GPU memory took 1.2 to 1.4% from the decode load, with large blocks and with one read for each page alike. The scatter kernel raised that to 3.1%; the difference to the in-place routes is less than one window resolves. One restore took 101 to 110 ms, which is the rate of the drive (12.5 to 13.6 GiB/s), and 108 to 117 ms with the scatter, with 4 streams and with 32 streams alike. None of the 798 restores of a route ended later than 136 ms after it was due.</p>
+<p>The same engine lost 57% of that decode throughput when 8 GiB/s of conversations returned through its own cache. <a href="fragmented-paged-attention-lmcache-mp.html#measured-overlap">The serving test</a> divides that loss: 40% comes from serving the returning requests, which no transport removes, and 17 points from the way the engine fits the restore into its batches. So the link, the GPU memory and the GPU's compute have room for these restores beside inference. An engine that used this route would still need a way to give the restored KV to a request without stopping its decode batches. No such path was tested.</p>
 <h2 id="kernel-limits">Kernel limits on small transfers</h2>
 <p>The tested kernel has two relevant DMA-BUF restrictions. The block layer
 does not merge these reads and writes: the 4 KiB sweep issued 2.2 million

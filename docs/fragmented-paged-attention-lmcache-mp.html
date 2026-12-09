@@ -98,11 +98,407 @@ dispatcher table</a> has the other sizes.</p>
 <p>The kernel measurements remain useful as measurements of that
 primitive. The dispatcher test also times completed copies with no
 inference beside them. Measuring overlap with inference is a separate
-experiment; an isolated copy benchmark cannot establish it.</p>
+experiment; an isolated copy benchmark cannot establish it. That
+experiment is <a href="#measured-overlap">below</a>.</p>
 <p><strong>No MP-versus-in-process speedup was measured.</strong> The
 serving comparisons vary storage backends, layout and host-memory policy
 with MP already enabled. Their gains and failures should not be attributed
 to turning MP on or off.</p>
+
+<h2 id="measured-overlap">Measured: what a return costs the requests that run</h2>
+<p>A serving test then measured the overlap. One engine holds a decode
+load on the serving host: 4, 16 or 32 streams that generate tokens all
+the time. Beside it, conversations of about 10,000 tokens (1.38 GiB of
+KV) return at a set rate. Each return sends its conversation again with
+a short question and gets a 24-token answer. Its KV is no longer on the
+GPU, so the engine restores it from host memory. The rate of the returns
+is given as the KV that they bring back each second: 1 GiB/s is 0.72
+returns each second.</p>
+<p>The result is the throughput of the decode streams. A stream request
+counts when its first token came within 1.0 s and the 95th percentile of
+the gaps between its tokens was at most 0.1 s. Both targets were fixed
+before the runs. Tokens of the returns do not count. Each cell is one
+window of 20 s; with one window, a difference under 15% is not a
+result.</p>
+<p>The engines were vLLM 0.33.0 with the LMCache 0.5.8 multiprocess
+server, and SGLang 0.5.23 with its hierarchical cache at 64-token pages.
+Both served Qwen3-4B in BF16 on the one 24 GiB GPU of the
+<a href="fragmented-paged-attention-setup.html">serving host</a>, each
+with about 6 GiB of KV on the GPU (40,000 to 43,700 tokens) and a host
+tier of 32 GiB.
+<a href="https://github.com/mcgrof/knlp/blob/3b5dad5b2dad87e98f233a8ac12401fbe1c595c1/tools/reproduce/paged_kv_offload/run_overlap.sh">run_overlap.sh</a>
+runs one method: it starts the engine, holds the load and sends the
+returns. Its
+<a href="https://github.com/mcgrof/knlp/blob/3b5dad5b2dad87e98f233a8ac12401fbe1c595c1/tools/reproduce/paged_kv_offload/README.md#inference-beside-restores">README section</a>
+gives the commands and the variables.</p>
+<figure class="figure" id="fig-inference-beside-restores">
+<figcaption><strong>Inference that a GPU keeps while conversations return</strong><span>Tokens per second of 32 decode streams that met both latency targets, against the KV that the returning conversations bring back each second. 1 GiB/s is 0.72 returns each second.</span></figcaption>
+<div class="legend"><span><i style="background:#3987e5"></i>Returns restored from host memory</span><span><i style="background:#d95926"></i>The same returns, KV still on the GPU (no restore)</span><span><i style="background:#199e70"></i>No returns: storage read into GPU memory beside the engine</span></div>
+<svg class="viz" viewBox="0 0 1000 354" role="img" aria-labelledby="fig-inference-beside-restores-t fig-inference-beside-restores-d">
+<title id="fig-inference-beside-restores-t">Inference that a GPU keeps while conversations return</title>
+<desc id="fig-inference-beside-restores-d">Two panels, one for each engine. In each panel the line of returns restored from host memory falls from about 2,650 to about 1,120 tokens per second between 0 and 8 GiB/s. The line of the same returns with their KV still on the GPU falls to 1,590 with SGLang and to 1,144 with LMCache on vLLM. In the SGLang panel a third line, storage read into GPU memory beside the engine with no returning request, stays near 2,630.</desc>
+<text class="name" x="62.0" y="16">SGLang 0.5.23</text>
+<text class="sub" x="62.0" y="32">hierarchical cache, kernel backend</text>
+<line class="grid" x1="62.0" y1="296.0" x2="381.0" y2="296.0"/>
+<text class="tick" x="54.0" y="300.0" text-anchor="end">0</text>
+<line class="grid" x1="62.0" y1="212.7" x2="381.0" y2="212.7"/>
+<text class="tick" x="54.0" y="216.7" text-anchor="end">1,000</text>
+<line class="grid" x1="62.0" y1="129.3" x2="381.0" y2="129.3"/>
+<text class="tick" x="54.0" y="133.3" text-anchor="end">2,000</text>
+<line class="grid" x1="62.0" y1="46.0" x2="381.0" y2="46.0"/>
+<text class="tick" x="54.0" y="50.0" text-anchor="end">3,000</text>
+<text class="tick" x="62.0" y="316" text-anchor="middle">0</text>
+<text class="tick" x="101.9" y="316" text-anchor="middle">1</text>
+<text class="tick" x="141.8" y="316" text-anchor="middle">2</text>
+<text class="tick" x="221.5" y="316" text-anchor="middle">4</text>
+<text class="tick" x="381.0" y="316" text-anchor="middle">8</text>
+<text class="tick" x="221.5" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
+<text class="tick" x="14.0" y="171.0" text-anchor="middle" transform="rotate(-90 14.0 171.0)">tokens/s within targets</text>
+<polyline points="62.0,76.3 101.9,94.7 141.8,115.2 221.5,151.6 381.0,202.6" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>Returns restored from host memory, SGLang 0.5.23: 2,637 tokens/s at 0 GiB/s</title><circle cx="62.0" cy="76.3" r="12" fill="transparent"/><circle cx="62.0" cy="76.3" r="6.5" fill="#101914"/><circle cx="62.0" cy="76.3" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<g><title>Returns restored from host memory, SGLang 0.5.23: 2,416 tokens/s at 1 GiB/s; 0.97 GiB/s on time</title><circle cx="101.9" cy="94.7" r="12" fill="transparent"/><circle cx="101.9" cy="94.7" r="6.5" fill="#101914"/><circle cx="101.9" cy="94.7" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<g><title>Returns restored from host memory, SGLang 0.5.23: 2,169 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="141.8" cy="115.2" r="12" fill="transparent"/><circle cx="141.8" cy="115.2" r="6.5" fill="#101914"/><circle cx="141.8" cy="115.2" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<g><title>Returns restored from host memory, SGLang 0.5.23: 1,733 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="221.5" cy="151.6" r="12" fill="transparent"/><circle cx="221.5" cy="151.6" r="6.5" fill="#101914"/><circle cx="221.5" cy="151.6" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<g><title>Returns restored from host memory, SGLang 0.5.23: 1,121 tokens/s at 8 GiB/s; 8.01 GiB/s on time</title><circle cx="381.0" cy="202.6" r="12" fill="transparent"/><circle cx="381.0" cy="202.6" r="6.5" fill="#101914"/><circle cx="381.0" cy="202.6" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<polyline points="62.0,76.1 141.8,101.9 221.5,125.6 381.0,163.5" fill="none" stroke="#d95926" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>The same returns, KV still on the GPU (no restore), SGLang 0.5.23: 2,638 tokens/s at 0 GiB/s</title><circle cx="62.0" cy="76.1" r="12" fill="transparent"/><circle cx="62.0" cy="76.1" r="6.5" fill="#101914"/><circle cx="62.0" cy="76.1" r="4.5" fill="#d95926" stroke="#d95926" stroke-width="0"/></g>
+<g><title>The same returns, KV still on the GPU (no restore), SGLang 0.5.23: 2,330 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="141.8" cy="101.9" r="12" fill="transparent"/><circle cx="141.8" cy="101.9" r="6.5" fill="#101914"/><circle cx="141.8" cy="101.9" r="4.5" fill="#d95926" stroke="#d95926" stroke-width="0"/></g>
+<g><title>The same returns, KV still on the GPU (no restore), SGLang 0.5.23: 2,045 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="221.5" cy="125.6" r="12" fill="transparent"/><circle cx="221.5" cy="125.6" r="6.5" fill="#101914"/><circle cx="221.5" cy="125.6" r="4.5" fill="#d95926" stroke="#d95926" stroke-width="0"/></g>
+<g><title>The same returns, KV still on the GPU (no restore), SGLang 0.5.23: 1,590 tokens/s at 8 GiB/s; 7.93 GiB/s on time</title><circle cx="381.0" cy="163.5" r="12" fill="transparent"/><circle cx="381.0" cy="163.5" r="6.5" fill="#101914"/><circle cx="381.0" cy="163.5" r="4.5" fill="#d95926" stroke="#d95926" stroke-width="0"/></g>
+<polyline points="62.0,74.4 101.9,74.6 141.8,75.0 221.5,75.6 381.0,77.1" fill="none" stroke="#199e70" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>No returns: storage read into GPU memory beside the engine, SGLang 0.5.23: 2,659 tokens/s at 0 GiB/s</title><circle cx="62.0" cy="74.4" r="12" fill="transparent"/><circle cx="62.0" cy="74.4" r="6.5" fill="#101914"/><circle cx="62.0" cy="74.4" r="4.5" fill="#199e70" stroke="#199e70" stroke-width="0"/></g>
+<g><title>No returns: storage read into GPU memory beside the engine, SGLang 0.5.23: 2,656 tokens/s at 1 GiB/s; 1.03 GiB/s on time</title><circle cx="101.9" cy="74.6" r="12" fill="transparent"/><circle cx="101.9" cy="74.6" r="6.5" fill="#101914"/><circle cx="101.9" cy="74.6" r="4.5" fill="#199e70" stroke="#199e70" stroke-width="0"/></g>
+<g><title>No returns: storage read into GPU memory beside the engine, SGLang 0.5.23: 2,651 tokens/s at 2 GiB/s; 1.99 GiB/s on time</title><circle cx="141.8" cy="75.0" r="12" fill="transparent"/><circle cx="141.8" cy="75.0" r="6.5" fill="#101914"/><circle cx="141.8" cy="75.0" r="4.5" fill="#199e70" stroke="#199e70" stroke-width="0"/></g>
+<g><title>No returns: storage read into GPU memory beside the engine, SGLang 0.5.23: 2,645 tokens/s at 4 GiB/s; 3.98 GiB/s on time</title><circle cx="221.5" cy="75.6" r="12" fill="transparent"/><circle cx="221.5" cy="75.6" r="6.5" fill="#101914"/><circle cx="221.5" cy="75.6" r="4.5" fill="#199e70" stroke="#199e70" stroke-width="0"/></g>
+<g><title>No returns: storage read into GPU memory beside the engine, SGLang 0.5.23: 2,627 tokens/s at 8 GiB/s; 8.02 GiB/s on time</title><circle cx="381.0" cy="77.1" r="12" fill="transparent"/><circle cx="381.0" cy="77.1" r="6.5" fill="#101914"/><circle cx="381.0" cy="77.1" r="4.5" fill="#199e70" stroke="#199e70" stroke-width="0"/></g>
+<text class="val" x="393.0" y="81.1">2,627</text>
+<text class="sub" x="435.0" y="81.1">transport only</text>
+<text class="val" x="393.0" y="167.5">1,590</text>
+<text class="sub" x="435.0" y="167.5">no restore</text>
+<text class="val" x="393.0" y="206.6">1,121</text>
+<text class="sub" x="435.0" y="206.6">restored</text>
+<text class="name" x="531.0" y="16">LMCache 0.5.8 MP with vLLM 0.33.0</text>
+<text class="sub" x="531.0" y="32">the cache server copies beside the engine</text>
+<line class="grid" x1="531.0" y1="296.0" x2="850.0" y2="296.0"/>
+<text class="tick" x="523.0" y="300.0" text-anchor="end">0</text>
+<line class="grid" x1="531.0" y1="212.7" x2="850.0" y2="212.7"/>
+<text class="tick" x="523.0" y="216.7" text-anchor="end">1,000</text>
+<line class="grid" x1="531.0" y1="129.3" x2="850.0" y2="129.3"/>
+<text class="tick" x="523.0" y="133.3" text-anchor="end">2,000</text>
+<line class="grid" x1="531.0" y1="46.0" x2="850.0" y2="46.0"/>
+<text class="tick" x="523.0" y="50.0" text-anchor="end">3,000</text>
+<text class="tick" x="531.0" y="316" text-anchor="middle">0</text>
+<text class="tick" x="570.9" y="316" text-anchor="middle">1</text>
+<text class="tick" x="610.8" y="316" text-anchor="middle">2</text>
+<text class="tick" x="690.5" y="316" text-anchor="middle">4</text>
+<text class="tick" x="850.0" y="316" text-anchor="middle">8</text>
+<text class="tick" x="690.5" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
+<polyline points="531.0,70.9 570.9,91.9 610.8,114.3 690.5,157.1 850.0,202.5" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>Returns restored from host memory, LMCache 0.5.8 MP with vLLM 0.33.0: 2,701 tokens/s at 0 GiB/s</title><circle cx="531.0" cy="70.9" r="12" fill="transparent"/><circle cx="531.0" cy="70.9" r="6.5" fill="#101914"/><circle cx="531.0" cy="70.9" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<g><title>Returns restored from host memory, LMCache 0.5.8 MP with vLLM 0.33.0: 2,449 tokens/s at 1 GiB/s; 0.96 GiB/s on time</title><circle cx="570.9" cy="91.9" r="12" fill="transparent"/><circle cx="570.9" cy="91.9" r="6.5" fill="#101914"/><circle cx="570.9" cy="91.9" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<g><title>Returns restored from host memory, LMCache 0.5.8 MP with vLLM 0.33.0: 2,180 tokens/s at 2 GiB/s; 1.99 GiB/s on time</title><circle cx="610.8" cy="114.3" r="12" fill="transparent"/><circle cx="610.8" cy="114.3" r="6.5" fill="#101914"/><circle cx="610.8" cy="114.3" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<g><title>Returns restored from host memory, LMCache 0.5.8 MP with vLLM 0.33.0: 1,667 tokens/s at 4 GiB/s; 3.98 GiB/s on time</title><circle cx="690.5" cy="157.1" r="12" fill="transparent"/><circle cx="690.5" cy="157.1" r="6.5" fill="#101914"/><circle cx="690.5" cy="157.1" r="4.5" fill="#3987e5" stroke="#3987e5" stroke-width="0"/></g>
+<g><title>Returns restored from host memory, LMCache 0.5.8 MP with vLLM 0.33.0: 1,122 tokens/s at 8 GiB/s; 6.86 GiB/s on time, 16 late</title><circle cx="850.0" cy="202.5" r="12" fill="transparent"/><circle cx="850.0" cy="202.5" r="6.5" fill="#101914"/><circle cx="850.0" cy="202.5" r="3.5" fill="#101914" stroke="#3987e5" stroke-width="2"/></g>
+<polyline points="531.0,71.6 610.8,111.4 690.5,151.1 850.0,200.7" fill="none" stroke="#d95926" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>The same returns, KV still on the GPU (no restore), LMCache 0.5.8 MP with vLLM 0.33.0: 2,693 tokens/s at 0 GiB/s</title><circle cx="531.0" cy="71.6" r="12" fill="transparent"/><circle cx="531.0" cy="71.6" r="6.5" fill="#101914"/><circle cx="531.0" cy="71.6" r="4.5" fill="#d95926" stroke="#d95926" stroke-width="0"/></g>
+<g><title>The same returns, KV still on the GPU (no restore), LMCache 0.5.8 MP with vLLM 0.33.0: 2,215 tokens/s at 2 GiB/s; 2.01 GiB/s on time</title><circle cx="610.8" cy="111.4" r="12" fill="transparent"/><circle cx="610.8" cy="111.4" r="6.5" fill="#101914"/><circle cx="610.8" cy="111.4" r="4.5" fill="#d95926" stroke="#d95926" stroke-width="0"/></g>
+<g><title>The same returns, KV still on the GPU (no restore), LMCache 0.5.8 MP with vLLM 0.33.0: 1,738 tokens/s at 4 GiB/s; 4.02 GiB/s on time</title><circle cx="690.5" cy="151.1" r="12" fill="transparent"/><circle cx="690.5" cy="151.1" r="6.5" fill="#101914"/><circle cx="690.5" cy="151.1" r="4.5" fill="#d95926" stroke="#d95926" stroke-width="0"/></g>
+<g><title>The same returns, KV still on the GPU (no restore), LMCache 0.5.8 MP with vLLM 0.33.0: 1,144 tokens/s at 8 GiB/s; 7.97 GiB/s on time</title><circle cx="850.0" cy="200.7" r="12" fill="transparent"/><circle cx="850.0" cy="200.7" r="6.5" fill="#101914"/><circle cx="850.0" cy="200.7" r="4.5" fill="#d95926" stroke="#d95926" stroke-width="0"/></g>
+<text class="val" x="862.0" y="204.7">1,144</text>
+<text class="sub" x="904.0" y="204.7">no restore</text>
+<text class="val" x="862.0" y="219.7">1,122</text>
+<text class="sub" x="904.0" y="219.7">restored</text>
+</svg>
+</figure>
+<p>Three things take throughput from the streams, and the figure
+separates them. The line <em>transport only</em> has no returning
+request: a second process reads the same volume of KV from storage
+straight into GPU memory
+(<a href="fragmented-paged-attention-gpu-direct.html#beside-inference">details</a>).
+It takes 1.2% at 8 GiB/s. The line <em>no restore</em> is a control
+(<code>OVL_TIER=gpu</code>). Only two conversations return, so their KV
+stays on the GPU and the engine restores nothing. What this line loses
+is the cost of serving the returning requests: each one runs its
+question and decodes its answer over 10,000 tokens of context in the
+same batches as the streams. The test does not divide that cost further.
+The line <em>restored</em> adds the restore from host memory.</p>
+
+<h3>How much of the loss is the restore</h3>
+<div class="scroll"><table>
+<caption>Share of the decode throughput that returns take, with and without a restore</caption>
+<thead>
+<tr>
+<th scope="col">Engine</th>
+<th scope="col">Decode streams</th>
+<th scope="col">KV of the returns</th>
+<th scope="col">Lost with a restore from host memory</th>
+<th scope="col">Lost with the KV still on the GPU</th>
+<th scope="col">Part of the restore</th>
+<th scope="col">First token of a return: restored / still on the GPU</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>LMCache MP on vLLM</td><td>4</td><td>2 GiB/s</td><td>7%</td><td>6%</td><td>1 point</td><td>0.165 / 0.063 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>4</td><td>4 GiB/s</td><td>13%</td><td>12%</td><td>1 point</td><td>0.164 / 0.065 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>4</td><td>8 GiB/s</td><td>25%</td><td>21%</td><td>4 points</td><td>0.177 / 0.063 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>16</td><td>2 GiB/s</td><td>5%</td><td>4%</td><td>1 point</td><td>0.181 / 0.071 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>16</td><td>4 GiB/s</td><td>13%</td><td>11%</td><td>2 points</td><td>0.181 / 0.068 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>16</td><td>8 GiB/s</td><td>26%</td><td>21%</td><td>5 points</td><td>0.206 / 0.073 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>32</td><td>2 GiB/s</td><td>19%</td><td>18%</td><td>1 point</td><td>0.182 / 0.071 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>32</td><td>4 GiB/s</td><td>38%</td><td>35%</td><td>3 points</td><td>0.222 / 0.072 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>32</td><td>8 GiB/s</td><td>58%</td><td>58%</td><td>0 points</td><td>0.401 / 0.106 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>4</td><td>2 GiB/s</td><td>8%</td><td>0%</td><td>8 points</td><td>0.086 / 0.044 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>4</td><td>4 GiB/s</td><td>19%</td><td>5%</td><td>14 points</td><td>0.087 / 0.043 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>4</td><td>8 GiB/s</td><td>44%</td><td>14%</td><td>30 points</td><td>0.089 / 0.041 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>16</td><td>2 GiB/s</td><td>11%</td><td>3%</td><td>8 points</td><td>0.090 / 0.043 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>16</td><td>4 GiB/s</td><td>22%</td><td>8%</td><td>14 points</td><td>0.090 / 0.044 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>16</td><td>8 GiB/s</td><td>44%</td><td>17%</td><td>27 points</td><td>0.092 / 0.044 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>32</td><td>2 GiB/s</td><td>18%</td><td>12%</td><td>6 points</td><td>0.091 / 0.049 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>32</td><td>4 GiB/s</td><td>34%</td><td>22%</td><td>12 points</td><td>0.089 / 0.045 s</td></tr>
+<tr><td>SGLang, kernel backend</td><td>32</td><td>8 GiB/s</td><td>57%</td><td>40%</td><td>17 points</td><td>0.099 / 0.053 s</td></tr>
+</tbody>
+</table></div>
+<p>The two <em>Lost</em> columns are shares of the decode throughput
+without returns. <em>Part of the restore</em> is their difference. The
+last column is the median time from the send of a return to its first
+token.</p>
+<p>With LMCache MP the restore takes 0 to 5 points; almost all of the
+loss comes from the returning requests. With SGLang the restore takes 6
+to 8 points at 2 GiB/s, 12 to 14 at 4 GiB/s and 17 to 30 at 8 GiB/s. It
+is the larger part of SGLang's loss with 4 and 16 streams and the
+smaller part with 32 streams. At
+8 GiB/s and 32 streams the returning requests cost vLLM more than
+SGLang, 58% against 40%; at 4 and 16 streams the two engines are 4 to 7
+points apart at that rate.</p>
+<p>The time for which the streams stop around one return shows where
+the difference comes from:</p>
+<div class="scroll"><table>
+<caption>Time for which the decode streams produce no token around one return, median of a window</caption>
+<thead>
+<tr>
+<th scope="col">Method</th>
+<th scope="col">4 streams</th>
+<th scope="col">16 streams</th>
+<th scope="col">32 streams</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>LMCache MP on vLLM, KV still on the GPU</td><td>24 ms</td><td>26 to 27 ms</td><td>27 to 32 ms</td></tr>
+<tr><td>LMCache MP on vLLM, restored from host memory</td><td>26 to 27 ms</td><td>28 to 30 ms</td><td>30 to 39 ms</td></tr>
+<tr><td>SGLang kernel, KV still on the GPU</td><td>23 ms</td><td>24 ms</td><td>29 to 30 ms</td></tr>
+<tr><td>SGLang kernel, page-first, restored from host memory</td><td>67 ms</td><td>68 ms</td><td>73 to 74 ms</td></tr>
+<tr><td>SGLang direct, page-first-direct, restored</td><td>64 ms</td><td>66 ms</td><td>71 ms</td></tr>
+<tr><td>SGLang direct, layer-first, restored</td><td>78 to 80 ms</td><td>80 to 82 ms</td><td>80 to 87 ms</td></tr>
+</tbody>
+</table></div>
+<p>A return with no restore stops the streams for 23 to 32 ms in both
+engines. With a restore, LMCache MP adds 2 to 7 ms and SGLang's kernel
+backend adds about 44 ms. That added stall times the returns each second
+is SGLang's restore part: 0.044 s times 5.8 returns is 26% at
+8 GiB/s.</p>
+<p>This agrees with the control flow that this page describes. LMCache
+copies in the cache server's process, and vLLM runs its other requests
+while the returning request waits. SGLang's
+<a href="https://github.com/sgl-project/sglang/blob/297e54fd105e974cdf401e5b4d20253a22c16f90/python/sglang/srt/managers/scheduler.py#L2061-L2123">scheduler loop</a>
+launches one batch at a time. A return runs as a prefill batch between
+two decode batches of the streams, and its forward pass waits for the
+layers that the load has not delivered yet. So the two designs trade in
+opposite directions. SGLang gives the returning conversation its first
+token after 0.09 s and holds the other requests for the load. LMCache MP
+lets the other requests run, and the return waits 0.16 to 0.40 s.</p>
+
+<h3>The five engine methods under the same load</h3>
+<div class="scroll"><table>
+<caption>Tokens per second of 32 decode streams within both latency targets, while conversations return from host memory</caption>
+<thead>
+<tr>
+<th scope="col">KV of the returns</th>
+<th scope="col">LMCache MP on vLLM</th>
+<th scope="col">SGLang kernel, page-first (default)</th>
+<th scope="col">SGLang kernel, layer-first</th>
+<th scope="col">SGLang direct, page-first-direct</th>
+<th scope="col">SGLang direct, layer-first</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0 GiB/s</td>
+<td>2,701</td>
+<td>2,637</td>
+<td>2,636</td>
+<td>2,632</td>
+<td>2,630</td>
+</tr>
+<tr>
+<td>1 GiB/s</td>
+<td>2,449 (-9%)</td>
+<td>2,416 (-8%)</td>
+<td>2,412 (-8%)</td>
+<td>2,410 (-8%)</td>
+<td>2,363 (-10%)</td>
+</tr>
+<tr>
+<td>2 GiB/s</td>
+<td>2,180 (-19%)</td>
+<td>2,169 (-18%)</td>
+<td>2,168 (-18%)</td>
+<td>2,166 (-18%)</td>
+<td>2,075 (-21%)</td>
+</tr>
+<tr>
+<td>4 GiB/s</td>
+<td>1,667 (-38%)</td>
+<td>1,733 (-34%)</td>
+<td>1,732 (-34%)</td>
+<td>1,746 (-34%)</td>
+<td>1,581 (-40%)</td>
+</tr>
+<tr>
+<td>8 GiB/s</td>
+<td>1,122 (-58%) <sup>b</sup></td>
+<td>1,121 (-57%)</td>
+<td>1,125 (-57%)</td>
+<td>1,141 (-57%)</td>
+<td>921 (-65%)</td>
+</tr>
+</tbody>
+</table></div>
+<div class="scroll"><table>
+<caption>The same with 16 decode streams</caption>
+<thead>
+<tr>
+<th scope="col">KV of the returns</th>
+<th scope="col">LMCache MP on vLLM</th>
+<th scope="col">SGLang kernel, page-first (default)</th>
+<th scope="col">SGLang kernel, layer-first</th>
+<th scope="col">SGLang direct, page-first-direct</th>
+<th scope="col">SGLang direct, layer-first</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0 GiB/s</td>
+<td>1,360</td>
+<td>1,364</td>
+<td>1,340</td>
+<td>1,336</td>
+<td>1,360</td>
+</tr>
+<tr>
+<td>1 GiB/s</td>
+<td>1,331 (-2%)</td>
+<td>1,301 (-5%)</td>
+<td>1,334 (-0%) <sup>b</sup></td>
+<td>1,278 (-4%)</td>
+<td>1,276 (-6%)</td>
+</tr>
+<tr>
+<td>2 GiB/s</td>
+<td>1,287 (-5%)</td>
+<td>1,208 (-11%)</td>
+<td>1,222 (-9%)</td>
+<td>1,209 (-10%)</td>
+<td>1,186 (-13%)</td>
+</tr>
+<tr>
+<td>4 GiB/s</td>
+<td>1,183 (-13%)</td>
+<td>1,068 (-22%)</td>
+<td>1,072 (-20%)</td>
+<td>1,061 (-21%)</td>
+<td>990 (-27%)</td>
+</tr>
+<tr>
+<td>8 GiB/s</td>
+<td>1,000 (-26%)</td>
+<td>759 (-44%)</td>
+<td>768 (-43%)</td>
+<td>779 (-42%)</td>
+<td>602 (-56%)</td>
+</tr>
+</tbody>
+</table></div>
+<div class="scroll"><table>
+<caption>The same with 4 decode streams</caption>
+<thead>
+<tr>
+<th scope="col">KV of the returns</th>
+<th scope="col">LMCache MP on vLLM</th>
+<th scope="col">SGLang kernel, page-first (default)</th>
+<th scope="col">SGLang kernel, layer-first</th>
+<th scope="col">SGLang direct, page-first-direct</th>
+<th scope="col">SGLang direct, layer-first</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0 GiB/s</td>
+<td>384</td>
+<td>374</td>
+<td>373</td>
+<td>377</td>
+<td>388</td>
+</tr>
+<tr>
+<td>1 GiB/s</td>
+<td>373 (-3%)</td>
+<td>367 (-2%)</td>
+<td>363 (-3%)</td>
+<td>368 (-2%)</td>
+<td>362 (-7%)</td>
+</tr>
+<tr>
+<td>2 GiB/s</td>
+<td>356 (-7%)</td>
+<td>343 (-8%)</td>
+<td>345 (-8%)</td>
+<td>347 (-8%)</td>
+<td>335 (-14%)</td>
+</tr>
+<tr>
+<td>4 GiB/s</td>
+<td>334 (-13%)</td>
+<td>304 (-19%)</td>
+<td>304 (-19%)</td>
+<td>307 (-19%)</td>
+<td>273 (-30%)</td>
+</tr>
+<tr>
+<td>8 GiB/s</td>
+<td>288 (-25%)</td>
+<td>211 (-44%)</td>
+<td>220 (-41%)</td>
+<td>227 (-40%)</td>
+<td>169 (-57%)</td>
+</tr>
+</tbody>
+</table></div>
+<p>A cell gives the tokens per second and the change against the row
+without returns. Mark <sup>b</sup>: fewer than 90% of the returns were on
+time, which means a first token within 1.0 s of the scheduled arrival.
+In the LMCache cell 16 of 116 returns were late. In the SGLang cell 8 of
+14 returns waited 2.7 to 11.7 s in the engine's queue while it reported
+that 5 to 41% of its token pool was in use; the cause was not found and
+no other cell showed it.</p>
+<p>SGLang's two kernel cells and its batched direct cell agree within 2%
+at 32 streams and within 8% at 4 and 16 streams. This test therefore
+gives no support to the idea that driver-submitted copies keep more
+inference than copy kernels: both stop the streams for about the same
+time, 64 to 74 ms for a return. The layer-first direct cell copies run
+by run. It stalls the streams for 78 to 87 ms and keeps 18 to 19% less
+throughput than the other SGLang cells at 8 GiB/s and 32 streams.
+LMCache MP equals SGLang at 32 streams and keeps far more at 4 and 16
+streams: it loses 25 to 26% at 8 GiB/s where SGLang's kernel cells lose
+41 to 44%.</p>
+<p>Limits of this test: one host, one GPU, one model, one page size for
+each engine (16 tokens in vLLM, 64 in SGLang) and one window for each
+cell. The decode load is synthetic. The answer of a return has 24
+tokens; the cost of a longer answer was not measured. The control has
+two conversations, so two returns of one conversation can be in a batch
+together. In three control cells of SGLang at 32 streams
+the decode streams pushed a part of a conversation off the GPU, and 2 to
+18% of the returned tokens were restored; in those cells the restore
+part is a lower bound. All restores here came from host memory.</p>
 
 <details>
 <summary>Connector resolution and implementation evidence</summary>
