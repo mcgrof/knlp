@@ -331,8 +331,39 @@ loads through a kernel below 28 KiB per segment and LMCache 0.5.8 below
 32 KiB. `layout.batch_min_segment_bytes` (default 32768) makes the
 batched path use the kernel cost below that size; 0 keeps driver copies
 at every size, which shows the mechanism alone.
-`cost.kernel_segment_us` adds GPU time per segment for a kernel that
-slows down on small segments. The suite sweeps all three.
+`cost.kernel_segment_us` is the GPU time per segment of a kernel that
+slows down on small segments. It combines with the transfer time by
+the same p-norm, because the kernel works on segments while the link
+moves bytes. `cost.floor_kernel_segment_us` gives the kernel of the
+batched path its own value; unset, both paths use the same kernel. The
+suite sweeps all of these.
+
+A calibration on one host (a 24 GiB NVIDIA GPU on a PCIe 4.0 x16 link,
+1.51 GB moved, scattered pages, 20 trials for each cell) tested these
+forms at ten segment sizes from 512 bytes to 256 KiB. The sizes 512
+bytes, 2, 8, 32 and 128 KiB were used for the fits and the other five
+were held out. The error is that of the modeled copy time against the
+median measured time.
+
+| Mechanism | Constants | Largest error |
+|---|---|---|
+| Batched driver copies, GPU to host (vLLM 0.34), fitted | 25.4 GB/s, 0.225 µs per descriptor, norm 4 | 10.1% on the held-out sizes |
+| The same cells with the defaults of this tool | 26 GB/s, 0.25 µs, norm 3 | 12.2% on all ten sizes |
+| The same cells with the two times added (norm 1), best constants | 30.4 GB/s, 0.18 µs | 31.4% |
+| Load kernel of vLLM 0.34, host to GPU, 512 bytes to 16 KiB, fitted | 28.1 GB/s, 0.098 µs per segment, norm 2 | 6.6% on the held-out sizes |
+| The same kernel with `floor_kernel_segment_us` 0.1 and the defaults | 26 GB/s, 0.10 µs, norm 3 | 7.1% |
+| The same kernel with a time per segment of 0 | 26 GB/s | 80.1% (at 512 bytes) |
+| Kernels of SGLang 0.5.23, host to GPU, 256 bytes to 128 KiB | 26.8 to 26.9 GB/s at every size | 3.3% with the defaults (26 GB/s, 0 µs) |
+
+So the overlap form holds for driver copies, and a plain sum does
+not. A kernel is not free on small segments in every engine: vLLM's
+load kernel moves 5.2 GB/s at 512 bytes and 26.7 GB/s from 8 KiB,
+while SGLang's kernels keep the link rate down to 256 bytes. The
+defaults stay at 0 for both, so that no engine's kernel decides a
+ranking unless the reader sets it; `floor_kernel_segment_us` 0.1 gives
+the batched path vLLM's kernel as measured. Batched driver copies from
+host to GPU were measured from 32 KiB only (25.4 to 26.2 GB/s), because
+vLLM uses its kernel below that; the defaults are within 2% there.
 
 ## Why these workload axes
 

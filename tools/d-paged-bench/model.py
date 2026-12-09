@@ -52,6 +52,7 @@ def default_config():
             "submit_overlap_norm": 3.0,
             "kernel_launch_us": 5.0,
             "kernel_segment_us": 0.0,
+            "floor_kernel_segment_us": None,
             "link_gbps": 26.0,
             "kernel_gbps": 26.0,
             "gpu_local_gbps": 1000.0,
@@ -171,6 +172,8 @@ def resolve_config(config=None):
         "nvme_latency_us",
     ):
         _number(c[name], f"cost.{name}")
+    if c["floor_kernel_segment_us"] is not None:
+        _number(c["floor_kernel_segment_us"], "cost.floor_kernel_segment_us")
     for name in ("link_gbps", "kernel_gbps", "gpu_local_gbps", "nvme_gbps"):
         _number(c[name], f"cost.{name}", strictly=True)
     for name in ("nvme_max_command_kib", "nvme_alignment_bytes", "nvme_qd"):
@@ -405,6 +408,14 @@ def plan_transfer(
     return plan
 
 
+def _overlap(first, second, norm):
+    """Two times that overlap: norm 1 adds them, a large norm takes the longer."""
+    longer = max(first, second)
+    if not longer:
+        return 0.0
+    return longer * ((first / longer) ** norm + (second / longer) ** norm) ** (1 / norm)
+
+
 def service_demands(config, plan, read_bytes=None, nvme_commands=None):
     """Return assumed service demand; GB/s is decimal payload bandwidth."""
     c, l = config["cost"], config["layout"]
@@ -427,24 +438,24 @@ def service_demands(config, plan, read_bytes=None, nvme_commands=None):
             if l["gather_mode"] == "direct"
             else link + max(kernel, local)
         )
-        # The launch comes first; the kernel then moves the data.
+        # The kernel that the batched path uses below its floor can have
+        # its own time per segment; by default it is the same kernel.
+        per_segment = c["kernel_segment_us"]
+        if plan["paradigm"] == "batch" and c["floor_kernel_segment_us"] is not None:
+            per_segment = c["floor_kernel_segment_us"]
+        # The launch comes first; the kernel then moves the data. Its work
+        # per segment runs while the link moves bytes, so the two times
+        # combine like the two times of driver copies.
         cpu = submit
-        copy_time = (
-            movement
-            + plan["kernel_launches"] * c["kernel_launch_us"] * 1e-6
-            + plan["page_table_entries"] * c["kernel_segment_us"] * 1e-6
-        )
+        copy_time = _overlap(
+            movement,
+            plan["page_table_entries"] * per_segment * 1e-6,
+            c["submit_overlap_norm"],
+        ) + (plan["kernel_launches"] * c["kernel_launch_us"] * 1e-6)
     else:
         # The driver moves earlier copies while the thread submits later ones.
-        # Norm 1 adds the two times; a large norm takes the longer one.
-        norm = c["submit_overlap_norm"]
         cpu = 0.0
-        longer = max(link, submit)
-        copy_time = (
-            longer * ((link / longer) ** norm + (submit / longer) ** norm) ** (1 / norm)
-            if longer
-            else 0.0
-        )
+        copy_time = _overlap(link, submit, c["submit_overlap_norm"])
     return {
         "submit_cpu_s": submit,
         "cpu_service_s": cpu,
@@ -994,7 +1005,7 @@ ASSUMPTIONS = [
     "Storage demand = max(read_bytes / NVMe_bandwidth, ceil(command_count / queue_depth) * command_latency). Queue depth is a service-demand bound, not a simulation of individual commands.",
     "A stored object is padded to the configured alignment. Each object splits at the command limit. Adjacent objects are not merged; filesystem and persistence costs are excluded.",
     "Batched copies pay per-descriptor CPU cost plus batched driver-call cost. Contiguous copies pay one call per all-layer block. The driver moves earlier copies while later ones are submitted, so the submission time and the link time of driver copies combine by the p-norm cost.submit_overlap_norm (1 adds them, a large value takes the longer); the default 3 is a fit to one host's copy rates. submit_cpu_s reports the submission time alone.",
-    "Below layout.batch_min_segment_bytes per layer and page the batched path uses one kernel in place of driver copies, as vLLM does for loads under 28 KiB and LMCache under 32 KiB. A floor of 0 keeps driver copies at every size. Gather uses one kernel launch; a direct kernel is bounded by both link and configured kernel payload bandwidth, and cost.kernel_segment_us adds GPU time per segment for a kernel that slows down on small segments (default 0).",
+    "Below layout.batch_min_segment_bytes per layer and page the batched path uses one kernel in place of driver copies, as vLLM does for loads under 28 KiB and LMCache under 32 KiB. A floor of 0 keeps driver copies at every size. Gather uses one kernel launch; a direct kernel is bounded by both link and configured kernel payload bandwidth. cost.kernel_segment_us is the GPU time per segment of a kernel that slows down on small segments (default 0); it combines with the transfer time by the same p-norm. cost.floor_kernel_segment_us gives the kernel of the batched path its own value; unset, it is the same kernel.",
     "Active fraction selects pages to RESTORE. It does not claim sparse attention frees inactive KV or reduces the full allocated cache footprint.",
     "Host LRU stores per-session prefix objects; complete prefix objects survive append-only growth. Epoch changes invalidate them, partial tails and fixed state change as the context grows. No cross-session shared-prefix deduplication is modeled.",
     "Host cache and staging budgets are separate. Cache hits stay pinned until copy completion. Whole restore misses reserve staging until completion; an oversized restore is rejected. Streaming within a restore is not modeled.",

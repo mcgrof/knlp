@@ -364,6 +364,7 @@ def _trend_chart(axis, cases):
         "context": "Context length (tokens)",
         "descriptor-cost": "CPU cost per descriptor (µs), driver copies at every size",
         "kernel-segment-cost": "Kernel GPU time per segment (µs)",
+        "floor-kernel-segment-cost": "GPU time per segment of the batched path's kernel (µs)",
         "host-cache": "Host cache capacity",
         "kernel-bandwidth": "Assumed kernel payload bandwidth (GB/s)",
         "locality-clustered": "Selected fraction · clustered pages",

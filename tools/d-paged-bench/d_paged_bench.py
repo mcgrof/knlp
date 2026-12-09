@@ -207,6 +207,14 @@ def suite_cases(args):
         ),
         ("kernel-bandwidth", "cost", "kernel_gbps", [6, 13, 26, 52], {}),
         ("kernel-segment-cost", "cost", "kernel_segment_us", [0, 0.05, 0.1], {}),
+        # The kernel that the batched path uses below its floor, alone.
+        (
+            "floor-kernel-segment-cost",
+            "cost",
+            "floor_kernel_segment_us",
+            [0, 0.05, 0.1],
+            {},
+        ),
         (
             "host-cache",
             "cache",

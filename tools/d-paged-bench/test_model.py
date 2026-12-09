@@ -113,11 +113,33 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(plan["kernel_launches"], 1)
         gather = plan_transfer(cfg, 1024, paradigm="gather")
         self.assertAlmostEqual(plan["copy_service_s"], gather["copy_service_s"])
+        # A time per segment overlaps the transfer by the same norm as the
+        # submission of driver copies, and comes before the launch time.
+        launch = 5e-6
+        moved = gather["copy_service_s"] - launch
+        work = 64 * 36 * 0.1e-6
         cfg["cost"]["kernel_segment_us"] = 0.1
         slow = plan_transfer(cfg, 1024, paradigm="gather")
         self.assertAlmostEqual(
-            slow["copy_service_s"], gather["copy_service_s"] + 64 * 36 * 0.1e-6
+            slow["copy_service_s"], (moved**3 + work**3) ** (1 / 3) + launch
         )
+        cfg["cost"]["submit_overlap_norm"] = 1
+        added = plan_transfer(cfg, 1024, paradigm="gather")
+        self.assertAlmostEqual(added["copy_service_s"], moved + work + launch)
+        cfg["cost"]["submit_overlap_norm"] = 3
+        # Unset, the kernel of the batched path is the same kernel.
+        same = plan_transfer(cfg, 1024, paradigm="batch")
+        self.assertAlmostEqual(same["copy_service_s"], slow["copy_service_s"])
+        # Set, it changes the batched path only.
+        cfg["cost"]["floor_kernel_segment_us"] = 0
+        fast = plan_transfer(cfg, 1024, paradigm="batch")
+        self.assertAlmostEqual(fast["copy_service_s"], gather["copy_service_s"])
+        again = plan_transfer(cfg, 1024, paradigm="gather")
+        self.assertAlmostEqual(again["copy_service_s"], slow["copy_service_s"])
+        cfg["cost"]["floor_kernel_segment_us"] = -1
+        with self.assertRaises(ValueError):
+            resolve_config(cfg)
+        cfg["cost"]["floor_kernel_segment_us"] = None
         cfg["layout"]["batch_min_segment_bytes"] = 0
         plan = plan_transfer(cfg, 1024, paradigm="batch")
         self.assertEqual(plan["copy_mechanism"], "batched_descriptors")
