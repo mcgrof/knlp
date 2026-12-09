@@ -25,7 +25,11 @@ resolution of the test: the 95% interval of the
 models on both tasks. A fourth brick, the trained cartridge, is measured
 on one model: with int8 weights and the asymmetric KV cache together it
 costs 0.1% in loss, and the two costs add within the resolution of the
-test. It is a candidate and is not in the matrix yet.
+test. It is a candidate and is not in the matrix yet. A second candidate
+for the same pool, a [selected store](#a-store-read-with-the-bricks) of the
+record's own cache, composes with the full stack on Qwen3-8B and
+Llama-3.1-8B-Instruct: the bricks cost no more through the store than on
+the whole record, and every 95% interval of that difference contains zero.
 
 ## Contents
 
@@ -72,6 +76,7 @@ The matrix on this page measures the byte movement bricks.
 | asymmetric KV cache | KV cache | keys stay 16-bit, values go to FP8 by a direct cast | 25% fewer KV bytes ([asymmetric quantization](asymmetric-quantization.html)) |
 | certified LM-head decode | output head | int8 screen of the head, exact fetch of the rows that can still win | exact argmax from 51% to 56% of the head ([certified decode](lm-head-decode.md)) |
 | trained cartridge | KV cache length | a trained KV prefix replaces a long document | a few hundred cache positions in place of the document ([cartridges](cartridges.html)) |
+| selected store | KV cache length | selected cells of the record's own cache, coded at 8-bit keys and 4-bit values, with no training | a file of 2% to 5% of the 16-bit cache of the document ([cartridges against stores](cartridges-vs-stores.html)) |
 
 The weight brick is int8 and not int4. The Fisher-sensitivity study that
 ranked which weights need more bits found int8 to be the point where quality
@@ -98,7 +103,7 @@ the result that decided the choice and the page that holds it.
 | No FP8 keys with a stored bias | The repair recovers the quality, but its serving path has 0.654 times the request throughput at equal memory. | [pre-bias repair study](bias-aware-kv-quantization.html) |
 | K16/V8 in a serving engine | With packed int4 weights, at 8,192 input tokens and batch 32 on one H100, it gives 3.45% more request throughput than a 16-bit cache with the same KV bytes. | [asymmetric KV results](asymmetric-results.html#throughput) |
 | An exact output head | The certificate returns the float32 argmax at every position. On held-out hidden states it reads 51% to 56% of the head. | [certified decode](lm-head-decode.md) |
-| KV cache length: two candidates | A selected store builds in under 80 seconds per record. From half of the cartridge's bytes it answers as well as a trained cartridge, or better, on three readers. Neither is in the matrix. | [cartridges against stores](cartridges-vs-stores.html), [cartridges](cartridges.html), [cartridge quantization study](cartridge-asymmetric-quantization.html), [stores on SSD](mflashkv.html) |
+| KV cache length: two candidates | A selected store builds in under 80 seconds per record. From half of the cartridge's bytes it answers as well as a trained cartridge, or better, on three readers. On two readers, int8 weights and the K16/V8 cache cost no more through a store than on the whole record. Neither is in the matrix. | [the store with the bricks](#a-store-read-with-the-bricks), [cartridges against stores](cartridges-vs-stores.html), [cartridges](cartridges.html), [cartridge quantization study](cartridge-asymmetric-quantization.html), [stores on SSD](mflashkv.html) |
 
 Linear-attention models (Gated DeltaNet, Mamba2, RWKV) remove the KV pool
 instead of shrinking it. They are a model class and not a brick: the KV and
@@ -1051,8 +1056,82 @@ is 10 to 12.5 points in favour of the store on Qwen3-14B. At the coded size
 of the cartridge the comparison is open: on Seed-OSS-36B the cartridge is
 19.8 points ahead of the store with one selector, and the difference from
 the store with another selector is inconclusive. Like the cartridge, the
-store is a candidate and is not in the matrix: no store has been read by a
-reader with int8 weights.
+store is a candidate and is not in the matrix. The test below reads it
+with the bricks.
+
+### A store read with the bricks
+
+The [store page](cartridges-vs-stores.html) builds and reads its stores with
+16-bit readers. This test reads a store with the bricks of this page, on two
+readers from two model families: Qwen3-8B and Llama-3.1-8B-Instruct. A cell
+is one subset of int8 weights and the K16/V8 cache. In each cell, the reader
+with those bricks prefills the record, selects the cells to keep and writes
+its own store. The store is then the one that a deployment with those bricks
+would write. The selection is KVzip+ and the coder uses 8-bit keys and 4-bit
+values. The byte budget is 0.77 of a 16-bit prefix that holds 5% of the rows
+of the record. A store file is 47 to 71 MB, which is 3.8% of the 16-bit
+cache of the whole record.
+
+The read is the multiple-choice read of the store pipeline on LongHealth
+patient records. The reader scores the answer text of each option, and its
+answer is the option with the highest mean log-probability. Thinking is off,
+and attention runs with float32 arithmetic as in the matrix. The read is
+deterministic, so the cells are paired question by question. Each question
+is read with no record, with the whole record in the cache, and with the
+store. The store page samples answers with thinking, so the two pages are
+not the same measurement: for Qwen3-8B with the whole record, the store page
+has 87.5% and this read has 80.0%.
+
+| Reader | Bricks | No record | Whole record | Store | Interaction, points | Interaction, nats |
+|---|---|---:|---:|---:|---:|---:|
+| Qwen3-8B | no brick | 32 (40.0%) | 64 (80.0%) | 53 (66.3%) |  |  |
+| Qwen3-8B | int8 weights | 32 (40.0%) | 64 (80.0%) | 56 (70.0%) | +3.75 (0.00 to +8.75) | -0.010 (-0.033 to +0.012) |
+| Qwen3-8B | K16/V8 cache | 33 (41.3%) | 63 (78.8%) | 54 (67.5%) | +2.50 (-2.50 to +7.50) | -0.014 (-0.043 to +0.014) |
+| Qwen3-8B | both | 30 (37.5%) | 63 (78.8%) | 53 (66.3%) | +1.25 (-2.50 to +6.25) | -0.015 (-0.040 to +0.009) |
+| Llama-3.1-8B-Instruct | no brick | 27 (33.8%) | 62 (77.5%) | 49 (61.3%) |  |  |
+| Llama-3.1-8B-Instruct | int8 weights | 29 (36.3%) | 63 (78.8%) | 48 (60.0%) | -2.50 (-6.25 to 0.00) | +0.005 (-0.004 to +0.015) |
+| Llama-3.1-8B-Instruct | K16/V8 cache | 29 (36.3%) | 61 (76.3%) | 48 (60.0%) | 0.00 (-3.75 to +3.75) | +0.007 (-0.003 to +0.018) |
+| Llama-3.1-8B-Instruct | both | 26 (32.5%) | 61 (76.3%) | 47 (58.8%) | -1.25 (-6.25 to +2.50) | +0.004 (-0.008 to +0.016) |
+
+The table has the four records of the store page, with 80 questions that
+have one right option. An accuracy cell gives the number of right answers.
+The *interaction* is the cost of the bricks through the store minus their
+cost on the whole record: `[m(bricks, store) - m(bricks, whole)] - [m(none,
+store) - m(none, whole)]`. Here m is the accuracy in points, or the margin
+of the right option over the best wrong option in nats. Each interval is a
+95% bootstrap over the questions.
+
+The rule was written before the runs: the store composes with a set of
+bricks when the interval contains zero for both measures. Every interval in
+the table contains zero. The store composes with int8 weights, with the
+K16/V8 cache and with both, on both readers, within the resolution of 80
+questions. With both bricks, the intervals exclude an interaction below
+-2.50 points on Qwen3-8B and below -6.25 points on Llama-3.1-8B-Instruct.
+
+Two checks hold on both readers with no brick. The whole record is 40 to 44
+points above no record, and the store is 26 to 28 points above no record.
+The store itself is 14 to 16 points below the whole record at this budget.
+That cost belongs to the store. Within the resolution of the test, the
+bricks do not change it.
+
+The LM-head certificate was replayed on the hidden states of the scored
+positions, 4,096 for each cell and memory. It returned the float32 argmax at
+all 122,880 positions, and it read 50% of the head bytes.
+
+The cells with bricks also read the store that the 16-bit reader wrote. With
+both bricks, that interaction is +3.75 (0.00 to +8.75) points on Qwen3-8B
+and -1.25 (-5.00 to +2.50) points on Llama-3.1-8B-Instruct. Of the 24
+interaction intervals of the test, two exclude zero. Both belong to the
+K16/V8 cell that reads the store of the 16-bit reader, on the margin. On
+Llama-3.1-8B-Instruct the interaction is +0.008 nats, and the lower end of
+its interval is 0.000002. On Qwen3-8B it is -0.022 (-0.040 to -0.005) nats.
+The signs differ and both accuracy intervals contain zero. About one
+interval in 20 excludes zero by chance.
+
+The store stays a candidate brick. The test covers one benchmark, four
+records, one byte budget and one selector, and the read has no thinking. A
+read of all 20 LongHealth records with no brick and with both bricks is in
+progress.
 
 ## What the measurements corrected
 
@@ -1224,6 +1303,15 @@ and its self-study conversations.
 turns the two result files of a document into the cell table with its
 intervals.
 
+The store cells use
+[`scripts/fdec_store_cells.py`](https://github.com/mcgrof/knlp/blob/main/scripts/fdec_store_cells.py).
+Its `cut` command builds the stores of one cell with the reader of that
+cell. `read` asks the questions through no record, the whole record and
+each store, and replays the certificate on the scored positions. `report`
+prints the cells and the interaction terms with their intervals. The tool
+needs the LongHealth `benchmark_v5.json` file. A cell of four records takes
+about five minutes for an 8B reader on one RTX 4090.
+
 ## Adding a brick
 
 A new brick enters the stack in four steps. State the byte pool it attacks
@@ -1262,4 +1350,6 @@ not reproduced on other problems or on a second GPU. A smaller gain on the
 test problems is not excluded.
 
 Linear-attention models are not in the matrix. The cartridge cells cover
-one model and two documents.
+one model and two documents. The store cells cover two readers on one
+benchmark, with one byte budget and one selector, and their read has no
+thinking.
