@@ -1309,8 +1309,11 @@ Its `cut` command builds the stores of one cell with the reader of that
 cell. `read` asks the questions through no record, the whole record and
 each store, and replays the certificate on the scored positions. `report`
 prints the cells and the interaction terms with their intervals. The tool
-needs the LongHealth `benchmark_v5.json` file. A cell of four records takes
-about five minutes for an 8B reader on one RTX 4090.
+needs the LongHealth `benchmark_v5.json` file. With `--data-sha256` it
+refuses a file with another hash; the runs on this page read
+`82d34d9da47ab279d7aa89a6bdf298c0ac79f1e506e1dd0a3ea69a1ad5e2cb45`.
+A cell of four records takes about five minutes for an 8B reader on one
+RTX 4090.
 
 ## Adding a brick
 
