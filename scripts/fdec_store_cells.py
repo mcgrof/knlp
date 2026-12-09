@@ -38,6 +38,14 @@ files of one cell are merged, so the records can be read in groups.
 Attention runs through ``fp32_attention`` of fdec_matrix.py in every cell,
 the cell without bricks included, as in the fdec matrix.
 
+A store is a KV object that other requests reuse, so ``cut`` writes a
+manifest for each record: the digest and the length of the source prefix,
+a marker that the selection reads no query, the selector, the coder and
+the digest of the code, the reader with its bricks, and a digest of the
+payload.  ``read`` refuses a store whose manifest names another source
+prefix, another payload or another reader.  A store with ``@`` in its name
+is declared as written by another reader of the same model.
+
     python3 scripts/fdec_store_cells.py cut --bricks w8 --model M \\
         --revision R --data benchmark_v5.json --patients "patient_01" \\
         --scorer plus --store-scale 0.77 --out stores/w8
@@ -91,6 +99,73 @@ def data_hash(args):
     return digest
 
 
+def tokens_digest(ids):
+    """SHA-256 of a token sequence: the identity of a source prefix."""
+    return hashlib.sha256(",".join(str(int(i)) for i in ids).encode()).hexdigest()
+
+
+def payload_digest(path):
+    """SHA-256 of what a store file holds: its metadata and its tensors by
+    name, in sorted order.  The hash of the file itself is not a stable
+    identity: the file header writes the metadata keys in an order that can
+    differ between two builds of the same store."""
+    from research.kv_compactor import headstore as H
+
+    t, meta = H.load(Path(path))
+    h = hashlib.sha256()
+    for k in sorted(meta or {}):
+        h.update(f"{k}={meta[k]}\n".encode())
+    for k in sorted(t):
+        v = t[k].contiguous().reshape(-1)
+        h.update(f"{k}:{t[k].dtype}:{tuple(t[k].shape)}\n".encode())
+        if v.numel():
+            h.update(v.view(torch.uint8).numpy().tobytes())
+    return h.hexdigest()
+
+
+def tool_digest():
+    """SHA-256 of the code that builds a store: the version of the transform."""
+    files = sorted(Path(ROOT, "research", "kv_compactor").glob("*.py"))
+    files += [Path(HERE, f"fdec_{n}.py") for n in ("store_cells", "matrix", "compose")]
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f"{f.relative_to(ROOT)}\n".encode())
+        h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+def reader_identity(args, bricks):
+    """What must be equal for a reader to read a store as its own."""
+    return {
+        "model": args.model,
+        "revision": args.revision,
+        "bricks": list(bricks),
+        "w8_group": args.w8_group if "w8" in bricks else None,
+        "kv_scale": args.kv_scale if "kv" in bricks else None,
+    }
+
+
+def check_manifest(name, index, pid, file, args, bricks, block):
+    """Refuse a store that does not belong to this prefix or this reader.
+
+    A store without a manifest is from an earlier version of this tool and
+    is read as before.  A store with ``@`` in its name is declared as
+    written by another reader, so only its model must match."""
+    m = index.get("fdec", {}).get("manifest", {}).get(pid)
+    if m is None:
+        return "absent"
+    want = reader_identity(args, bricks)
+    assert m["source_sha256"] == tokens_digest(block), f"{name}: other source prefix"
+    assert m["source_rows"] == len(block), f"{name}: other source length"
+    assert m["payload_sha256"] == payload_digest(file), f"{name}: payload changed"
+    for key in ("model", "revision"):
+        assert m["reader"][key] == want[key], f"{name}: written by another {key}"
+    if "@" in name:
+        return "verified, other reader"
+    assert m["reader"] == want, f"{name}: reader {m['reader']} is not {want}"
+    return "verified"
+
+
 def peak_gib():
     if not torch.cuda.is_available():
         return 0.0
@@ -129,19 +204,22 @@ def cmd_cut(args):
     bricks = parse_bricks(args.bricks)
     digest = data_hash(args)
     P.load_reader = lambda name, revision, device: load_with_bricks(args, bricks)
-    if args.store_values == "fp8":
-        # The kv brick rounds the values inside the attention function, so
-        # the prefill still returns 16-bit values.  A K16/V8 cache holds FP8
-        # values and can give the store coder nothing else.
-        assert "kv" in bricks and args.kv_scale == "one", "fp8 needs --bricks kv"
-        inner = P.source_and_scores
+    # The kv brick rounds the values inside the attention function, so the
+    # prefill still returns 16-bit values.  A K16/V8 cache holds FP8 values
+    # and can give the store coder nothing else: --store-values fp8.
+    fp8 = args.store_values == "fp8"
+    assert not fp8 or ("kv" in bricks and args.kv_scale == "one"), "fp8 needs kv"
+    assert args.scorer in ("repeat", "plus"), "a selector that reads no query"
+    inner, sources = P.source_and_scores, []
 
-        def rounded(*a, **kw):
-            out = list(inner(*a, **kw))
+    def source(*a, **kw):
+        out = list(inner(*a, **kw))
+        sources.append(tokens_digest(out[0]))
+        if fp8:
             out[3] = fp8_values(out[3])
-            return tuple(out)
+        return tuple(out)
 
-        P.source_and_scores = rounded
+    P.source_and_scores = source
     layers = args.layers
     if not layers:
         from transformers import AutoConfig
@@ -174,7 +252,28 @@ def cmd_cut(args):
     P.cmd_cut(ns)
     index_path = Path(args.out, "index.json")
     index = json.loads(index_path.read_text())
+    assert len(sources) == len(index["stores"]), "one source for each record"
+    manifest = {}
+    for digest_src, (pid, entry) in zip(sources, index["stores"].items()):
+        f = entry["files"][f"L{layers}"]
+        manifest[pid] = {
+            "source_sha256": digest_src,
+            "source_rows": entry["rows"],
+            "query": "QUERY_INDEPENDENT",
+            "transform": {
+                "selector": args.scorer,
+                "coder": args.coder,
+                "store_scale": args.store_scale,
+                "rows_share": args.rows_share,
+                "store_values": args.store_values,
+                "tool_sha256": tool_digest(),
+            },
+            "reader": reader_identity(args, bricks),
+            "positions": "original position of every cell, by layer and head",
+            "payload_sha256": payload_digest(Path(args.out, f["file"])),
+        }
     index["fdec"] = {
+        "manifest": manifest,
         "bricks": list(bricks),
         "w8_group": args.w8_group,
         "kv_scale": args.kv_scale,
@@ -228,7 +327,7 @@ def cmd_read(args):
         index = json.loads(Path(path, "index.json").read_text())
         stores[name] = (Path(path), index)
     layers = args.layers or model.config.num_hidden_layers
-    rows, hid = [], {}
+    rows, hid, checked = [], {}, {}
     for p in P.patients(args.data, args.patients.split(), args.max_q):
         # a question whose right text matches two options has no single answer
         qs = [q for q in p.questions if P.unique(q)]
@@ -240,6 +339,9 @@ def cmd_read(args):
             path, index = stores[name]
             entry = index["stores"][p.patient_id]
             f = entry["files"][f"L{layers}"]
+            checked[name] = check_manifest(
+                name, index, p.patient_id, path / f["file"], args, bricks, block
+            )
             t, meta = H.load(path / f["file"])
             prefix = H.to_prefix(
                 t, meta.get("coder", P.CODER), model.device, layer_rows=True
@@ -328,6 +430,7 @@ def cmd_read(args):
                 "path": str(path),
                 "bricks": index.get("fdec", {}).get("bricks"),
                 "store_values": index.get("fdec", {}).get("store_values", "16bit"),
+                "manifest": checked.get(name, "absent"),
                 "scorer": index["args"]["scorer"],
                 "coder": index["args"]["coder"],
                 "store_scale": index["args"]["store_scale"],
