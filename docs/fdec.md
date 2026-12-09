@@ -1150,9 +1150,14 @@ Pro W7900. The second run of Llama-3.1-8B-Instruct reproduces the first in
 every number, in all 640 rows. The second run of Qwen3-8B does not, when a
 record is in the cache: all 480 rows with a record differ, by 0.035 nats on
 average in the log-probability of an option, and 1 to 5 of 80 answers change
-in a memory. Its 160 rows with no record are identical. The Qwen3-8B numbers
-of this section therefore carry a run-to-run difference that the Llama
-numbers do not have. Its source is being measured.
+in a memory. Its 160 rows with no record are identical. A probe finds the
+source in the prefill of the record. Two prefills of one record in one
+process give caches that differ in 35 of 36 layers, and reads through them
+differ by 0.02 to 0.04 nats on average. Reads with no record repeat exactly,
+and so do two reads of one cache. So on that GPU every prefill of a long
+record is a little different, and the Qwen3-8B numbers of this section carry
+that difference. The Llama numbers do not. The intervals include it, because
+it is part of every row, but they cannot show an effect smaller than it.
 
 A store needs no training, so the test is not limited to the four records
 that have cartridges. The cell with no brick and the cell with both bricks
@@ -1188,31 +1193,45 @@ not show it.
 Prefix integrity is a separate question from accuracy. A stored KV object
 must stay deterministic, reloadable, position-compatible and correctly
 identified for every request that reuses it ([prefix integrity
-analysis](prefix-integrity-analysis.html)). The store has not been run
-through that analysis. Three parts of its contract are checked on a CPU with
-a small reader. A rebuild from the same inputs gives the same tensor bytes,
-with and without the bricks. A build with other questions gives the same
-bytes, so the selection does not depend on the query. Reads in another order
-give identical numbers and leave the stored tensors unchanged, with and
-without the bricks. The positions stay compatible: every kept key keeps the
-rotation of its original position, and every read of this test starts at the
-original length of the record. Four parts are open. The store file does not
-record which positions each head kept, so the positions are implicit in the
-keys and a connector cannot read them. The store keeps different positions
-in each head and codes them at 8 and 4 bits, so an ordinary block-hash
-prefix cache cannot reuse it: by the classes of that analysis it needs its
-own connector. Its cache identity must name the source prefix, the selector,
-the budget, the coder and the reader with its bricks: a store that the
-16-bit reader wrote reads about the same under the bricks in this test, but
-it is not the same object. The store tool now writes that identity in a
-manifest and refuses a store of another prefix or another reader; the stores
-of the tables were built before it. And at this budget the store changes the
-answer of the reader on 19% to 35% of the questions against the whole
-record, which is a large drift for a shared cache object.
+analysis](prefix-integrity-analysis.html)).
+[`scripts/fdec_store_pia.py`](https://github.com/mcgrof/knlp/blob/main/scripts/fdec_store_pia.py)
+gives the positions that real builds keep to the harness of that analysis.
+Its unit is a cell, one layer and head of one token, and a block of 16
+tokens is whole only when it has all its cells. For Qwen3-8B on the Radeon
+Pro W7900, three builds of one record from the same prefix and the same
+configuration are three different objects. Two builds differ in 0.9% to 1.1%
+of their scored cells, in about half of the heads. The harness returns
+`DANGEROUS_FOR_PREFIX_SHARING` for them, with and without the bricks,
+because one prefix gives more than one artifact. The cause is the arithmetic
+of that GPU, as for the reads above, and not the method: on a CPU with a
+small reader, a rebuild gives identical bytes. One of the three builds saw
+other questions. It differs from a rebuild by no more than two rebuilds
+differ, and on the CPU it gives the same bytes, so the selection does not
+depend on the query.
+
+One build alone, found by the digest of its own payload and not by its
+prefix, is `SAFE_ONLY_WITH_CUSTOM_CONNECTOR`. Of its 628 blocks, 3 are
+whole, the template rows, and 625 are partial: the store keeps a different
+set of positions in each head, so an ordinary block-hash prefix cache cannot
+reuse it. The store tool writes the identity that this class needs. Its
+manifest holds the digest and the length of the source prefix, a marker that
+the selection reads no query, the selector, the coder, a digest of the code,
+the reader with its bricks and a digest of the payload, and a second file
+holds the positions that each layer and head keeps. The store file does not
+hold those positions: they are implicit in the rotation of the kept keys. A
+read refuses a store of another prefix, another payload or another reader.
+The stores of the tables were built before the manifest existed. On the CPU,
+reads in another order give identical numbers and leave the stored tensors
+unchanged. Three parts are open: the same check of rebuilds on the RTX 4090,
+a read in a real serving engine, and the drift. At this budget the store
+changes the answer of the reader on 19% to 35% of the questions against the
+whole record, which is large for a shared cache object.
 
 The store stays a candidate brick. The test covers one benchmark, one byte
-budget and one selector, and the read has no thinking. Its prefix integrity
-is not established.
+budget and one selector, and the read has no thinking. On the GPU that built
+it for Qwen3-8B, it does not pass the prefix integrity analysis as an object
+that is found by its prefix. Found by its own digest, it needs a custom
+connector.
 
 ## What the measurements corrected
 
@@ -1436,4 +1455,5 @@ test problems is not excluded.
 Linear-attention models are not in the matrix. The cartridge cells cover
 one model and two documents. The store cells cover two readers on one
 benchmark, with one byte budget and one selector, and their read has no
-thinking.
+thinking. The store does not yet pass the prefix integrity analysis: its
+builds on one GPU are not deterministic, and it needs a custom connector.
