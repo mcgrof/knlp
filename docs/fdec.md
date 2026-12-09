@@ -1132,23 +1132,27 @@ reader attends through FP8 values when it scores the cells of the record and
 when it reads, but the store of the tables is coded from the 16-bit values
 of the prefill. A cache that holds FP8 values gives the coder FP8 values.
 The control builds the store again from values rounded to FP8 and reads both
-stores in one run. On Llama-3.1-8B-Instruct, with the K16/V8 cache alone it
-answers 48 of 80 questions against 48 for the store of the table, and its
-interaction is 0.00 (-3.75 to +3.75) points; with both bricks it answers 47
-of 80 questions against 47 for the store of the table, and its interaction
-is -1.25 (-6.25 to +2.50) points. Every interval of the difference between
-the two stores contains zero, for accuracy and for the margin. The control
-on Qwen3-8B is in progress.
+stores in one run. On Qwen3-8B, with the K16/V8 cache alone it answers 56 of
+80 questions against 54 for the first store in the same run, and its
+interaction is +5.00 (0.00 to +11.25) points; with both bricks it answers 54
+of 80 questions against 54 for the first store in the same run, and its
+interaction is +1.25 (-2.50 to +6.25) points. On Llama-3.1-8B-Instruct, with
+the K16/V8 cache alone it answers 48 of 80 questions against 48 for the
+first store in the same run, and its interaction is 0.00 (-3.75 to +3.75)
+points; with both bricks it answers 47 of 80 questions against 47 for the
+first store in the same run, and its interaction is -1.25 (-6.25 to +2.50)
+points. Every interval of the difference between the two stores contains
+zero, for accuracy and for the margin.
 
 The control also reads again the memories of the first run, in a new
-process. On the RTX 4090 the second run of Llama-3.1-8B-Instruct reproduces
-the first in every number, in all 320 rows of each cell. On the Radeon Pro
-W7900 the second run of a Qwen3-8B cell does not, when a record is in the
-cache: every one of the 240 rows with a record differs, by 0.035 nats on
-average in the log-probability of an option, and 2 to 5 of 80 answers
-change. The 80 rows with no record are identical. The Qwen3-8B numbers of
-this section therefore carry a run-to-run difference that the Llama numbers
-do not have. Its source is being measured.
+process. Llama-3.1-8B-Instruct ran on an RTX 4090 and Qwen3-8B on a Radeon
+Pro W7900. The second run of Llama-3.1-8B-Instruct reproduces the first in
+every number, in all 640 rows. The second run of Qwen3-8B does not, when a
+record is in the cache: all 480 rows with a record differ, by 0.035 nats on
+average in the log-probability of an option, and 1 to 5 of 80 answers change
+in a memory. Its 160 rows with no record are identical. The Qwen3-8B numbers
+of this section therefore carry a run-to-run difference that the Llama
+numbers do not have. Its source is being measured.
 
 A store needs no training, so the test is not limited to the four records
 that have cartridges. The cell with no brick and the cell with both bricks
