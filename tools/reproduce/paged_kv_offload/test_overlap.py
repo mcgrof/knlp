@@ -21,6 +21,7 @@ import requests
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import overlap_tab  # noqa: E402
 from overlap_client import mark_inside, merge_intervals  # noqa: E402
 
 
@@ -38,6 +39,30 @@ class MarkTests(unittest.TestCase):
             mark_inside([5, 10, 25, 30, 35, 45, 51], merged), [0, 1, 1, 1, 0, 1, 0]
         )
         self.assertEqual(mark_inside([1, 2], []), [0, 0])
+
+
+class TabTests(unittest.TestCase):
+    def test_request_cut_off_by_the_window_end_is_not_a_miss(self):
+        second = 10**9
+        win = {
+            "t_window": 10 * second,
+            "t_window_end": 30 * second,
+            "ttft_target_s": 1.0,
+            "itl_target_s": 0.1,
+        }
+        # 100 tokens, 10 ms apart, all inside the window.
+        full = {
+            "t_send": 12 * second,
+            "t_first": 12 * second + 20_000_000,
+            "stamps_us": [20_000 + 10_000 * i for i in range(100)],
+        }
+        # Sent 10 ms before the end of the window and stopped there.
+        cut = {"t_send": 30 * second - 10_000_000, "t_first": None, "stamps_us": []}
+        # Sent 2 s before the end with no token: a miss of the target.
+        late = {"t_send": 28 * second, "t_first": None, "stamps_us": []}
+        reqs = overlap_tab.inference_requests(win, [full, cut, late])
+        self.assertEqual([r["met"] for r in reqs], [True, False])
+        self.assertEqual([r["tokens"] for r in reqs], [100, 0])
 
 
 class Bench:

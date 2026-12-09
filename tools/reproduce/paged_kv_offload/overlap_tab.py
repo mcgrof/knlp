@@ -173,6 +173,10 @@ def inference_requests(win, background):
         else:
             itl = max(gaps) if gaps else 0.0
         ttft = None if first is None else (first - start) / 1e9
+        if first is None and not rec.get("error") and (w1 - start) / 1e9 < ttft_target:
+            # The window ended before the first-token target of this
+            # request had passed. It shows neither a hit nor a miss.
+            continue
         # The first-token target applies when the request started in the window.
         ttft_ok = True
         if w0 <= start <= w1:
