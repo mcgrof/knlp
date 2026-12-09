@@ -17,6 +17,12 @@
 #   OVL_IDLE            1: also one window per rate with no inference
 #                       load, the idle copy calibration
 #   OVL_WINDOWS (1), OVL_WINDOW_S (20), OVL_SESSIONS (16)
+#   OVL_SIZE            large (default) or small: returning
+#                       conversations of about 10,000 or about 2,000
+#                       tokens. The default of OVL_SESSIONS is 80 for
+#                       small ones, the same volume of KV as 16 large
+#                       ones; fewer would stay on the GPU
+#   OVL_LEAD_S          seconds of load before a window is measured (3)
 #   OVL_TTFT (1.0), OVL_ITL (0.1)  the two targets, in seconds
 #   OVL_SIDE_CMD        a transport side load: the restores of a window
 #                       are moved by this command beside the engine,
@@ -39,14 +45,19 @@ TRACED=${OVL_TRACED:-0}; CONTROL=${OVL_CONTROL:-normal}
 LOADS=${OVL_LOADS:-"decode prefill"}
 RATES=${OVL_RATES:-"0 1 2 4 8"}
 WINDOWS=${OVL_WINDOWS:-1}; WINDOW_S=${OVL_WINDOW_S:-20}
-SESSIONS=${OVL_SESSIONS:-16}
+SIZE=${OVL_SIZE:-large}
+case $SIZE in
+  large) SESSIONS=${OVL_SESSIONS:-16}; COUNT=(--large-sessions "$SESSIONS") ;;
+  small) SESSIONS=${OVL_SESSIONS:-80}; COUNT=(--large-sessions 0 --small-sessions "$SESSIONS") ;;
+  *) echo "unknown size $SIZE" >&2; exit 2 ;;
+esac
 TTFT=${OVL_TTFT:-1.0}; ITL=${OVL_ITL:-0.1}
-LEAD=3
+LEAD=${OVL_LEAD_S:-3}
 REQ=$OUT/requests.jsonl
 client() {  # client LABEL [client options and workload]
   local label=$1; shift
   "$PY" "$H/overlap_client.py" --base "$PKV_BASE" --model "$PKV_MODEL_NAME" \
-    --out "$REQ" --label "$label" --large-sessions "$SESSIONS" "$@"
+    --out "$REQ" --label "$label" "${COUNT[@]}" "$@"
 }
 
 # One sampler for the life of the server: engine counters at 10 Hz, GPU
@@ -101,11 +112,11 @@ prime() {  # prime LOAD
   secs=$("$PY" -c "import math; print(max(4, math.ceil($SESSIONS * $RT * 147456 / 2**30 / $rate) + 1))")
   client "$label" --load decode --level 0 --bg-tokens 1024 run \
     --restore-gib-s "$rate" --restore-tokens "$RT" --first-index "$NEXT" \
-    --window "$secs" --lead-in 1 --window-index 0 \
+    --size "$SIZE" --window "$secs" --lead-in 1 --window-index 0 \
     --ttft-target "$TTFT" --itl-target "$ITL" \
     --tag "method=$METHOD" --tag "tier=$TIER" --tag "offered=$rate" \
     --tag "traced=$TRACED" --tag "control=$CONTROL" --tag "prime=1" \
-    --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" >> "$OUT/client.log" 2>&1 \
+    --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" --tag "size=$SIZE" >> "$OUT/client.log" 2>&1 \
     || echo "prime window $label rc=$?" >> "$OUT/workload-status.txt"
   NEXT=$("$PY" -c "import math; print($NEXT + math.ceil($secs * $rate * 2**30 / ($RT * 147456)))")
   sleep 2
@@ -149,11 +160,11 @@ for load in $LOADS; do
         fi
         client "$label" --load "$load" --level "$level" --bg-tokens "$bgt" run \
           --restore-gib-s "$engine_rate" --restore-tokens "$RT" --first-index "$NEXT" \
-          --window "$WINDOW_S" --lead-in "$LEAD" --window-index "$w" \
+          --size "$SIZE" --window "$WINDOW_S" --lead-in "$LEAD" --window-index "$w" \
           --ttft-target "$TTFT" --itl-target "$ITL" \
           --tag "method=$METHOD" --tag "tier=$TIER" --tag "offered=$rate" \
           --tag "traced=$TRACED" --tag "control=$CONTROL" \
-          --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" >> "$OUT/client.log" 2>&1
+          --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" --tag "size=$SIZE" >> "$OUT/client.log" 2>&1
         r=$?
         if [ -n "$SIDE" ]; then
           wait "$SIDE"; s=$?

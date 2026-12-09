@@ -248,5 +248,48 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(row["attainment"], 1.0)
 
 
+class WorkloadTests(unittest.TestCase):
+    def test_the_workload_script_runs_small_conversations(self):
+        bench = Bench(self, "overlap")
+        env = dict(
+            os.environ,
+            PKV_CLIENT_PY=sys.executable,
+            PKV_BASE=bench.base,
+            PKV_MODEL_NAME="mock",
+            PKV_SERVER_PID=str(os.getpid()),
+            PKV_METRICS_URLS="",
+            OVL_METHOD="mock",
+            OVL_LOADS="decode",
+            OVL_LEVELS_DECODE="2",
+            OVL_RATES="0 0.2",
+            OVL_WINDOW_S="2",
+            OVL_LEAD_S="1",
+            OVL_SESSIONS="5",
+            OVL_SIZE="small",
+            OVL_IDLE="0",
+        )
+        done = subprocess.run(
+            ["bash", str(HERE / "overlap_workload.sh"), str(bench.dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        status = (bench.dir / "workload-status.txt").read_text()
+        self.assertEqual(done.returncode, 0, done.stderr + status)
+        rows = {
+            r["label"]: r for r in json.loads((bench.dir / "overlap.json").read_text())
+        }
+        cell = rows["mock-host-decode-l2-r0.2-w0"]
+        self.assertEqual(cell["tags"]["size"], "small")
+        self.assertEqual(cell["tags"]["sessions"], "5")
+        self.assertGreater(cell["restores"], 0)
+        self.assertEqual(cell["restores_correct"], cell["restores"])
+        # A small conversation is about a fifth of a large one.
+        tokens = int(status.split("restore_tokens=")[1].split()[0])
+        self.assertLess(tokens, 4000)
+        self.assertIn("mock-host-decode-prime", rows)
+
+
 if __name__ == "__main__":
     unittest.main()

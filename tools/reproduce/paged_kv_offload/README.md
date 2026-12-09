@@ -384,6 +384,13 @@ in the output directory records the layout and backend that the
 engine resolved, the connector that vLLM loaded and the storage
 prefetch policy.
 
+`OVL_SIZE=small` makes the returning conversations about 2,000 tokens
+long in place of about 10,000. The default number of conversations is
+then 80, which is the same volume of KV as 16 large ones; fewer would
+stay on the GPU. At the same offered GiB/s the returns arrive five
+times as often, so choose the rates by the returns each second that
+you want to compare.
+
 A `side-NAME` method measures a transport by itself. The engine
 serves only the inference load, and the command in
 `PKV_SIDE_LOAD_CMD` moves the restore traffic beside it on the same
