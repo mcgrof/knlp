@@ -4,6 +4,7 @@ import copy
 import math
 import unittest
 
+import report
 from model import (
     MAX_EXPANDED_OBJECTS,
     _LRU,
@@ -448,6 +449,30 @@ class TraceTests(unittest.TestCase):
         for result in a["results"]:
             result["samples"] = []
         self.assertEqual(a, b)
+
+
+class ReportTests(unittest.TestCase):
+    def test_sweep_table_shows_numbers_and_named_settings(self):
+        cell = {"ms": 1.5, "lo": 1.4, "hi": 1.6, "reads": 4, "bytes": 1048576}
+        row = {name: dict(cell) for name in report.NATIVE_POLICIES}
+        sweep = {
+            "title": "Destinations",
+            "x_label": "Destination",
+            "rows": [{"x": "GPU memory", **row}, {"x": 16, **row}],
+        }
+        one_seed = dict(cell, ms=2.5, lo=2.5, hi=2.5)
+        sweep["rows"].append({"x": "One seed", **{n: one_seed for n in row}})
+        table = report._sweep_table(sweep)
+        self.assertIn("1.5 (1.4 to 1.6)", table)
+        # A cell of one seed has no range.
+        self.assertIn("<strong>2.5</strong></td>", table.replace("<td>", ""))
+        self.assertNotIn("2.5 to 2.5", table)
+        self.assertIn('<th scope="row">GPU memory</th>', table)
+        self.assertIn('<th scope="row">16</th>', table)
+        section = report._sweep_section([{**sweep, "note": "Same job."}])
+        self.assertEqual(section.count("Same job."), 1)
+        # Names give no positions on a logarithmic axis: no line chart.
+        self.assertEqual(report._sweep_chart({**sweep, "rows": sweep["rows"][:1]}), "")
 
 
 if __name__ == "__main__":

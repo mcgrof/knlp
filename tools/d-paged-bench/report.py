@@ -528,13 +528,22 @@ def _sweep_table(sweep):
         cells = [row.get(path) or {} for path in NATIVE_POLICIES]
         times = [c.get("ms") for c in cells if numeric(c.get("ms"))]
         best = min(times) if times else None
-        parts.append(f'<tr><th scope="row">{esc(number(row.get("x")))}</th>')
+        # A setting can be a number (reads in flight) or a name (a
+        # destination); a sweep over names has a table and no line chart.
+        setting = row.get("x")
+        setting = number(setting) if numeric(setting) else str(setting)
+        parts.append(f'<tr><th scope="row">{esc(setting)}</th>')
         for cell in cells:
             if not numeric(cell.get("ms")):
                 parts.append("<td>—</td>")
                 continue
             text = number(cell["ms"])
-            if numeric(cell.get("lo")) and numeric(cell.get("hi")):
+            # One seed gives no range to show.
+            if (
+                numeric(cell.get("lo"))
+                and numeric(cell.get("hi"))
+                and cell["lo"] != cell["hi"]
+            ):
                 text += f' ({number(cell["lo"])} to {number(cell["hi"])})'
             if cell["ms"] == best:
                 text = f"<strong>{esc(text)}</strong>"
@@ -569,8 +578,12 @@ def _sweep_section(sweeps):
     for sweep in sweeps:
         if not isinstance(sweep, dict):
             continue
-        parts.append(_sweep_chart(sweep))
+        chart = _sweep_chart(sweep)
+        parts.append(chart)
         parts.append(_sweep_table(sweep))
+        # The chart carries the note; a sweep without a chart keeps it.
+        if not chart and sweep.get("note"):
+            parts.append(f'<p class="caption">{esc(sweep["note"])}</p>')
     parts.append("</section>")
     return "".join(parts)
 
