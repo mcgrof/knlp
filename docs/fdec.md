@@ -1158,8 +1158,30 @@ nats. These intervals contain zero too. The data exclude an interaction
 below -1.26 points on Llama-3.1-8B-Instruct. Over the 20 records, the store
 with no brick is 8 points below the whole record on Llama-3.1-8B-Instruct.
 
+Prefix integrity is a separate question from accuracy. A stored KV object
+must stay deterministic, reloadable, position-compatible and correctly
+identified for every request that reuses it ([prefix integrity
+analysis](prefix-integrity-analysis.html)). The store has not been run
+through that analysis. Three parts of its contract are checked on a CPU with
+a small reader. A rebuild from the same inputs gives the same tensor bytes,
+with and without the bricks. A build with other questions gives the same
+bytes, so the selection does not depend on the query. Reads in another order
+give identical numbers and leave the stored tensors unchanged, with and
+without the bricks. The store also keeps the original position of every
+cell, and every read of this test starts at the original length of the
+record. Three parts are open. The store keeps different positions in each
+head and codes them at 8 and 4 bits, so an ordinary block-hash prefix cache
+cannot reuse it: by the classes of that analysis it needs its own connector.
+Its cache identity must name the selector, the budget, the coder and the
+reader with its bricks: a store that the 16-bit reader wrote reads about the
+same under the bricks in this test, but it is not the same object. And at
+this budget the store changes the answer of the reader on 19% to 35% of the
+questions against the whole record, which is a large drift for a shared
+cache object.
+
 The store stays a candidate brick. The test covers one benchmark, one byte
-budget and one selector, and the read has no thinking.
+budget and one selector, and the read has no thinking. Its prefix integrity
+is not established.
 
 ## What the measurements corrected
 
