@@ -79,7 +79,11 @@ routing of arXiv 2511.02237: each token keeps its K0 most probable
 experts and fills its other places from the experts that some token of
 the batch keeps, so a layer runs only the union of the kept sets. Each
 expert has the weight that the unchanged router gives it. 'norm' is
-'fill' with the router probabilities taken over that union only. 'cap'
+'fill' with the router probabilities taken over that union only. 'res'
+is 'fill' on a store, where a token may also fill its places from
+every expert that a GPU slot of the layer holds at that step; routing
+toward experts in memory is the idea of arXiv 2412.00099. Its output
+depends on what the slots hold, so it is judged on the store arm. 'cap'
 bounds the set: a layer runs only the K0 experts with the most router
 probability summed over the batch, with the unchanged router's
 weights. Such an arm runs on the full weights. Its output is not that of the
@@ -479,8 +483,10 @@ def main():
         "experts among those that some token of the batch keeps. "
         "'norm' is 'fill' with the router probabilities taken over "
         "that set only. 'cap' uses the K0 experts with the most "
-        "router probability summed over the batch. The arm runs on the full weights; with S D M "
-        "it also runs on that store",
+        "router probability summed over the batch. 'res' is 'fill' "
+        "where a token may also use every expert that a GPU slot of "
+        "the layer holds; it needs S D M. The arm runs on the full "
+        "weights; with S D M it also runs on that store",
     )
     ap.add_argument("--host-ms", type=float, default=0.46)
     ap.add_argument("--drive-ms", type=float, default=1.7)
@@ -554,8 +560,9 @@ def main():
             "fill",
             "norm",
             "cap",
+            "res",
         ):
-            ap.error("--route takes keep|fill|norm|cap K0 [S D M]")
+            ap.error("--route takes keep|fill|norm|cap|res K0 [S D M]")
         rule, k0 = spec[0], int(spec[1])
         assert 1 <= k0 <= (n_routed if rule == "cap" else k), spec
         routes[f"{rule} {k0}"] = (rule, k0)
@@ -642,6 +649,13 @@ def main():
                             allow[torch.topk(p.sum(0), k0).indices] = True
                         else:
                             allow[pick[:, :k0].reshape(-1)] = True
+                        if rule == "res" and tier is not None:
+                            # Also every expert in a slot of the layer.
+                            allow[
+                                torch.tensor(
+                                    list(tier.lay[li]["slot"]), device=p.device
+                                )
+                            ] = True
                         live["allow"][li] = allow
                     allow = live["allow"][li]
                     if rule == "norm":
@@ -886,7 +900,12 @@ def main():
             kept.append(short * B / sum(len(x) for x in head))
             prompts = [x[-short:] for x in head]
             nch = len(items[members[0][0]][members[0][1]]["choices"])
-            lp = {a: [] for a in ["plain"] + list(routes)}
+            # A store arm with a changed routing is scored too: what a
+            # slot holds then decides the routing.
+            st = [x for x in tiers if x in route_of]
+            if args.second_dir:
+                st = [x for x in st if x.endswith(" two")]
+            lp = {a: [] for a in ["plain"] + list(routes) + st}
             for j in range(nch):
                 ch = [ids_of(items[d][i]["choices"][j]) for d, i in members]
                 L = Q + max(len(c) for c in ch)
@@ -901,10 +920,10 @@ def main():
                     logits = decode(
                         prompts,
                         conts,
-                        None,
+                        tiers.get(a) if a in st else None,
                         None if a == "plain" else a,
-                        None,
-                        routes.get(a),
+                        members[0][0],
+                        route_of.get(a),
                     )[0]
                     v = nll(logits, conts)
                     lp[a].append(
@@ -942,7 +961,7 @@ def main():
                 scored.append(r)
             print(f"batch {g0 // B + 1} of {len(flat) // B} done", flush=True)
         summary = {}
-        for a in ["plain"] + list(routes):
+        for a in list(scored[0]["arms"]):
             ok = [r["arms"][a]["pred"] == r["gold"] for r in scored]
             base = [r["arms"]["plain"]["pred"] == r["gold"] for r in scored]
             d = [int(x) - int(y) for x, y in zip(ok, base)]
