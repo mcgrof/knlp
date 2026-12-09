@@ -428,6 +428,8 @@ class HostStagedGpuTests(unittest.TestCase):
         self.assertEqual(data["gpu_provider"], "host_memory_stand_in")
         self.assertEqual(data["destination"], "gpu-via-host")
         self.assertEqual(data["correctness"], "all_selected_bytes_verified")
+        # The first note names this route, not the CPU-only replay.
+        self.assertIn("driver copies", data["notes"][0])
         descriptor, staged, block = data["results"]
         for row in (descriptor, staged):
             for sample in row["samples"]:

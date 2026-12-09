@@ -1275,6 +1275,7 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
             << "  \"selected_fragments\": " << e.count << ",\n"
             << "  \"useful_bytes\": " << e.count * c.fragment << ",\n"
             << "  \"notes\": [\"" << (gpu ? "Reads land in GPU memory through a registered DMA-BUF; the staged path scatters on the GPU"
+                                  : via_host ? "Reads land in pinned host memory; driver copies move them to GPU memory after the last read, inside timing"
                                            : "CPU/POSIX analogues, not engine or CUDA timings")
             << "\", \"" << (c.io == "uring" ? "io_uring keeps queue_depth reads in flight; submissions count reads, syscalls count io_uring_enter calls"
                                             : "One synchronous request at a time; syscall counts are not NVMe command counts")
