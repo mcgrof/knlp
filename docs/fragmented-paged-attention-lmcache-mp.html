@@ -477,9 +477,15 @@ lets the other requests run, and the return waits 0.16 to 0.40 s.</p>
 without returns. Mark <sup>b</sup>: fewer than 90% of the returns were on
 time, which means a first token within 1.0 s of the scheduled arrival.
 In the LMCache cell 16 of 116 returns were late. In the SGLang cell 8 of
-14 returns waited 2.7 to 11.7 s in the engine's queue while it reported
-that 5 to 41% of its token pool was in use; the cause was not found and
-no other cell showed it.</p>
+14 returns waited 2.7 to 11.7 s in the engine's queue. The engine's log
+shows one return left in the queue half a second after all 16 streams
+had restarted, and no admission from then until the streams ended. That
+matches a state of its scheduler: when it finds no room for a request it
+<a href="https://github.com/sgl-project/sglang/blob/297e54fd105e974cdf401e5b4d20253a22c16f90/python/sglang/srt/managers/scheduler.py#L4280-L4284">sets a flag</a>
+and <a href="https://github.com/sgl-project/sglang/blob/297e54fd105e974cdf401e5b4d20253a22c16f90/python/sglang/srt/managers/scheduler.py#L4094-L4101">admits no request</a>
+until one leaves the running batch. The streams of this load all end
+together, 11.5 s later; traffic whose requests end at different times
+clears the flag sooner. No other cell showed it.</p>
 <p>SGLang's two kernel cells and its batched direct cell agree within 2%
 at 32 streams and within 8% at 4 and 16 streams. This test therefore
 gives no support to the idea that driver-submitted copies keep more
@@ -490,9 +496,77 @@ throughput than the other SGLang cells at 8 GiB/s and 32 streams.
 LMCache MP equals SGLang at 32 streams and keeps far more at 4 and 16
 streams: it loses 25 to 26% at 8 GiB/s where SGLang's kernel cells lose
 41 to 44%.</p>
+<h3>Under a prefill load</h3>
+<p>The same test ran with a prefill-heavy load in place of the streams:
+1, 2 or 4 new prompts of 2,250 tokens arrive each second and get a
+16-token answer. Eight conversations return, so that the host tier of
+32 GiB keeps them beside the new prompts. With 16 conversations the new
+prompts pushed them out of the tier, and the engines computed the
+returns again. The result is the prompt tokens per second of the new
+prompts whose requests met both targets.</p>
+<p>At 1 and 2 prompts each second no engine lost prefill throughput at
+any return rate up to 8 GiB/s: LMCache MP and SGLang's kernel backend
+kept 2,277 and 4,550 tokens/s in every cell. An engine below its prefill
+limit serves the returns in time that it does not use. The decode
+streams above have no such time. At 4 prompts each second the engines
+are at their limit on this GPU:</p>
+<div class="scroll"><table>
+<caption>Prompt tokens per second of new prompts within both latency targets, at 4 new prompts each second, while conversations return from host memory</caption>
+<thead>
+<tr>
+<th scope="col">KV of the returns</th>
+<th scope="col">LMCache MP on vLLM</th>
+<th scope="col">SGLang kernel, page-first (default)</th>
+<th scope="col">SGLang direct, page-first-direct</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0 GiB/s</td>
+<td>8,995</td>
+<td>8,995</td>
+<td>8,995</td>
+</tr>
+<tr>
+<td>1 GiB/s</td>
+<td>6,943 (-23%) <sup>abc</sup></td>
+<td>8,995 (+0%)</td>
+<td>8,881 (-1%)</td>
+</tr>
+<tr>
+<td>2 GiB/s</td>
+<td>8,995 (-0%)</td>
+<td>8,766 (-3%)</td>
+<td>8,652 (-4%)</td>
+</tr>
+<tr>
+<td>4 GiB/s</td>
+<td>8,652 (-4%)</td>
+<td>8,081 (-10%)</td>
+<td>7,058 (-22%) <sup>a</sup></td>
+</tr>
+<tr>
+<td>8 GiB/s</td>
+<td>7,743 (-14%) <sup>a</sup></td>
+<td>6,487 (-28%) <sup>ab</sup></td>
+<td>5,804 (-35%) <sup>ab</sup></td>
+</tr>
+</tbody>
+</table></div>
+<p>Marks: <sup>a</sup> fewer than 90% of the new prompts met both
+targets; <sup>b</sup> less than 90% of the returning volume was on time;
+<sup>c</sup> the returns took less than 95% of their tokens from the
+cache. The LMCache cell at 1 GiB/s is not a host-hit cell: LMCache
+starts to evict at 80% of its tier, and the returns found 78% of their
+tokens there. At the limit, LMCache on vLLM keeps more than SGLang. At
+8 GiB/s 86% of its new prompts met the targets and none of its returns
+was late, against 64 to 71% and 16 to 25 late returns of 116 with
+SGLang. The two SGLang backends differ by 11 to 13% at 4 and 8 GiB/s,
+which one window does not resolve.</p>
+
 <p>Limits of this test: one host, one GPU, one model, one page size for
 each engine (16 tokens in vLLM, 64 in SGLang) and one window for each
-cell. The decode load is synthetic. The answer of a return has 24
+cell. Both loads are synthetic. The answer of a return has 24
 tokens; the cost of a longer answer was not measured. The control has
 two conversations, so two returns of one conversation can be in a batch
 together. In three control cells of SGLang at 32 streams
