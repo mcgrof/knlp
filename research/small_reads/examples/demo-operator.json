@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "max_active_jobs": 1,
+  "inputs": [],
+  "profiles": [
+    {
+      "id": "cpu-demo",
+      "kind": "experiment",
+      "workflow_ids": ["synthetic"],
+      "command": ["{python}", "-m", "research.small_reads.demo_worker"],
+      "environment": {"PYTHONPATH": "{repo}"},
+      "timeout_seconds": 30,
+      "max_log_bytes": 1048576,
+      "output": {"format": "normalized-v1", "path": "{output}/capture.json"}
+    }
+  ]
+}

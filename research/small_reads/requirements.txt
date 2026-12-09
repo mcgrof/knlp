@@ -1,0 +1,2 @@
+jsonschema==4.26.0
+kconfiglib==14.1.0

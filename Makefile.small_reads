@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MIT
+
+SMALL_READS_STATE ?= $(or $(subst ",,$(CONFIG_SMALL_READS_STATE_ROOT)),build/small-reads)
+SMALL_READS_CONFIG ?= $(subst ",,$(CONFIG_SMALL_READS_OPERATOR_CONFIG))
+SMALL_READS_PYTHON ?= $(PYTHON)
+SMALL_READS = $(SMALL_READS_PYTHON) -m research.small_reads --state-root "$(SMALL_READS_STATE)" $(if $(SMALL_READS_CONFIG),--operator-config "$(SMALL_READS_CONFIG)")
+
+.PHONY: small-reads small-reads-demo small-reads-mcp small-reads-test small-reads-workflows small-reads-config
+small-reads: small-reads-demo
+
+small-reads-demo:
+	@$(SMALL_READS) demo
+
+small-reads-mcp:
+	@$(SMALL_READS) serve
+
+small-reads-workflows:
+	@$(SMALL_READS) call list_workflows
+
+small-reads-config:
+	@$(SMALL_READS_PYTHON) -m research.small_reads.config_cli --config "$(CONFIG_FILE)" --state-root "$(SMALL_READS_STATE)"
+
+small-reads-test:
+	@$(SMALL_READS_PYTHON) -m unittest discover -s tests/small_reads -v
+
+ifeq ($(CONFIG_KNLP_SMALL_READS),y)
+.DEFAULT_GOAL := small-reads-config
+endif

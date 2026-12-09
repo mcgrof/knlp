@@ -6,3 +6,31 @@ config KNLP_DISKGRAPH_PAGE_CACHE
 	help
 	  Run a CPU-only temporal graph sampling fixture with the pinned
 	  DiskGraph buffered backend and replay its recorded read requests.
+
+if KNLP_DISKGRAPH_PAGE_CACHE
+
+config KNLP_DISKGRAPH_DATASET
+	string "CPU dataset: fixture or rel-stack"
+	default "fixture"
+
+config KNLP_DISKGRAPH_SEEDS
+	int "Query roots per pass"
+	range 1 8192
+	default 512
+
+config KNLP_DISKGRAPH_THREADS
+	int "Native workers"
+	range 1 16
+	default 2
+
+config KNLP_DISKGRAPH_QD
+	int "Read queue depth"
+	range 1 128
+	default 32
+
+config KNLP_DISKGRAPH_PASSES
+	int "Sampling passes"
+	range 1 4
+	default 2
+
+endif

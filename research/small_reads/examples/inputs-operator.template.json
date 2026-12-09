@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "max_active_jobs": 1,
+  "inputs": [
+    {
+      "id": "kumo-stock-cold",
+      "workflow_id": "kumo",
+      "format": "kumo-receipt-v1",
+      "path": "/srv/evidence/kumo/audit.json",
+      "options": {
+        "variant": "stock",
+        "pass_index": 0
+      }
+    },
+    {
+      "id": "kumo-reuse-cold",
+      "workflow_id": "kumo",
+      "format": "kumo-receipt-v1",
+      "path": "/srv/evidence/kumo/audit.json",
+      "options": {
+        "variant": "reuse",
+        "pass_index": 0
+      }
+    },
+    {
+      "id": "kumo-live",
+      "workflow_id": "kumo",
+      "format": "kumo-directory-v1",
+      "path": "/srv/evidence/kumo/run",
+      "options": {
+        "pass_index": 0
+      }
+    },
+    {
+      "id": "dgraphfin-summary",
+      "workflow_id": "dgraphfin",
+      "format": "dgraphfin-summary-v1",
+      "path": "/srv/evidence/dgraphfin/summary.json",
+      "options": {
+        "layout": "natural",
+        "access": "neighbor"
+      }
+    },
+    {
+      "id": "dgraphfin-trace",
+      "workflow_id": "dgraphfin",
+      "format": "dgraphfin-trace-v1",
+      "path": "/srv/evidence/dgraphfin/run",
+      "options": {
+        "namespace_exclusive": false
+      }
+    }
+  ],
+  "profiles": []
+}

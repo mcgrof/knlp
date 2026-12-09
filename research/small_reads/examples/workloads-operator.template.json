@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "max_active_jobs": 1,
+  "inputs": [],
+  "profiles": [
+    {
+      "id": "dgraphfin-smoke",
+      "kind": "experiment",
+      "workflow_ids": [
+        "dgraphfin"
+      ],
+      "repository": "/srv/knlp",
+      "revision": "REPLACE_WITH_FULL_40_HEX_COMMIT",
+      "command": [
+        "{python}",
+        "{repo}/gnn/benchmark_ssd.py",
+        "--smoke",
+        "--no-direct",
+        "--layouts",
+        "{param.layout}",
+        "--time",
+        "{param.seconds}",
+        "--ssd-dir",
+        "{work}/store",
+        "--out-json",
+        "{output}/summary.json"
+      ],
+      "working_directory": "{repo}",
+      "environment": {
+        "PYTHONPATH": "{repo}"
+      },
+      "timeout_seconds": 300,
+      "max_log_bytes": 1048576,
+      "max_file_bytes": 268435456,
+      "output": {
+        "format": "dgraphfin-summary-v1",
+        "path": "{output}/summary.json",
+        "options": {
+          "layout": "{param.layout}",
+          "access": "{param.access}"
+        }
+      }
+    },
+    {
+      "id": "kumo-buffered",
+      "kind": "experiment",
+      "workflow_ids": [
+        "kumo"
+      ],
+      "repository": "/srv/knlp",
+      "revision": "REPLACE_WITH_FULL_40_HEX_COMMIT",
+      "command": [
+        "/srv/diskgraph/venv/bin/python",
+        "{repo}/tools/reproduce/diskgraph/workload.py",
+        "--dataset",
+        "{param.dataset}",
+        "--backend",
+        "buffered",
+        "--work",
+        "/srv/diskgraph",
+        "--run",
+        "{output}",
+        "--seeds",
+        "{param.seeds}",
+        "--threads",
+        "{param.threads}",
+        "--qd",
+        "{param.queue_depth}",
+        "--passes",
+        "{param.passes}"
+      ],
+      "working_directory": "{repo}",
+      "environment": {
+        "PYTHONPATH": "{repo}"
+      },
+      "timeout_seconds": 300,
+      "max_log_bytes": 1048576,
+      "max_file_bytes": 268435456,
+      "output": {
+        "format": "kumo-directory-v1",
+        "path": "{output}",
+        "options": {
+          "pass_index": 0
+        }
+      }
+    }
+  ]
+}

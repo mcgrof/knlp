@@ -1,0 +1,165 @@
+{
+  "schema_version": 1,
+  "recipes": [
+    {
+      "id": "page_locality",
+      "title": "Place related records on fewer pages",
+      "origin": "DGraphFin layout experiments",
+      "requirements": {
+        "immutable_records": true,
+        "reorderable_layout": true
+      },
+      "change": "Reorder physical records while retaining an exact logical-to-physical mapping. Replay the same requested records.",
+      "controls": [
+        "same dataset and logical query sequence",
+        "same returned records",
+        "same memory limit and cache state",
+        "same storage stack and device geometry"
+      ],
+      "measure": [
+        "nvme_read_bytes per operation",
+        "file_submitted_bytes per operation",
+        "distinct requested pages",
+        "CPU time and end-to-end latency"
+      ],
+      "primary_metric": "nvme_read_bytes",
+      "quality_gate": "Exact returned-record digest; model quality if sampling changes.",
+      "risks": [
+        "Preprocessing and index size can outweigh savings.",
+        "A query-specific layout may overfit the development trace."
+      ],
+      "decision": "A lower byte count is promising only on matched held-out queries, without missing records or resource regressions. Repeat paired runs.",
+      "sources": [
+        "https://github.com/mcgrof/knlp/blob/main/docs/gnn-dgraphfin.md"
+      ]
+    },
+    {
+      "id": "page_aware_batching",
+      "title": "Group work that uses the same pages",
+      "origin": "DGraphFin page-aware sampling",
+      "requirements": {
+        "reorderable_queries": true
+      },
+      "change": "Group compatible requests by page locality. If the sampler changes the graph or supervision, evaluate that as a separate algorithm change.",
+      "controls": [
+        "same query set when only reordering",
+        "same effective batch and training budget for sampler changes",
+        "held-out quality task",
+        "same memory and cache budgets"
+      ],
+      "measure": [
+        "nvme_read_bytes per useful operation",
+        "useful features or supervised examples per second",
+        "quality metric",
+        "CPU time and latency"
+      ],
+      "primary_metric": "nvme_read_bytes",
+      "quality_gate": "Exact outputs for reorder-only; matched model-quality evidence for changed sampling.",
+      "risks": [
+        "Lower bytes per second can simply mean less useful work.",
+        "Changed neighbors can change model quality."
+      ],
+      "decision": "Do not infer quality preservation from an I/O trace. Require a matched quality evaluation when the sampled work differs.",
+      "sources": [
+        "https://github.com/mcgrof/knlp/blob/main/docs/gnn-dgraphfin.md"
+      ]
+    },
+    {
+      "id": "batch_page_reuse",
+      "title": "Reuse immutable pages within one batch",
+      "origin": "DGraphFin locality lesson tested in Kumo DiskGraph",
+      "requirements": {
+        "immutable_records": true,
+        "repeated_pages_within_batch": true
+      },
+      "change": "Keep completed page buffers under an explicit byte budget for one batch. Key by artifact version, file identity, and page offset; release at the batch boundary.",
+      "controls": [
+        "same planner query stream and returned features",
+        "same total memory limit, including page cache",
+        "same cold/warm state",
+        "same layout, queue depth and worker count"
+      ],
+      "measure": [
+        "file_submitted_bytes",
+        "nvme_read_bytes",
+        "CPU time",
+        "batch p95",
+        "peak anonymous and file memory"
+      ],
+      "primary_metric": "nvme_read_bytes",
+      "quality_gate": "Identical returned-feature digest and planner workload.",
+      "risks": [
+        "Kumo reduced submissions without reducing cold NVMe traffic.",
+        "Additional userspace memory can displace the page cache.",
+        "Locking and buffer bookkeeping can increase CPU and latency."
+      ],
+      "decision": "Report file savings separately. Reject a device-I/O benefit claim if device bytes do not fall. Treat higher CPU, latency, or device bytes as regressions to investigate.",
+      "sources": [
+        "https://knlp.io/kumo-diskgraph-page-cache.html"
+      ]
+    },
+    {
+      "id": "record_packing",
+      "title": "Read complete records and share page fetches",
+      "origin": "Candidate extension for retrieval records",
+      "requirements": {
+        "immutable_records": true
+      },
+      "change": "Compare packed and aligned records, preserve full-record reconstruction, and deduplicate shared page reads within a batch.",
+      "controls": [
+        "same requested records and recall target",
+        "same record representation",
+        "same cache and memory limits"
+      ],
+      "measure": [
+        "file_submitted_bytes",
+        "nvme_read_bytes",
+        "record completeness",
+        "latency",
+        "retrieval quality"
+      ],
+      "primary_metric": "nvme_read_bytes",
+      "quality_gate": "Exact reconstructed records; retrieval quality when representation changes.",
+      "risks": [
+        "Alignment can increase storage footprint.",
+        "Records larger than a page must not be truncated.",
+        "An assumed request size is not device evidence."
+      ],
+      "decision": "Qualify the intent and device sensors before testing the hypothesis. No benefit has been established by this recipe.",
+      "sources": [
+        "https://github.com/mcgrof/knlp/blob/main/benchmarks/google_muvera/README.md"
+      ]
+    },
+    {
+      "id": "bounded_prefetch",
+      "title": "Prefetch a bounded set of upcoming banks",
+      "origin": "Candidate extension for document-bank replay",
+      "requirements": {
+        "full_backing_available": true
+      },
+      "change": "Overlap the next known bank read with current consumption, under an explicit byte and concurrency budget.",
+      "controls": [
+        "same bank sequence and complete tensor values",
+        "same total memory limit",
+        "same number of consumers"
+      ],
+      "measure": [
+        "nvme_read_bytes",
+        "unused prefetched bytes",
+        "CPU time",
+        "response p95",
+        "memory footprint"
+      ],
+      "primary_metric": "nvme_read_bytes",
+      "quality_gate": "Complete bank-byte identity; separate model evaluation if selection changes.",
+      "risks": [
+        "Speculative reads can increase amplification.",
+        "Prefetch latency improvements need not reduce bytes."
+      ],
+      "decision": "Evaluate latency and bytes as separate outcomes. Preserve a full backing copy and account for cancelled or unused reads.",
+      "sources": [
+        "https://github.com/mcgrof/knlp/blob/main/tools/reproduce/memorilla/README.md"
+      ]
+    }
+  ]
+}

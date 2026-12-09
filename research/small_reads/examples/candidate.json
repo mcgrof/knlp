@@ -1,0 +1,9 @@
+{
+  "queue": "ecosystem",
+  "source_url": "https://github.com/example/ai-workflow/pull/123",
+  "revision": "REPLACE_WITH_MERGED_COMMIT_SHA",
+  "title": "Example: file-backed retrieval records",
+  "event_kind": "merge",
+  "summary": "Illustrative producer event. Inspect the merged code for an application-intent boundary and a bounded CPU reproduction.",
+  "evidence": []
+}

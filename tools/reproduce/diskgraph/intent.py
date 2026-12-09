@@ -14,7 +14,10 @@ import stat
 import threading
 import time
 
-from device import load_extents, phase_bucket, select
+try:
+    from .device import load_extents, phase_bucket, select
+except ImportError:  # Direct script invocation remains supported.
+    from device import load_extents, phase_bucket, select
 
 PAGE = 4096
 BUF_LIMIT = 1 << 30

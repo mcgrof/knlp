@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+
+menuconfig KNLP_SMALL_READS
+	bool "Small-read analysis and MCP service"
+	default n
+	help
+	  Measure generated-record file reads, analyze installed captures,
+	  and expose the same tools to an agent over local MCP stdio.
+	  Device capture and background agents require operator profiles.
+
+if KNLP_SMALL_READS
+
+config SMALL_READS_STATE_ROOT
+	string "Persistent evidence and job directory"
+	default "build/small-reads"
+
+config SMALL_READS_OPERATOR_CONFIG
+	string "Operator input and command-profile JSON (optional)"
+	default ""
+
+config SMALL_READS_WORKFLOW
+	string "Workflow for contract inspection"
+	default "synthetic"
+
+config SMALL_READS_POLICY
+	string "Teaching policy: baseline or batch_reuse"
+	default "baseline"
+
+config SMALL_READS_RECORDS
+	int "Generated-record requests"
+	range 16 4096
+	default 256
+
+config SMALL_READS_RECORD_BYTES
+	int "Record bytes: 64, 128, 256, or 512"
+	range 64 512
+	default 64
+	help
+	  The service also checks the discrete allowed record sizes. Kconfig
+	  ranges alone do not describe every experiment constraint.
+
+config SMALL_READS_BATCH_SIZE
+	int "Requests per teaching batch"
+	range 1 256
+	default 32
+
+endif

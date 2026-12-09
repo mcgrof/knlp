@@ -95,6 +95,7 @@ include Makefile.cs312
 include Makefile.fdec
 include Makefile.diskgraph
 include Makefile.rtj_continual
+include Makefile.small_reads
 
 # MUVERA presets use their own runners rather than the model training path.
 MUVERA_SELECTED := $(foreach v,GOOGLE_MUVERA_SMALL MUVERA_SMALL,\
@@ -113,7 +114,7 @@ MUVERA_CONFLICTS := $(foreach v,MODEL_GNN SUBLIMINAL_LEARNING \
 	KNLP_REPRODUCE_KMESH_REGISTERED \
 	KNLP_DMABUF KVTIDE \
 	KNLP_QUANT_FP8 KNLP_TF_REPRO \
-	KNLP_MODULAR_REPRO MATCHED_MICRO,$(if $(filter y,$(CONFIG_$(v))),CONFIG_$(v)))
+	KNLP_MODULAR_REPRO MATCHED_MICRO KNLP_SMALL_READS,$(if $(filter y,$(CONFIG_$(v))),CONFIG_$(v)))
 ifneq ($(words $(MUVERA_SELECTED) $(MUVERA_CONFLICTS)),1)
 $(error Conflicting workloads: $(strip $(MUVERA_SELECTED) $(MUVERA_CONFLICTS)))
 endif

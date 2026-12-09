@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "max_active_jobs": 1,
+  "inputs": [],
+  "profiles": [
+    {
+      "id": "source-assessor",
+      "kind": "assessment",
+      "repository": "/srv/knlp",
+      "revision": "REPLACE_WITH_FULL_40_HEX_COMMIT",
+      "command": [
+        "{python}",
+        "-m",
+        "research.small_reads.agent_cli",
+        "codex",
+        "--binary",
+        "/srv/agent-bin/codex",
+        "--mode",
+        "assessment"
+      ],
+      "working_directory": "{repo}",
+      "environment": {
+        "PYTHONPATH": "{repo}"
+      },
+      "inherit_environment": [
+        "HOME"
+      ],
+      "timeout_seconds": 900,
+      "max_log_bytes": 1048576,
+      "max_file_bytes": 268435456
+    },
+    {
+      "id": "adapter-builder",
+      "kind": "implementation",
+      "repository": "/srv/knlp",
+      "revision": "REPLACE_WITH_FULL_40_HEX_COMMIT",
+      "command": [
+        "{python}",
+        "-m",
+        "research.small_reads.agent_cli",
+        "claude",
+        "--binary",
+        "/srv/agent-bin/claude",
+        "--mode",
+        "implementation"
+      ],
+      "working_directory": "{repo}",
+      "environment": {
+        "PYTHONPATH": "{repo}"
+      },
+      "inherit_environment": [
+        "HOME"
+      ],
+      "timeout_seconds": 900,
+      "max_log_bytes": 1048576,
+      "max_file_bytes": 268435456
+    }
+  ]
+}

@@ -1,0 +1,296 @@
+{
+  "schema_version": 1,
+  "workflows": [
+    {
+      "id": "synthetic",
+      "title": "Small-read teaching workload",
+      "readiness": "supported",
+      "description": "Real buffered pread calls over generated records. Compare one read per record with page reuse inside a batch.",
+      "intent_definition": "Requested record bytes, counting repeated records.",
+      "formats": [
+        "normalized-v1"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "policy": {
+            "enum": [
+              "baseline",
+              "batch_reuse"
+            ],
+            "default": "baseline"
+          },
+          "records": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 4096,
+            "default": 256
+          },
+          "record_bytes": {
+            "type": "integer",
+            "enum": [
+              64,
+              128,
+              256,
+              512
+            ],
+            "default": 64
+          },
+          "batch_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 256,
+            "default": 32
+          }
+        },
+        "additionalProperties": false
+      },
+      "kconfig": {
+        "defconfig": "defconfigs/small-reads",
+        "symbols": [
+          "KNLP_SMALL_READS",
+          "SMALL_READS_WORKFLOW",
+          "SMALL_READS_POLICY",
+          "SMALL_READS_RECORDS",
+          "SMALL_READS_RECORD_BYTES",
+          "SMALL_READS_BATCH_SIZE"
+        ],
+        "parameter_symbols": {
+          "policy": "SMALL_READS_POLICY",
+          "records": "SMALL_READS_RECORDS",
+          "record_bytes": "SMALL_READS_RECORD_BYTES",
+          "batch_size": "SMALL_READS_BATCH_SIZE"
+        }
+      },
+      "recipe_ids": [
+        "batch_page_reuse",
+        "record_packing"
+      ],
+      "sources": [],
+      "limits": [
+        "Generated data; no application-quality claim.",
+        "File reads are measured. NVMe activity is unobserved."
+      ]
+    },
+    {
+      "id": "dgraphfin",
+      "title": "DGraphFin feature reads",
+      "readiness": "supported",
+      "description": "Analyze force-SSD feature-store summaries or join the ebpf-syscall GNN phase markers with NVMe events.",
+      "intent_definition": "Supervised seed feature bytes, counting repeats; distinct from all fetched neighbor features.",
+      "formats": [
+        "dgraphfin-summary-v1",
+        "dgraphfin-trace-v1",
+        "normalized-v1"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "access": {
+            "enum": [
+              "neighbor",
+              "page"
+            ],
+            "default": "neighbor"
+          },
+          "layout": {
+            "enum": [
+              "natural",
+              "random",
+              "bfs",
+              "metis"
+            ],
+            "default": "natural"
+          },
+          "seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 300,
+            "default": 12
+          }
+        },
+        "additionalProperties": false
+      },
+      "kconfig": {
+        "defconfig": "gnn/defconfigs/gnn-dgraphfin-force-ssd",
+        "symbols": [
+          "MODEL_GNN",
+          "GNN_FRAUD",
+          "GNN_FRAUD_FORCE_SSD",
+          "GNN_FRAUD_SSD_DIRECT",
+          "GNN_FRAUD_SSD_LAYOUTS",
+          "GNN_FRAUD_TIME_LIMIT"
+        ],
+        "parameter_symbols": {
+          "seconds": "GNN_FRAUD_TIME_LIMIT",
+          "layout": "GNN_FRAUD_SSD_LAYOUTS"
+        }
+      },
+      "recipe_ids": [
+        "page_locality",
+        "page_aware_batching",
+        "batch_page_reuse"
+      ],
+      "sources": [
+        "https://github.com/mcgrof/knlp/blob/main/docs/gnn-dgraphfin.md",
+        "https://github.com/SamsungDS/ebpf-syscall/tree/main/tools/reproduce/gnn-readamp"
+      ],
+      "limits": [
+        "Store counters alone are not NVMe measurements.",
+        "Time-bounded access patterns can perform different amounts of useful work.",
+        "Changing the sampler requires a separate quality comparison."
+      ]
+    },
+    {
+      "id": "kumo",
+      "title": "Kumo Engine / DiskGraph",
+      "readiness": "supported",
+      "description": "Analyze the pinned CPU DiskGraph Buffered intent capture, attributed NVMe events, or archived audited receipts.",
+      "intent_definition": "Encoded planner header and record ranges, counting repeated requests.",
+      "formats": [
+        "kumo-directory-v1",
+        "kumo-receipt-v1",
+        "normalized-v1"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dataset": {
+            "enum": [
+              "fixture",
+              "rel-stack"
+            ],
+            "default": "fixture"
+          },
+          "seeds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8192,
+            "default": 512
+          },
+          "threads": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "default": 2
+          },
+          "queue_depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "default": 32
+          },
+          "passes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 2
+          }
+        },
+        "additionalProperties": false
+      },
+      "kconfig": {
+        "defconfig": "defconfigs/diskgraph-page-cache",
+        "symbols": [
+          "KNLP_DISKGRAPH_PAGE_CACHE",
+          "KNLP_DISKGRAPH_DATASET",
+          "KNLP_DISKGRAPH_SEEDS",
+          "KNLP_DISKGRAPH_THREADS",
+          "KNLP_DISKGRAPH_QD",
+          "KNLP_DISKGRAPH_PASSES"
+        ],
+        "parameter_symbols": {
+          "dataset": "KNLP_DISKGRAPH_DATASET",
+          "seeds": "KNLP_DISKGRAPH_SEEDS",
+          "threads": "KNLP_DISKGRAPH_THREADS",
+          "queue_depth": "KNLP_DISKGRAPH_QD",
+          "passes": "KNLP_DISKGRAPH_PASSES"
+        }
+      },
+      "recipe_ids": [
+        "batch_page_reuse",
+        "page_locality"
+      ],
+      "sources": [
+        "https://knlp.io/kumo-diskgraph-page-cache.html"
+      ],
+      "limits": [
+        "Current raw adapter requires the Buffered intent format; mmap needs application instrumentation.",
+        "NVMe attribution requires immutable local files and qualified extent mappings.",
+        "Batch buffer reuse can increase CPU cost or compete with the page cache."
+      ]
+    },
+    {
+      "id": "muvera",
+      "title": "MUVERA retrieval records",
+      "readiness": "candidate",
+      "description": "Existing retrieval and resident-memory benchmarks provide an integration starting point. Device introspection is not yet qualified.",
+      "intent_definition": "Complete retrieval record bytes requested by the selected retrieval stage.",
+      "formats": [
+        "normalized-v1"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "kconfig": {
+        "defconfig": "configs/defconfig-google-muvera-small",
+        "symbols": [],
+        "parameter_symbols": {}
+      },
+      "recipe_ids": [
+        "record_packing",
+        "batch_page_reuse"
+      ],
+      "sources": [
+        "https://knlp.io/muvera.html",
+        "https://github.com/mcgrof/knlp/blob/main/benchmarks/google_muvera/README.md"
+      ],
+      "limits": [
+        "Do not convert assumed 4 KiB traffic into measured NVMe bytes.",
+        "Read the complete record, including records larger than a page.",
+        "Keep Google's implementation distinct from the legacy local FDE approximation."
+      ]
+    },
+    {
+      "id": "memorilla",
+      "title": "Memorilla document banks",
+      "readiness": "candidate",
+      "description": "Existing CPU bank-fetch replay can supply intent and content validation. A device-introspection adapter still needs qualification.",
+      "intent_definition": "Complete document-bank tensor ranges consumed by the reader, counting repeated requests.",
+      "formats": [
+        "normalized-v1"
+      ],
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "kconfig": {
+        "defconfig": "defconfigs/memorilla-lmcache-mapped",
+        "symbols": [
+          "KNLP_MEM_ROOT",
+          "KNLP_MEM_ARTIFACT_BACKING",
+          "KNLP_MEM_POOL_BYTES",
+          "KNLP_MEM_MAX_MAPPINGS",
+          "KNLP_MEM_DOCUMENT_PREFETCH"
+        ],
+        "parameter_symbols": {}
+      },
+      "recipe_ids": [
+        "batch_page_reuse",
+        "bounded_prefetch"
+      ],
+      "sources": [
+        "https://knlp.io/memorilla-vs-cartridges.html",
+        "https://github.com/mcgrof/knlp/blob/main/tools/reproduce/memorilla/README.md"
+      ],
+      "limits": [
+        "Mapped-byte counters are not physical device bytes.",
+        "This is document memory, not interchangeable transformer KV prefixes.",
+        "A storage replay does not establish decoder quality or online token latency."
+      ]
+    }
+  ]
+}
