@@ -642,7 +642,7 @@ def _native_section(native):
     if not native:
         return '<section id="cpu"><h2>CPU measurements</h2><p>No local CPU replay results were included in this report. The figures above remain projections.</p></section>'
     parts = [
-        '<section id="cpu"><span class="eyebrow">Measured locally</span><h2>Replay results</h2><p>These runs execute host-memory copies or regular-file reads. They check every selected byte. With a host destination the staged path scatters on the CPU; it does not measure a GPU kernel. A run marked DMA-BUF reads with io_uring straight into a registered buffer; with GPU memory its staged path scatters on the GPU. Reads submitted are not NVMe commands.</p>'
+        '<section id="cpu"><span class="eyebrow">Measured locally</span><h2>Replay results</h2><p>These runs execute host-memory copies or regular-file reads. They check every selected byte. With a host destination the staged path scatters on the CPU; it does not measure a GPU kernel. A run marked DMA-BUF reads with io_uring straight into a registered buffer; with GPU memory its staged path scatters on the GPU. A run through host staging reads into pinned host memory and then copies to GPU memory. Reads submitted are not NVMe commands.</p>'
     ]
     for index, entry in enumerate(native):
         run = entry.get("result", entry) if isinstance(entry, dict) else {}
@@ -657,6 +657,7 @@ def _native_section(native):
         destinations = {
             "dmabuf-heap": "DMA-BUF in host memory",
             "dmabuf-gpu": "DMA-BUF in GPU memory",
+            "gpu-via-host": "GPU memory through host staging",
         }
         destination = destinations.get(run.get("destination"))
         headline = entry.get(
@@ -698,6 +699,8 @@ def _native_section(native):
                 "memcpy_calls",
                 "memcpy_bytes",
                 "kernel_launches",
+                "upload_calls",
+                "upload_ms",
             ):
                 values = [sample[key] for sample in samples if numeric(sample.get(key))]
                 rows[policy][key] = median(values) if values else row.get(key)
@@ -750,12 +753,32 @@ def _native_section(native):
                     ("Descriptors per repetition (median)", "descriptors", number),
                     ("Host memcpy bytes (median)", "memcpy_bytes", byte_size),
                     ("GPU kernel launches (median)", "kernel_launches", number),
+                    *(
+                        (
+                            (
+                                "Driver copies to the GPU (median)",
+                                "upload_calls",
+                                number,
+                            ),
+                            (
+                                "Time of those copies (median)",
+                                "upload_ms",
+                                lambda x: f"{number(x)} ms" if numeric(x) else "—",
+                            ),
+                        )
+                        if run.get("destination") == "gpu-via-host"
+                        else ()
+                    ),
                     ("Staging allocation", "staging_bytes", byte_size),
                 ),
                 (
-                    "Measured reads into GPU memory; the scatter runs on the GPU"
-                    if run.get("gpu_measured")
-                    else "Measured CPU/POSIX work; no GPU timing is included"
+                    "Measured reads into pinned host memory and driver copies to GPU memory"
+                    if run.get("destination") == "gpu-via-host"
+                    else (
+                        "Measured reads into GPU memory; the scatter runs on the GPU"
+                        if run.get("gpu_measured")
+                        else "Measured CPU/POSIX work; no GPU timing is included"
+                    )
                 ),
             )
         )

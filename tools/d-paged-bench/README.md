@@ -208,6 +208,26 @@ python3 d_paged_bench.py build-native --gpu hip --output /tmp/d-paged-gpu
     --queue-depth 16 --dest dmabuf-gpu > /tmp/dpaged-gpu-dense.json
 ```
 
+### The route through host staging
+
+`--dest gpu-via-host` is the route that the tested engines use today,
+for comparison with the reads straight into GPU memory. It reads into
+host memory exactly as `--dest host` does, with any `--io` and cache
+mode, and pins that memory. When the reads of a run are complete, the
+driver copies the bytes to the same offsets in GPU memory: one copy
+for each read unit of the path (a run of blocks, or one fragment), then
+one wait for all of them. The time of a run covers the reads and the
+copies; the fields `upload_calls`, `upload_bytes` and `upload_ms` of a
+sample give the copies alone. The check of the selected bytes reads
+them back from GPU memory. This destination needs a build with a GPU
+memory provider and no DMA-BUF support in the kernel.
+
+```sh
+/tmp/d-paged-gpu --directory /mnt/test-volume --bytes 16777216 \
+    --active-fraction 1 --iterations 20 --direct --io uring \
+    --queue-depth 16 --dest gpu-via-host > /tmp/dpaged-gpu-staged.json
+```
+
 ## What each path does
 
 | Strategy | Native CPU/file replay | Projection model |

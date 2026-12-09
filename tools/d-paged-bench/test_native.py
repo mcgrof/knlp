@@ -342,6 +342,8 @@ class NativeReplayTests(unittest.TestCase):
             ["--io", "uring", "--memory"],
             ["--dest", "dmabuf-heap"],
             ["--dest", "dmabuf-heap", "--io", "uring"],
+            ["--dest", "gpu-via-host"],
+            ["--dest", "gpu"],
             ["--reuse-blocks"],
             ["--order", "sorted"],
             ["--descriptor-reads", "single"],
@@ -359,6 +361,142 @@ class NativeReplayTests(unittest.TestCase):
                 )
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
+
+
+class HostStagedGpuTests(unittest.TestCase):
+    """The route through host staging, with a stand-in for GPU memory."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory(prefix="d-paged-native-test-")
+        here = Path(__file__).parent
+        provider = here / "test_stand_in_gpu.h"
+        cls.binaries = {}
+        for name, extra in (("sync", []), ("uring", ["-DDPB_URING"])):
+            binary = Path(cls.build.name) / f"native-{name}"
+            built = subprocess.run(
+                [
+                    os.environ.get("CXX", "g++"),
+                    "-O2",
+                    "-std=c++17",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    f'-DDPB_GPU_PROVIDER="{provider}"',
+                    *extra,
+                    str(here / "native.cpp"),
+                    "-o",
+                    str(binary),
+                    *(["-luring"] if extra else []),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if built.returncode == 0:
+                cls.binaries[name] = binary
+            elif name == "sync":
+                raise RuntimeError(built.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.build.cleanup()
+
+    def run_cell(self, binary, *args):
+        with tempfile.TemporaryDirectory(prefix="d-paged-data-test-") as directory:
+            result = subprocess.run(
+                [
+                    str(binary),
+                    "--bytes",
+                    "1048576",
+                    "--iterations",
+                    "2",
+                    "--directory",
+                    directory,
+                    "--dest",
+                    "gpu-via-host",
+                    *map(str, args),
+                ],
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            return json.loads(result.stdout)
+
+    def check_uploads(self, data, selected):
+        self.assertEqual(data["measurement_kind"], "gpu_host_staged_replay")
+        self.assertTrue(data["gpu_measured"])
+        self.assertEqual(data["gpu_provider"], "host_memory_stand_in")
+        self.assertEqual(data["destination"], "gpu-via-host")
+        self.assertEqual(data["correctness"], "all_selected_bytes_verified")
+        descriptor, staged, block = data["results"]
+        for row in (descriptor, staged):
+            for sample in row["samples"]:
+                # One driver copy for each fragment that the path read.
+                self.assertEqual(sample["upload_calls"], selected)
+                self.assertEqual(sample["upload_bytes"], selected * 4096)
+        for sample in block["samples"]:
+            # Whole blocks: every byte that was read goes to the GPU.
+            self.assertEqual(sample["upload_bytes"], block["source_bytes"])
+            self.assertLessEqual(sample["upload_calls"], selected)
+            self.assertGreaterEqual(sample["upload_calls"], 1)
+        checksums = {s["checksum"] for row in data["results"] for s in row["samples"]}
+        self.assertEqual(len(checksums), 1)
+
+    def test_every_path_uploads_the_bytes_it_read(self):
+        data = self.run_cell(self.binaries["sync"])
+        self.check_uploads(data, 256)
+        # 16 blocks of 65536 bytes in one read: one copy for that read.
+        self.assertEqual(data["results"][2]["samples"][0]["upload_calls"], 1)
+
+    def test_a_sparse_selection_uploads_only_what_was_read(self):
+        data = self.run_cell(
+            self.binaries["sync"],
+            "--active-fraction",
+            "0.0625",
+            "--selection",
+            "random",
+        )
+        self.check_uploads(data, 16)
+        self.assertGreater(data["results"][2]["source_bytes"], 65536)
+
+    def test_reads_in_flight_end_before_the_uploads(self):
+        if "uring" not in self.binaries:
+            self.skipTest("no io_uring build")
+        try:
+            data = self.run_cell(
+                self.binaries["uring"],
+                "--io",
+                "uring",
+                "--queue-depth",
+                "8",
+                "--max-read-bytes",
+                "65536",
+            )
+        except subprocess.CalledProcessError as error:
+            if "io_uring" in error.stderr:
+                self.skipTest("io_uring is not available here")
+            raise
+        self.check_uploads(data, 256)
+        # 16 reads of one block each: one copy for each of them.
+        self.assertEqual(data["results"][2]["samples"][0]["upload_calls"], 16)
+
+    def test_a_paced_stream_reports_the_upload_time(self):
+        data = self.run_cell(
+            self.binaries["sync"],
+            "--pace-gib-s",
+            "0.02",
+            "--pace-seconds",
+            "1",
+            "--pace-path",
+            "block",
+            "--pace-regions",
+            "2",
+        )
+        self.assertEqual(data["measurement_kind"], "paced_replay")
+        self.assertTrue(data["gpu_measured"])
+        self.assertEqual(data["correctness"], "first_and_last_restore_verified")
+        self.assertGreater(data["paced"]["restores_served"], 0)
+        self.assertGreaterEqual(data["paced"]["upload_ms"]["p50"], 0)
 
 
 if __name__ == "__main__":

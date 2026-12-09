@@ -5,6 +5,7 @@
 //   -DDPB_URING -luring                    --io uring, --dest dmabuf-heap
 //   -DDPB_GPU_HIP -lamdhip64 -lhsa-runtime64 -lhiprtc
 //                                          --dest dmabuf-gpu on AMD (needs DPB_URING)
+//                                          and --dest gpu-via-host
 //   -DDPB_GPU_PROVIDER='"file.h"'          another GPU memory provider
 #include <algorithm>
 #include <array>
@@ -44,7 +45,8 @@
 
 // GPU memory providers. A provider defines struct GpuMemory: it allocates
 // GPU memory, exports it as one DMA-BUF, and can fill it, copy it to the
-// host and scatter fragments inside it.
+// host and scatter fragments inside it. It can also pin host memory and
+// queue driver copies from it, for the route through host staging.
 #if defined(DPB_GPU_PROVIDER)
 // The header defines struct GpuMemory with the interface of the built-in one.
 #include DPB_GPU_PROVIDER
@@ -128,6 +130,17 @@ struct GpuMemory {
   void download(unsigned char *host, size_t offset, size_t n) {
     check(hipMemcpy(host, static_cast<char *>(base) + offset, n, hipMemcpyDeviceToHost), "download");
   }
+  // Pin host memory, so that the driver copies from it without a bounce.
+  void pin(void *host, size_t n) {
+    check(hipHostRegister(host, n, hipHostRegisterDefault), "pin host memory");
+  }
+  void unpin(void *host) { (void)hipHostUnregister(host); }
+  // Queue one copy from host memory to the same offset in GPU memory.
+  void upload(const unsigned char *host, size_t offset, size_t n) {
+    check(hipMemcpyAsync(static_cast<char *>(base) + offset, host, n, hipMemcpyHostToDevice, nullptr),
+          "upload");
+  }
+  void synchronize() { check(hipDeviceSynchronize(), "synchronize"); }
   // Copy n fragments from the staging area to their slots; returns launches.
   uint64_t scatter(size_t staging_offset, const uint64_t *map, size_t n, size_t fragment) {
     if (!n) return 0;
@@ -212,7 +225,7 @@ struct Config {
   bool paced() const { return pace_seconds > 0; }
   // Direct reads use fresh blocks for every timed run unless told otherwise.
   bool cold() const { return direct && !reuse_blocks; }
-  bool dmabuf() const { return dest != "host"; }
+  bool dmabuf() const { return dest == "dmabuf-heap" || dest == "dmabuf-gpu"; }
   size_t regions() const { return paced() ? pace_regions : cold() ? 3 : 1; }
   size_t file_bytes() const { return regions() * bytes + (cold() ? spoil : 0); }
 };
@@ -324,7 +337,7 @@ Config parse(int argc, char **argv) {
                    "  [--pace-gib-s R --pace-seconds T [--pace-path descriptor|staged|block]\n"
                    "   [--pace-regions N]]\n"
                    "  [--io sync|uring] [--queue-depth N]\n"
-                   "  [--dest host|dmabuf-heap|dmabuf-gpu]\n"
+                   "  [--dest host|dmabuf-heap|dmabuf-gpu|gpu-via-host]\n"
                    "  [--descriptor-reads vector|single] [--gpu-scatter kernel|memcpy]\n"
                    "Defaults: 16 MiB, 4096-byte fragments, 65536-byte blocks,\n"
                    "all fragments, random selection, 3 iterations, seed 1.\n"
@@ -348,6 +361,9 @@ Config parse(int argc, char **argv) {
                    "with -DDPB_URING). --dest dmabuf-heap and dmabuf-gpu read with\n"
                    "io_uring straight into a registered DMA-BUF and need --direct,\n"
                    "--io uring and a kernel with that interface.\n"
+                   "--dest gpu-via-host reads into pinned host memory as --dest host\n"
+                   "does and then copies to GPU memory with one driver copy for each\n"
+                   "read unit; it needs a build with a GPU memory provider.\n"
                    "The dataset is limited to 2 GiB; output contains no device identity.\n";
       std::exit(0);
     }
@@ -411,8 +427,8 @@ Config parse(int argc, char **argv) {
     throw std::runtime_error("order must be random or rotate");
   if (c.io != "sync" && c.io != "uring")
     throw std::runtime_error("io must be sync or uring");
-  if (c.dest != "host" && c.dest != "dmabuf-heap" && c.dest != "dmabuf-gpu")
-    throw std::runtime_error("dest must be host, dmabuf-heap or dmabuf-gpu");
+  if (c.dest != "host" && c.dest != "dmabuf-heap" && c.dest != "dmabuf-gpu" && c.dest != "gpu-via-host")
+    throw std::runtime_error("dest must be host, dmabuf-heap, dmabuf-gpu or gpu-via-host");
   if (c.descriptor_reads != "vector" && c.descriptor_reads != "single")
     throw std::runtime_error("descriptor-reads must be vector or single");
   if (c.gpu_scatter != "kernel" && c.gpu_scatter != "memcpy")
@@ -423,8 +439,8 @@ Config parse(int argc, char **argv) {
     throw std::runtime_error("--queue-depth above 1 needs --io uring");
   if (c.io == "sync" && c.descriptor_reads != "vector")
     throw std::runtime_error("--descriptor-reads single needs --io uring");
-  if (c.memory && (c.io != "sync" || c.dmabuf()))
-    throw std::runtime_error("--memory performs no I/O; it excludes --io uring and DMA-BUF destinations");
+  if (c.memory && (c.io != "sync" || c.dest != "host"))
+    throw std::runtime_error("--memory performs no I/O; it excludes --io uring and every destination but host");
   if (c.reuse_blocks && !c.direct)
     throw std::runtime_error("--reuse-blocks applies to --direct only");
   if (c.spoil % alignment || c.spoil > max_bytes)
@@ -532,6 +548,10 @@ struct Sample {
   uint64_t memcpy_calls = 0;
   uint64_t memcpy_bytes = 0;
   uint64_t kernel_launches = 0;
+  // Driver copies from host staging to GPU memory, and the time they took.
+  uint64_t upload_calls = 0;
+  uint64_t upload_bytes = 0;
+  double upload_ms = 0;
   uint64_t checksum = 0;
   uint64_t selected = 0;
   uint64_t touched = 0;
@@ -620,6 +640,11 @@ struct Destination {
   virtual uint64_t gpu_scatter(const uint64_t *, size_t, size_t) {
     throw std::runtime_error("this destination has no GPU scatter");
   }
+  // A destination behind host staging: what the reads bring into the host
+  // pool is then copied to the same offsets of GPU memory.
+  virtual bool uploads() const { return false; }
+  virtual void upload(size_t, size_t) {}
+  virtual void upload_done() {}
   Destination(const Destination &) = delete;
   Destination &operator=(const Destination &) = delete;
 };
@@ -636,6 +661,40 @@ struct HostDestination : Destination {
   void clear() override { std::memset(pool, 0xa5, pool_bytes); }
   const unsigned char *readable() override { return pool; }
 };
+
+#ifdef DPB_HAVE_GPU
+// GPU memory behind pinned host memory, the route of an engine that stages
+// storage reads in host memory. Reads land in the host pool as with
+// --dest host; driver copies then move them to the same offsets on the GPU.
+struct HostGpuDestination : Destination {
+  static size_t whole(size_t n) { return (n + huge - 1) / huge * huge; }
+  Buffer pool_buffer, staging_buffer;
+  GpuMemory memory;
+  Buffer shadow;
+  HostGpuDestination(size_t pool_size, size_t staging_size)
+      : Destination(pool_size, staging_size), pool_buffer(whole(pool_size)),
+        staging_buffer(staging_size), memory(whole(pool_size), false), shadow(pool_size) {
+    pool = pool_buffer.data;
+    staging = staging_buffer.data;
+    io_pool = reinterpret_cast<uintptr_t>(pool);
+    io_staging = reinterpret_cast<uintptr_t>(staging);
+    memory.pin(pool, pool_buffer.size);
+  }
+  ~HostGpuDestination() override { memory.unpin(pool); }
+  void clear() override {
+    std::memset(pool, 0xa5, pool_bytes);
+    memory.fill(0, pool_bytes, 0xa5);
+  }
+  // The bytes that reached GPU memory, not the host copy of them.
+  const unsigned char *readable() override {
+    memory.download(shadow.data, 0, pool_bytes);
+    return shadow.data;
+  }
+  bool uploads() const override { return true; }
+  void upload(size_t offset, size_t n) override { memory.upload(pool + offset, offset, n); }
+  void upload_done() override { memory.synchronize(); }
+};
+#endif
 
 #ifdef DPB_URING
 size_t dmabuf_size(size_t pool_size, size_t staging_size) {
@@ -900,6 +959,9 @@ struct Experiment {
     // reusable buffer. With reads in flight it holds the whole selection.
     size_t staging = c.io == "uring" ? std::max(count * c.fragment, c.fragment) : limit * c.fragment;
     if (c.dest == "host") dest = std::make_unique<HostDestination>(c.bytes, staging);
+#ifdef DPB_HAVE_GPU
+    else if (c.dest == "gpu-via-host") dest = std::make_unique<HostGpuDestination>(c.bytes, staging);
+#endif
 #ifdef DPB_URING
     else if (c.dest == "dmabuf-heap") dest = std::make_unique<HeapDestination>(c.bytes, staging);
 #ifdef DPB_HAVE_GPU
@@ -991,6 +1053,7 @@ struct Experiment {
     auto start = std::chrono::steady_clock::now();
     if (c.io == "uring") execute_uring(method, work, region, result);
     else execute_sync(method, work, region, result);
+    if (dest->uploads()) upload(method, work, result);
     auto end = std::chrono::steady_clock::now();
     if (counted && device_stat(c.stat_path, reads_after, sectors_after)) {
       result.device_reads = static_cast<int64_t>(reads_after - reads_before);
@@ -999,6 +1062,30 @@ struct Experiment {
     result.wall_ms = std::chrono::duration<double, std::milli>(end - start).count();
     result.cpu_ms = (cpu_seconds() - cpu_start) * 1000;
     return result;
+  }
+
+  // The second hop of a host-staged restore. The driver copies what the
+  // reads brought into pinned host memory to GPU memory: one copy for each
+  // read unit of the path (a block run, or one fragment), then one wait for
+  // all of them. The reads are complete before the first copy starts.
+  void upload(size_t method, const std::vector<Run> &work, Sample &result) {
+    auto begin = std::chrono::steady_clock::now();
+    for (const Run &run : work) {
+      if (method == 2) {
+        dest->upload(run.first * c.fragment, run.count * c.fragment);
+        ++result.upload_calls;
+        result.upload_bytes += run.count * c.fragment;
+        continue;
+      }
+      for (size_t j = 0; j < run.count; ++j) {
+        dest->upload(slots[run.first + j] * c.fragment, c.fragment);
+        ++result.upload_calls;
+        result.upload_bytes += c.fragment;
+      }
+    }
+    dest->upload_done();
+    result.upload_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
   }
 
   void execute_sync(size_t method, const std::vector<Run> &work, size_t region, Sample &result) {
@@ -1140,10 +1227,12 @@ struct Control {
 void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sample>, 3> &results,
           bool memory_backed_file, const Control &control) {
   const bool gpu = e.dest->gpu();
+  const bool via_host = e.dest->uploads();
   std::cout << std::setprecision(12);
   std::cout << "{\n  \"schema_version\": 2,\n  \"measurement_kind\": \""
-            << (c.memory ? "cpu_memory_replay" : gpu ? "gpu_dmabuf_replay" : "cpu_posix_replay") << "\",\n"
-            << "  \"gpu_measured\": " << (gpu ? "true" : "false") << ",\n  \"cache_mode\": \""
+            << (c.memory ? "cpu_memory_replay" : gpu ? "gpu_dmabuf_replay"
+                : via_host ? "gpu_host_staged_replay" : "cpu_posix_replay") << "\",\n"
+            << "  \"gpu_measured\": " << (gpu || via_host ? "true" : "false") << ",\n  \"cache_mode\": \""
             << (c.memory ? "memory" : c.direct ? "direct" : c.drop ? "buffered_drop_hint" : "buffered_warm")
             << "\",\n  \"filesystem_class\": \""
             << (c.memory ? "not_used" : memory_backed_file ? "tmpfs_or_ramfs" : "unclassified")
@@ -1155,6 +1244,8 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
   if (gpu)
     std::cout << "  \"gpu_provider\": \"" << GpuMemory::provider() << "\",\n  \"gpu_scatter\": \""
               << c.gpu_scatter << "\",\n";
+  else if (via_host)
+    std::cout << "  \"gpu_provider\": \"" << GpuMemory::provider() << "\",\n";
 #endif
 #ifdef DPB_URING
   if (e.ring && e.ring->fixed) {
@@ -1229,6 +1320,9 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
                 << ", \"descriptors\": " << s.descriptors << ", \"memcpy_calls\": " << s.memcpy_calls
                 << ", \"memcpy_bytes\": " << s.memcpy_bytes
                 << ", \"kernel_launches\": " << s.kernel_launches;
+      if (via_host)
+        std::cout << ", \"upload_calls\": " << s.upload_calls << ", \"upload_bytes\": "
+                  << s.upload_bytes << ", \"upload_ms\": " << s.upload_ms;
       if (s.device_reads >= 0)
         std::cout << ", \"device_reads\": " << s.device_reads
                   << ", \"device_bytes\": " << s.device_bytes;
@@ -1265,7 +1359,7 @@ int run_paced(const Config &c, Experiment &e) {
   const double useful = double(e.count * c.fragment);
   const double interval = useful / (c.pace_gib_s * 1073741824.0);
   const double window = double(c.pace_seconds);
-  std::vector<double> latency, waited, service;
+  std::vector<double> latency, waited, service, uploads;
   // A stop signal ends the stream after the restore in progress.
   std::signal(SIGTERM, request_stop);
   std::signal(SIGINT, request_stop);
@@ -1299,6 +1393,7 @@ int run_paced(const Config &c, Experiment &e) {
     latency.push_back((end - at) * 1e3);
     waited.push_back((begin - at) * 1e3);
     service.push_back(s.wall_ms);
+    uploads.push_back(s.upload_ms);
     read_bytes += s.read_bytes;
     submissions += s.submissions;
   }
@@ -1312,7 +1407,7 @@ int run_paced(const Config &c, Experiment &e) {
   if (served) verify(c, e.dest->readable(), plans[last].selected, e.slots, method == 2);
   std::cout << std::setprecision(10);
   std::cout << "{\n  \"schema_version\": 2,\n  \"measurement_kind\": \"paced_replay\",\n"
-            << "  \"gpu_measured\": " << (e.dest->gpu() ? "true" : "false") << ",\n"
+            << "  \"gpu_measured\": " << (e.dest->gpu() || e.dest->uploads() ? "true" : "false") << ",\n"
             << "  \"cache_mode\": \"" << (c.direct ? "direct" : "buffered_warm") << "\",\n"
             << "  \"io\": \"" << c.io << "\",\n  \"queue_depth\": " << c.queue_depth << ",\n"
             << "  \"destination\": \"" << c.dest << "\",\n  \"path\": \"" << names[method] << "\",\n"
@@ -1340,6 +1435,9 @@ int run_paced(const Config &c, Experiment &e) {
               << ", \"max\": " << quantile(waited, 1.0) << "}"
               << ", \"service_ms\": {\"p50\": " << quantile(service, 0.5)
               << ", \"p90\": " << quantile(service, 0.9) << ", \"max\": " << quantile(service, 1.0) << "}";
+    if (e.dest->uploads())
+      std::cout << ", \"upload_ms\": {\"p50\": " << quantile(uploads, 0.5)
+                << ", \"p90\": " << quantile(uploads, 0.9) << ", \"max\": " << quantile(uploads, 1.0) << "}";
   }
   std::cout << "},\n  \"restores\": [";
   for (size_t i = 0; i < served; ++i)
