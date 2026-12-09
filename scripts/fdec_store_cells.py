@@ -41,9 +41,11 @@ the cell without bricks included, as in the fdec matrix.
 A store is a KV object that other requests reuse, so ``cut`` writes a
 manifest for each record: the digest and the length of the source prefix,
 a marker that the selection reads no query, the selector, the coder and
-the digest of the code, the reader with its bricks, and a digest of the
-payload.  ``read`` refuses a store whose manifest names another source
-prefix, another payload or another reader.  A store with ``@`` in its name
+the digest of the code, the reader with its bricks, a digest of the
+payload, and a file with the positions that each layer and head keeps.
+``read`` refuses a store whose manifest names another source prefix,
+another payload or another reader, or whose positions do not describe
+the payload.  A store with ``@`` in its name
 is declared as written by another reader of the same model.
 
     python3 scripts/fdec_store_cells.py cut --bricks w8 --model M \\
@@ -123,6 +125,44 @@ def payload_digest(path):
     return h.hexdigest()
 
 
+def save_positions(path, keep, template_rows):
+    """Write which positions each layer and head keeps.  A store file holds
+    the count of cells for each head and the cells in position order, not the
+    positions: they are implicit in the rotation of the keys.  ``keep`` is
+    [layers, heads, rows] bool, and row r of the source is position r."""
+    import numpy as np
+    from safetensors.torch import save_file
+
+    keep = keep.cpu().bool()
+    bits = torch.from_numpy(np.packbits(keep.numpy().reshape(-1)))
+    shape = torch.tensor(list(keep.shape), dtype=torch.int64)
+    save_file({"bits": bits, "shape": shape}, str(path))
+    h = hashlib.sha256(str(tuple(keep.shape)).encode())
+    h.update(bits.numpy().tobytes())
+    return {
+        "file": Path(path).name,
+        "sha256": h.hexdigest(),
+        "kept_cells": int(keep.sum()),
+        "template_rows": int(template_rows),
+    }
+
+
+def load_positions(path, want):
+    """The [layers, heads, rows] bool mask of a positions file, checked
+    against its digest in the manifest."""
+    import numpy as np
+    from safetensors.torch import load_file
+
+    t = load_file(str(path))
+    shape = tuple(int(x) for x in t["shape"])
+    h = hashlib.sha256(str(shape).encode())
+    h.update(t["bits"].numpy().tobytes())
+    assert h.hexdigest() == want["sha256"], f"{path}: positions changed"
+    n = shape[0] * shape[1] * shape[2]
+    flat = np.unpackbits(t["bits"].numpy())[:n]
+    return torch.from_numpy(flat).bool().reshape(shape)
+
+
 def tool_digest():
     """SHA-256 of the code that builds a store: the version of the transform."""
     files = sorted(Path(ROOT, "research", "kv_compactor").glob("*.py"))
@@ -158,6 +198,14 @@ def check_manifest(name, index, pid, file, args, bricks, block):
     assert m["source_sha256"] == tokens_digest(block), f"{name}: other source prefix"
     assert m["source_rows"] == len(block), f"{name}: other source length"
     assert m["payload_sha256"] == payload_digest(file), f"{name}: payload changed"
+    keep = load_positions(Path(file).with_name(m["positions"]["file"]), m["positions"])
+    from safetensors.torch import load_file
+
+    counts = load_file(str(file))["counts"].long()
+    assert keep.shape[2] == len(block), f"{name}: positions of another length"
+    assert torch.equal(
+        keep.sum(2) - m["positions"]["template_rows"], counts
+    ), f"{name}: the positions do not describe this payload"
     for key in ("model", "revision"):
         assert m["reader"][key] == want[key], f"{name}: written by another {key}"
     if "@" in name:
@@ -210,16 +258,27 @@ def cmd_cut(args):
     fp8 = args.store_values == "fp8"
     assert not fp8 or ("kv" in bricks and args.kv_scale == "one"), "fp8 needs kv"
     assert args.scorer in ("repeat", "plus"), "a selector that reads no query"
-    inner, sources = P.source_and_scores, []
+    inner, sources, masks, last = P.source_and_scores, [], [], {}
 
     def source(*a, **kw):
+        if last:
+            masks.append(last.pop("keep"))
         out = list(inner(*a, **kw))
         sources.append(tokens_digest(out[0]))
         if fp8:
             out[3] = fp8_values(out[3])
         return tuple(out)
 
-    P.source_and_scores = source
+    # the last selection that the coder receives for a record is the store
+    inner_cut = P.H.cut
+
+    def cut(src, keep, protected, *a, **kw):
+        heads = src.layers[0][0].shape[1]
+        full = keep if keep.dim() == 3 else keep[:, None].expand(-1, heads, -1)
+        last["keep"] = (full.detach().cpu().clone(), len(protected))
+        return inner_cut(src, keep, protected, *a, **kw)
+
+    P.source_and_scores, P.H.cut = source, cut
     layers = args.layers
     if not layers:
         from transformers import AutoConfig
@@ -252,10 +311,16 @@ def cmd_cut(args):
     P.cmd_cut(ns)
     index_path = Path(args.out, "index.json")
     index = json.loads(index_path.read_text())
-    assert len(sources) == len(index["stores"]), "one source for each record"
+    masks.append(last.pop("keep"))
+    assert len(sources) == len(masks) == len(index["stores"]), "one per record"
     manifest = {}
-    for digest_src, (pid, entry) in zip(sources, index["stores"].items()):
+    for digest_src, mask, (pid, entry) in zip(sources, masks, index["stores"].items()):
         f = entry["files"][f"L{layers}"]
+        keep, template_rows = mask
+        assert keep.shape[2] == entry["rows"], (pid, keep.shape, entry["rows"])
+        positions = save_positions(
+            Path(args.out, f["file"]).with_suffix(".positions"), keep, template_rows
+        )
         manifest[pid] = {
             "source_sha256": digest_src,
             "source_rows": entry["rows"],
@@ -269,7 +334,7 @@ def cmd_cut(args):
                 "tool_sha256": tool_digest(),
             },
             "reader": reader_identity(args, bricks),
-            "positions": "original position of every cell, by layer and head",
+            "positions": positions,
             "payload_sha256": payload_digest(Path(args.out, f["file"])),
         }
     index["fdec"] = {
