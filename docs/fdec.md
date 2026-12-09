@@ -1074,8 +1074,8 @@ the rows of the record. A store file is 47 to 71 MB, which is 3.8% of the
 The read is the multiple-choice read of the store pipeline on LongHealth
 patient records. The reader scores the answer text of each option, and its
 answer is the option with the highest mean log-probability. Thinking is off,
-and attention runs with float32 arithmetic as in the matrix. The read is
-deterministic, so the cells are paired question by question. Each question
+and attention runs with float32 arithmetic as in the matrix. The read uses
+no sampling, and the cells are compared question by question. Each question
 is read with no record, with the whole record in the cache, and with the
 store. The store page samples answers with thinking, so the two pages are
 not the same measurement: for Qwen3-8B with the whole record, the store page
@@ -1139,6 +1139,16 @@ of 80 questions against 47 for the store of the table, and its interaction
 is -1.25 (-6.25 to +2.50) points. Every interval of the difference between
 the two stores contains zero, for accuracy and for the margin. The control
 on Qwen3-8B is in progress.
+
+The control also reads again the memories of the first run, in a new
+process. On the RTX 4090 the second run of Llama-3.1-8B-Instruct reproduces
+the first in every number, in all 320 rows of each cell. On the Radeon Pro
+W7900 the second run of a Qwen3-8B cell does not, when a record is in the
+cache: every one of the 240 rows with a record differs, by 0.035 nats on
+average in the log-probability of an option, and 2 to 5 of 80 answers
+change. The 80 rows with no record are identical. The Qwen3-8B numbers of
+this section therefore carry a run-to-run difference that the Llama numbers
+do not have. Its source is being measured.
 
 A store needs no training, so the test is not limited to the four records
 that have cartridges. The cell with no brick and the cell with both bricks
