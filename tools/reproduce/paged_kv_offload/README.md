@@ -383,6 +383,10 @@ the cache and computed the rest again. `overlap-meta.txt`
 in the output directory records the layout and backend that the
 engine resolved, the connector that vLLM loaded and the storage
 prefetch policy.
+The table of the windows is `overlap.txt`, and `overlap.json` holds
+the same rows for `overlap_curve.py`. An overlap run has no
+`summary.json`: the report of the two passes does not apply to its
+request records.
 
 `OVL_SIZE=small` makes the returning conversations about 2,000 tokens
 long in place of about 10,000. The default number of conversations is

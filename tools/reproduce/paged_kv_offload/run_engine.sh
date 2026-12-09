@@ -409,7 +409,11 @@ sleep 8
 [ -n "$SC$NV" ] && sudo -n kill -INT $SC $NV 2>/dev/null
 [ -n "$SC$NV" ] && wait $SC $NV 2>/dev/null
 sudo -n chown "$(id -un):$(id -gn)" "$OUT"/*.jsonl 2>/dev/null
-python3 "$H/analyze_run.py" "$OUT" > "$OUT/summary.json" 2> "$OUT/analyze.err"
+if [ -z "${PKV_WORKLOAD:-}" ]; then
+  python3 "$H/analyze_run.py" "$OUT" > "$OUT/summary.json" 2> "$OUT/analyze.err"
+fi
+# A workload script writes its own tables; the report of the two passes
+# does not apply to its request records.
 for f in $(comm -13 <(echo "$SHM_BEFORE") <(ls /dev/shm/vllm_offload_*.mmap 2>/dev/null | sort)); do
   [ -O "$f" ] && rm -f "$f"
 done
