@@ -1066,11 +1066,10 @@ The [store page](cartridges-vs-stores.html) builds and reads its stores with
 readers from two model families: Qwen3-8B and Llama-3.1-8B-Instruct. A cell
 is one subset of int8 weights and the K16/V8 cache. In each cell, the reader
 with those bricks prefills the record, selects the cells to keep and writes
-its own store. The store is then the one that a deployment with those bricks
-would write. The selection is KVzip+ and the coder uses 8-bit keys and 4-bit
-values. The byte budget is 0.77 of a 16-bit prefix that holds 5% of the rows
-of the record. A store file is 47 to 71 MB, which is 3.8% of the 16-bit
-cache of the whole record.
+its own store. The selection is KVzip+ and the coder uses 8-bit keys and
+4-bit values. The byte budget is 0.77 of a 16-bit prefix that holds 5% of
+the rows of the record. A store file is 47 to 71 MB, which is 3.8% of the
+16-bit cache of the whole record.
 
 The read is the multiple-choice read of the store pipeline on LongHealth
 patient records. The reader scores the answer text of each option, and its
@@ -1078,9 +1077,13 @@ answer is the option with the highest mean log-probability. Thinking is off,
 and attention runs with float32 arithmetic as in the matrix. The read is
 deterministic, so the cells are paired question by question. Each question
 is read with no record, with the whole record in the cache, and with the
-store. The store page samples answers with thinking, so the two pages are
-not the same measurement: for Qwen3-8B with the whole record, the store page
-has 87.5% and this read has 80.0%.
+store. In the cells with the K16/V8 cache, the reader attends through FP8
+values when it scores the cells of the record and when it reads. The store
+itself is coded from the 16-bit values of the prefill. A cache that holds
+FP8 values would give the coder FP8 values, and a control for that
+difference is in progress. The store page samples answers with thinking, so
+the two pages are not the same measurement: for Qwen3-8B with the whole
+record, the store page has 87.5% and this read has 80.0%.
 
 | Reader | Bricks | No record | Whole record | Store | Interaction, points | Interaction, nats |
 |---|---|---:|---:|---:|---:|---:|
