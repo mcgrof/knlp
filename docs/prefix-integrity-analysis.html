@@ -55,7 +55,7 @@
       <div>
         <p class="eyebrow">Prefix Integrity Analysis</p>
         <h1 id="page-title">A cache hit can<br><span class="accent">load the wrong<br>memory.</span></h1>
-        <p class="lead">Some KV-cache compressors <strong>drop tokens selected for the current question</strong>. Save that selection as a reusable prefix, and the next question may need exactly what was dropped.</p>
+        <p class="lead">Some KV-cache compressors <strong>drop KV entries judged unimportant to the current question</strong>. Save the remaining selection as a reusable prefix, and the next question may need exactly what was dropped.</p>
         <p class="note"><strong>One vLLM instance using LMCache is enough.</strong> The cache survives between requests; a second engine is optional.</p>
         <div class="actions"><a class="button primary" href="#one-instance">See how it happens <span aria-hidden="true">↓</span></a><a class="text-link" href="#compression-types">What “compression” means <svg class="out-link-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M5 5h14v14"/></svg></a></div>
       </div>
