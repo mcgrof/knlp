@@ -134,6 +134,45 @@
 </table></div>
 <p>SGLang reaches contiguous-copy bandwidth when its kernel accesses host memory directly: on every load and on stores with the layer-first layout. The default store first gathers pages into a GPU staging buffer, then copies K and V separately to host memory. Once the K data for a page reaches 128 KiB, it submits those copies in one batched driver call. Stores then reach 24.9 GB/s; the gather adds 3.4 to 3.6 ms. Below that threshold, each page requires two driver calls at 0.80 microseconds each. A 1-token page contains 72 KiB of K across all layers in this model, giving 19.6 GB/s.</p>
 <p>SGLang's <code>direct</code> backend uses driver copies. With page-first-direct layout, a batched call sustains 24.8 to 25.8 GB/s from 16-token pages upward, then loses bandwidth as segments shrink. With layer-first layout, it issues one copy per contiguous token run per layer. Scattered 1-token pages then move at 0.87 GB/s, about 30 times slower than the kernel. Even 64-token pages remain 21% to 23% below contiguous-copy bandwidth. vLLM loses 3% at that page size because it batches the descriptors.</p>
+<p>The layer-first direct rate follows the placement of the pages, because that backend joins adjacent tokens into one copy. A <a href="https://github.com/mcgrof/knlp/blob/72fedd5b97b8b94c7e72f34be10802cbaff50984/tools/reproduce/paged_kv_offload/gather/bench_sglang.py">later test</a> moved the same sequence with adjacent pages, with runs of 8 adjacent pages and with scattered pages:</p>
+<div class="scroll"><table>
+<caption>SGLang layer-first layout with the direct backend: copy rate in GB/s, store to host / load to GPU, by the placement of the pages in the GPU pool</caption>
+<thead>
+<tr>
+<th scope="col">GPU page</th>
+<th scope="col">Adjacent pages</th>
+<th scope="col">Runs of 8 adjacent pages</th>
+<th scope="col">Scattered pages</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>1 token</td><td>26.3 / 26.8 (72 copies)</td><td>6.89 / 6.81 (92,160 copies)</td><td>0.86 / 0.84 (737,280 copies)</td></tr>
+<tr><td>16 tokens</td><td>26.3 / 26.8 (72 copies)</td><td>22.9 / 23.6 (5,760 copies)</td><td>12.6 / 13.1 (46,080 copies)</td></tr>
+<tr><td>64 tokens</td><td>26.3 / 26.8 (72 copies)</td><td>25.3 / 25.8 (1,440 copies)</td><td>20.2 / 21.2 (11,448 copies)</td></tr>
+<tr><td>128 tokens</td><td>26.3 / 26.8 (72 copies)</td><td>25.8 / 26.3 (720 copies)</td><td>22.9 / 23.6 (5,760 copies)</td></tr>
+</tbody>
+</table></div>
+<p>The number of copies sets the rate, not the page size. Runs of 8 pages of 16 tokens and scattered pages of 128 tokens both need 5,760 copies, and both move at 22.9 / 23.6 GB/s. The other three combinations do not depend on the placement: their rates agree within 1%, except the page-first-direct store at 1-token pages (7.5 to 8.3 GB/s).</p>
+<p>The backends also differ in how long a copy call holds the thread that makes it:</p>
+<div class="scroll"><table>
+<caption>Time for which a copy call holds the calling thread, in ms, store to host / load to GPU, scattered pages, for a sequence of 1.51 GB</caption>
+<thead>
+<tr>
+<th scope="col">GPU page</th>
+<th scope="col">Default (page-first, kernel)</th>
+<th scope="col">Layer-first, kernel</th>
+<th scope="col">Page-first-direct, direct</th>
+<th scope="col">Layer-first, direct</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>1 token</td><td>73 / 0.17</td><td>0.01 / 0.24</td><td>183 / 191</td><td>1,752 / 1,790</td></tr>
+<tr><td>16 tokens</td><td>0.39 / 0.18</td><td>0.01 / 0.24</td><td>41 / 27</td><td>117 / 113</td></tr>
+<tr><td>64 tokens</td><td>0.12 / 0.17</td><td>0.01 / 0.24</td><td>2.9 / 2.9</td><td>68 / 65</td></tr>
+<tr><td>128 tokens</td><td>0.07 / 0.17</td><td>0.01 / 0.24</td><td>1.4 / 1.5</td><td>54 / 53</td></tr>
+</tbody>
+</table></div>
+<p>The whole transfer takes 56 to 61 ms. The kernel backend returns in under 0.4 ms, except its default store with 1-token pages, which makes two driver calls for each page and holds the thread for 73 ms. The batched driver copy returns early for large entries only. With entries of 4 KiB or less the call lasts as long as the transfer. With the 32 KiB entries of 16-token pages it holds the thread for 27 to 41 ms, and from 128 KiB for 1.4 to 2.9 ms. Layer-first direct holds the thread for the whole transfer at every page size.</p>
 <p>The kernels also differ. vLLM uses 12 programs that process transfer segments serially and read host memory over PCIe; it selects this path for loads below 28 KiB per segment. LMCache assigns a thread block to each segment, gathers within GPU memory, then transfers whole chunks. SGLang uses two thread blocks of 1,024 threads to move token rows between GPU and host memory.</p>
 <h2 id="lmcache-dispatcher">What LMCache's dispatcher selects</h2>
 <p>The LMCache columns above call the kernel primitive by itself. The LMCache 0.5.8 server chooses its copy path in a dispatcher. It takes a batched driver copy when one layer of one GPU block holds at least 32 KiB, and a kernel with a GPU staging buffer below that. A second test called that dispatcher with the server's own pinned host objects and scattered GPU blocks, for the same 1.51 GB. Each cell ran three ways: as the server calls it, with the kernel branch forced, and with the batched driver copy forced. All 702 rows passed their byte checks, and the selected branch matched the 32 KiB rule in every row.</p>
@@ -214,7 +253,7 @@
 <p>In this table, a <em>piece</em> means one layer of one GPU page, with K and V counted together. SGLang transfers K and V separately, so each of its per-layer segments is half that size.</p>
 <p>At these segment sizes, vLLM's 64-token default sustains 95% of contiguous-copy bandwidth. At 16 tokens, stores lose 12% to 18%; vLLM has no store kernel. Its load kernel performs well at 8 to 28 KiB per segment and loses bandwidth below that range. LMCache's gather takes 1.3 to 2.7 ms across 46,000 to 2.9 million segments, without the per-descriptor CPU submission cost of a driver batch. SGLang's loads and layer-first stores sustain bandwidth down to 256-byte segments from 1-token pages.</p>
 <p>SGLang's default store requires 128 KiB of K per page to use a batched call. With one KV head, that threshold is 15 tokens: stores reach 24.8 to 24.9 GB/s at 16 tokens, 19.6 at 8, and 7.8 to 7.9 at the 1-token default. Copying one 128-token block containing all layers, 2.25 MiB with one head, reaches 26.1 GB/s for stores and 26.5 GB/s for loads. These are single-GPU copy measurements; they do not measure an 8-GPU deployment.</p>
-<p>Timing the submitting thread separately from the full transfer exposes the CPU cost. Calls to the kernel-based paths return after 0.01 to 4 ms for the tested transfers, leaving the GPU to process the segments. Batched driver submission takes 0.22 to 0.30 microseconds per descriptor across the tested sizes: 3.3 to 4.5 million descriptors per second per thread. At 4 KiB or less per descriptor, that thread limits throughput. Separate driver calls add about 0.80 microseconds per copy in the driver queue or copy engine.</p>
+<p>Timing the submitting thread separately from the full transfer exposes the CPU cost. Calls to the kernel-based paths return after 0.01 to 4 ms for the tested transfers, leaving the GPU to process the segments. Batched driver submission takes 0.22 to 0.30 microseconds per descriptor across the tested sizes: 3.3 to 4.5 million descriptors per second per thread. The later SGLang test found one exception: for entries of 16 and 32 KiB the batched call held its thread for 0.46 to 0.88 microseconds per entry. At 4 KiB or less per descriptor, that thread limits throughput. Separate driver calls add about 0.80 microseconds per copy in the driver queue or copy engine.</p>
 <p>The engine sources encode thresholds for avoiding batched copies: 28 KiB per segment for vLLM loads, 32 KiB per segment for LMCache, and 128 KiB of K per page for SGLang's default store.</p>
 <p>The useful comparison is CPU submission time per descriptor divided by PCIe transfer time for its bytes. On this host, a 32 KiB descriptor has a ratio of 0.2 and loses 5% of contiguous-copy bandwidth; at 16 KiB the ratio is 0.45 and the loss is 11%; at 8 KiB it is 0.8 and the loss is 14% to 23%. A faster link leaves less time for submission. At 50 GB/s, the projected ratios are 0.4 for 32 KiB and 1.5 for 8 KiB, where submission would limit throughput. The 50 GB/s case is a projection.</p>
 
