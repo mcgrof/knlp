@@ -1142,21 +1142,34 @@ on Qwen3-8B is in progress.
 
 A store needs no training, so the test is not limited to the four records
 that have cartridges. The cell with no brick and the cell with both bricks
-also read all 20 LongHealth records, 397 questions. The read of Qwen3-8B is
-in progress.
+also read all 20 LongHealth records, 397 questions.
 
 | Reader | Bricks | No record | Whole record | Store | Interaction, points | Interaction, nats |
 |---|---|---:|---:|---:|---:|---:|
+| Qwen3-8B | no brick | 150 (37.8%) | 309 (77.8%) | 264 (66.5%) |  |  |
+| Qwen3-8B | both | 145 (36.5%) | 305 (76.8%) | 266 (67.0%) | +1.51 (-0.76 to +3.78) | -0.001 (-0.014 to +0.012) |
 | Llama-3.1-8B-Instruct | no brick | 148 (37.3%) | 303 (76.3%) | 271 (68.3%) |  |  |
 | Llama-3.1-8B-Instruct | both | 148 (37.3%) | 300 (75.6%) | 273 (68.8%) | +1.26 (-0.76 to +3.27) | +0.003 (-0.003 to +0.008) |
 
 With both bricks, every interval of the interaction in this table contains
 zero. The questions of one record share one store, so they are not
-independent. A bootstrap over the 20 records allows for that. On
+independent. A bootstrap over the 20 records allows for that. On Qwen3-8B it
+gives -1.75 to +4.28 points and -0.016 to +0.014 nats. On
 Llama-3.1-8B-Instruct it gives -1.26 to +4.01 points and -0.002 to +0.008
 nats. These intervals contain zero too. The data exclude an interaction
-below -1.26 points on Llama-3.1-8B-Instruct. Over the 20 records, the store
-with no brick is 8 points below the whole record on Llama-3.1-8B-Instruct.
+below -1.75 points on Qwen3-8B and below -1.26 points on
+Llama-3.1-8B-Instruct. Over the 20 records, the store with no brick is 11
+points below the whole record on Qwen3-8B and 8 points below the whole
+record on Llama-3.1-8B-Instruct.
+
+The store that the 16-bit reader wrote is outside the rule. Read with both
+bricks on the 20 records, its interaction is +2.52 (+0.50 to +4.53) points
+on Qwen3-8B and +0.76 (-0.76 to +2.27) points on Llama-3.1-8B-Instruct. On
+Qwen3-8B this interval excludes zero, and so does the one of the margin,
++0.015 (+0.006 to +0.026) nats. The direction is favourable: the bricks
+change the accuracy by -1.01 points on the whole record and by +1.51 points
+through that store. The cause is not established, and the other reader does
+not show it.
 
 Prefix integrity is a separate question from accuracy. A stored KV object
 must stay deterministic, reloadable, position-compatible and correctly
