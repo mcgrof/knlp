@@ -564,6 +564,59 @@ was late, against 64 to 71% and 16 to 25 late returns of 116 with
 SGLang. The two SGLang backends differ by 11 to 13% at 4 and 8 GiB/s,
 which one window does not resolve.</p>
 
+<h3>Restores from the drive</h3>
+<p>The decode test ran again with every return read from the NVMe drive.
+LMCache ran in its documented buffer-only mode: its direct file adapter,
+no eviction, and policies that keep no copy in host memory, with 12 GiB
+of host memory to stage the reads (<code>OVL_TIER=storage</code>). Every
+return read its 1.38 GiB from the drive in 512 KiB commands, the limit of
+that drive.</p>
+<div class="scroll"><table>
+<caption>LMCache MP on vLLM: returns restored from the drive against returns restored from host memory</caption>
+<thead>
+<tr>
+<th scope="col">Decode streams</th>
+<th scope="col">KV of the returns</th>
+<th scope="col">Lost with restores from the drive</th>
+<th scope="col">Lost with restores from host memory</th>
+<th scope="col">First token of a return: drive / host memory</th>
+<th scope="col">Returns later than 1.0 s, drive</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>4</td><td>2 GiB/s</td><td>7%</td><td>7%</td><td>0.29 / 0.17 s</td><td>0 of 29</td></tr>
+<tr><td>4</td><td>4 GiB/s</td><td>14%</td><td>13%</td><td>0.30 / 0.16 s</td><td>0 of 58</td></tr>
+<tr><td>4</td><td>8 GiB/s</td><td>29%</td><td>25%</td><td>0.47 / 0.18 s</td><td>2 of 116</td></tr>
+<tr><td>16</td><td>2 GiB/s</td><td>6%</td><td>5%</td><td>0.32 / 0.18 s</td><td>0 of 29</td></tr>
+<tr><td>16</td><td>4 GiB/s</td><td>13%</td><td>13%</td><td>0.32 / 0.18 s</td><td>0 of 58</td></tr>
+<tr><td>16</td><td>8 GiB/s</td><td>27%</td><td>26%</td><td>0.54 / 0.21 s</td><td>6 of 116</td></tr>
+<tr><td>32</td><td>2 GiB/s</td><td>19%</td><td>19%</td><td>0.32 / 0.18 s</td><td>0 of 29</td></tr>
+<tr><td>32</td><td>4 GiB/s</td><td>38%</td><td>38%</td><td>0.36 / 0.22 s</td><td>0 of 58</td></tr>
+<tr><td>32</td><td>8 GiB/s</td><td>57%</td><td>58%</td><td>1.13 / 0.40 s</td><td>78 of 116</td></tr>
+</tbody>
+</table></div>
+<p>The drive cost the decode streams nothing more than host memory did.
+The two losses are within 4 points in every cell and within 1.5 points at
+32 streams. LMCache reads the drive and copies to the GPU in the server's
+process while vLLM decodes, so the loss is that of the returning requests.
+The return pays for the drive. With no load it reached its first token in
+0.23 s. Up to 4 GiB/s it took 0.12 to 0.14 s longer than from host
+memory. At 8 GiB/s the returns queued, and at 32 streams 78 of 116 missed
+the first-token target of 1.0 s.</p>
+<p>A restore that does not happen costs far more. In a run with a host
+tier of 2 GiB in the engines' cache mode, both engines refused the
+restores and computed the returns again, about 0.75 s of prefill for
+each. At 0.72 returns each second SGLang's streams lost 49 to 52%, and no
+request of vLLM's 4 streams stayed within the gap target. From 1.45
+returns each second no stream request met the targets in either engine.
+With restores from host memory the same loads lost at most 5% and at
+most 11%.</p>
+<p>SGLang from the drive is not in this table. Its cells ran with the
+layer-first host layout. SGLang's NIXL backend reads without a staging
+copy for the page-first layouts only, and with layer-first a restore from
+the drive took about 1.5 s with no load. Its default page-first layout
+from the drive has not been measured in this test.</p>
+
 <p>Limits of this test: one host, one GPU, one model, one page size for
 each engine (16 tokens in vLLM, 64 in SGLang) and one window for each
 cell. Both loads are synthetic. The answer of a return has 24
@@ -572,7 +625,7 @@ two conversations, so two returns of one conversation can be in a batch
 together. In three control cells of SGLang at 32 streams
 the decode streams pushed a part of a conversation off the GPU, and 2 to
 18% of the returned tokens were restored; in those cells the restore
-part is a lower bound. All restores here came from host memory.</p>
+part is a lower bound. Only LMCache was measured from the drive.</p>
 
 <details>
 <summary>Connector resolution and implementation evidence</summary>
