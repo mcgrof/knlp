@@ -113,12 +113,35 @@ def load_with_bricks(args, bricks):
     return tok, model, eos
 
 
+def fp8_values(prefix):
+    """The values of a prefilled record as a cache with FP8 values holds
+    them: the direct cast of fp32_attention, limited to 448."""
+    prefix.layers = [
+        (k, v.float().clamp(-448.0, 448.0).to(torch.float8_e4m3fn).to(v.dtype))
+        for k, v in prefix.layers
+    ]
+    return prefix
+
+
 def cmd_cut(args):
     from research.kv_compactor import panel as P
 
     bricks = parse_bricks(args.bricks)
     digest = data_hash(args)
     P.load_reader = lambda name, revision, device: load_with_bricks(args, bricks)
+    if args.store_values == "fp8":
+        # The kv brick rounds the values inside the attention function, so
+        # the prefill still returns 16-bit values.  A K16/V8 cache holds FP8
+        # values and can give the store coder nothing else.
+        assert "kv" in bricks and args.kv_scale == "one", "fp8 needs --bricks kv"
+        inner = P.source_and_scores
+
+        def rounded(*a, **kw):
+            out = list(inner(*a, **kw))
+            out[3] = fp8_values(out[3])
+            return tuple(out)
+
+        P.source_and_scores = rounded
     layers = args.layers
     if not layers:
         from transformers import AutoConfig
@@ -155,6 +178,7 @@ def cmd_cut(args):
         "bricks": list(bricks),
         "w8_group": args.w8_group,
         "kv_scale": args.kv_scale,
+        "store_values": args.store_values,
         "layers": layers,
         "data_sha256": digest,
         "seconds": round(time.time() - t0, 1),
@@ -303,6 +327,7 @@ def cmd_read(args):
             name: {
                 "path": str(path),
                 "bricks": index.get("fdec", {}).get("bricks"),
+                "store_values": index.get("fdec", {}).get("store_values", "16bit"),
                 "scorer": index["args"]["scorer"],
                 "coder": index["args"]["coder"],
                 "store_scale": index["args"]["store_scale"],
@@ -407,7 +432,10 @@ def cmd_report(args):
     A store that a cell built itself has the same name in every cell.  A
     store with ``@none`` in its name was built by the cell without bricks
     and read by another cell; its reference is the store of that name
-    without the suffix, as the cell without bricks read it.
+    without the suffix, as the cell without bricks read it.  A store with
+    ``~`` in its name is a variant of the store named before the ``~``: it
+    has the same reference, and the report adds the paired difference
+    between the two in the same cell.
 
     Every contrast has a 95% bootstrap interval over the questions.  With
     ``--min-records`` records or more it also has one over the records."""
@@ -498,9 +526,13 @@ def cmd_report(args):
                     gap = minus(store, whole)
                     contrast(name, memory, "store minus whole record", gap, what)
                     continue
-                ref = memory.split("@")[0]
+                ref = memory.split("@")[0].split("~")[0]
                 if ("none", ref) not in table:
                     continue
+                twin = memory.split("~")[0]
+                if twin != memory and (name, twin) in table:
+                    gap = minus(store, col(name, twin, key, unit))
+                    contrast(name, memory, f"this store minus {twin}", gap, what)
                 base_store = col("none", ref, key, unit)
                 cost = minus(store, base_store)
                 contrast(
@@ -539,6 +571,12 @@ def main():
         help="the byte reference: a 16-bit prefix with this share of the rows",
     )
     p.add_argument("--store-scale", type=float, default=0.77)
+    p.add_argument(
+        "--store-values",
+        choices=("16bit", "fp8"),
+        default="16bit",
+        help="values that the store coder receives; fp8: as a K16/V8 cache holds them",
+    )
     p.add_argument("--chunk", type=int, default=128)
     p.add_argument("--read-tol", type=float, default=0.9)
     p.add_argument("--batch-tol", type=float, default=6.0)
