@@ -1077,13 +1077,9 @@ answer is the option with the highest mean log-probability. Thinking is off,
 and attention runs with float32 arithmetic as in the matrix. The read is
 deterministic, so the cells are paired question by question. Each question
 is read with no record, with the whole record in the cache, and with the
-store. In the cells with the K16/V8 cache, the reader attends through FP8
-values when it scores the cells of the record and when it reads. The store
-itself is coded from the 16-bit values of the prefill. A cache that holds
-FP8 values would give the coder FP8 values, and a control for that
-difference is in progress. The store page samples answers with thinking, so
-the two pages are not the same measurement: for Qwen3-8B with the whole
-record, the store page has 87.5% and this read has 80.0%.
+store. The store page samples answers with thinking, so the two pages are
+not the same measurement: for Qwen3-8B with the whole record, the store page
+has 87.5% and this read has 80.0%.
 
 | Reader | Bricks | No record | Whole record | Store | Interaction, points | Interaction, nats |
 |---|---|---:|---:|---:|---:|---:|
@@ -1130,6 +1126,19 @@ Llama-3.1-8B-Instruct the interaction is +0.008 nats, and the lower end of
 its interval is 0.000002. On Qwen3-8B it is -0.022 (-0.040 to -0.005) nats.
 The signs differ and both accuracy intervals contain zero. About one
 interval in 20 excludes zero by chance.
+
+One control belongs to the cells with the K16/V8 cache. In those cells the
+reader attends through FP8 values when it scores the cells of the record and
+when it reads, but the store of the tables is coded from the 16-bit values
+of the prefill. A cache that holds FP8 values gives the coder FP8 values.
+The control builds the store again from values rounded to FP8 and reads both
+stores in one run. On Llama-3.1-8B-Instruct, with the K16/V8 cache alone it
+answers 48 of 80 questions against 48 for the store of the table, and its
+interaction is 0.00 (-3.75 to +3.75) points; with both bricks it answers 47
+of 80 questions against 47 for the store of the table, and its interaction
+is -1.25 (-6.25 to +2.50) points. Every interval of the difference between
+the two stores contains zero, for accuracy and for the margin. The control
+on Qwen3-8B is in progress.
 
 A store needs no training, so the test is not limited to the four records
 that have cartridges. The cell with no brick and the cell with both bricks
