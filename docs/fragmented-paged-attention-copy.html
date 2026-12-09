@@ -16,7 +16,7 @@
 <div class="chapter-intro"><a href="fragmented-paged-attention.html">← Overview and current conclusion</a><p class="eyebrow">Paged attention and KV offload · 06 / 17</p></div>
 <section id="copy">
 <h1>The copy between GPU and host memory</h1>
-<aside class="note"><strong>These are transfer microbenchmarks, not a serving-overlap comparison.</strong> The LMCache kernel rows call its gather/scatter primitive directly and wait for GPU completion. They do not start the MP service. At the tested 64 KiB per-layer segment size, LMCache normally selects batched driver copies; the kernel row does not measure that dispatcher. A matched dispatcher test is still needed before ranking the engines’ copy paths. The SGLang test uses its actual host-pool transfer methods, but also times completed copies without concurrent inference. The serving tests already enable LMCache MP and SGLang’s asynchronous cache machinery. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
+<aside class="note"><strong>These are transfer microbenchmarks, not a serving-overlap comparison.</strong> The LMCache kernel rows call its gather/scatter primitive directly and wait for GPU completion. They do not start the MP service. At the tested 64 KiB per-layer segment size, LMCache selects batched driver copies; the kernel rows do not measure that path. A separate test called the dispatcher itself: <a href="#lmcache-dispatcher">what LMCache's dispatcher selects</a>. The SGLang test uses its actual host-pool transfer methods, but also times completed copies without concurrent inference. The serving tests already enable LMCache MP and SGLang’s asynchronous cache machinery. <a href="fragmented-paged-attention-lmcache-mp.html">MP configuration and overlap</a>.</aside>
 <p>A copy-only benchmark moved 10,240 tokens of KV data (1.51 GB) between scattered GPU pages and pinned host memory. It used each engine's copy code, without model execution or storage I/O. Rates below are in GB/s on the serving host.</p>
 <div class="scroll"><table>
 <caption>Copy rate in GB/s between scattered GPU pages and pinned host memory, by GPU page size</caption>
@@ -135,6 +135,33 @@
 <p>SGLang reaches contiguous-copy bandwidth when its kernel accesses host memory directly: on every load and on stores with the layer-first layout. The default store first gathers pages into a GPU staging buffer, then copies K and V separately to host memory. Once the K data for a page reaches 128 KiB, it submits those copies in one batched driver call. Stores then reach 24.9 GB/s; the gather adds 3.4 to 3.6 ms. Below that threshold, each page requires two driver calls at 0.80 microseconds each. A 1-token page contains 72 KiB of K across all layers in this model, giving 19.6 GB/s.</p>
 <p>SGLang's <code>direct</code> backend uses driver copies. With page-first-direct layout, a batched call sustains 24.8 to 25.8 GB/s from 16-token pages upward, then loses bandwidth as segments shrink. With layer-first layout, it issues one copy per contiguous token run per layer. Scattered 1-token pages then move at 0.87 GB/s, about 30 times slower than the kernel. Even 64-token pages remain 21% to 23% below contiguous-copy bandwidth. vLLM loses 3% at that page size because it batches the descriptors.</p>
 <p>The kernels also differ. vLLM uses 12 programs that process transfer segments serially and read host memory over PCIe; it selects this path for loads below 28 KiB per segment. LMCache assigns a thread block to each segment, gathers within GPU memory, then transfers whole chunks. SGLang uses two thread blocks of 1,024 threads to move token rows between GPU and host memory.</p>
+<h2 id="lmcache-dispatcher">What LMCache's dispatcher selects</h2>
+<p>The LMCache columns above call the kernel primitive by itself. The LMCache 0.5.8 server chooses its copy path in a dispatcher. It takes a batched driver copy when one layer of one GPU block holds at least 32 KiB, and a kernel with a GPU staging buffer below that. A second test called that dispatcher with the server's own pinned host objects and scattered GPU blocks, for the same 1.51 GB. Each cell ran three ways: as the server calls it, with the kernel branch forced, and with the batched driver copy forced. All 702 rows passed their byte checks, and the selected branch matched the 32 KiB rule in every row.</p>
+<div class="scroll"><table>
+<caption>LMCache 0.5.8 dispatcher: selected branch, and copy rate of each branch in GB/s, store to host / load to GPU</caption>
+<thead>
+<tr>
+<th scope="col">One layer of one GPU block</th>
+<th scope="col">Branch that the dispatcher selects</th>
+<th scope="col">Kernel branch: to host / to GPU</th>
+<th scope="col">Batched driver copy: to host / to GPU</th>
+<th scope="col">Time until the load call returns: kernel / batched copy</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>16 KiB</td><td>kernel</td><td>24.9 / 25.2</td><td>26.0 / 26.4</td><td>0.3 / 42 ms</td></tr>
+<tr><td>28 KiB</td><td>kernel</td><td>25.0 / 25.2</td><td>26.2 / 26.6</td><td>0.3 / 32 ms</td></tr>
+<tr><td>30 KiB</td><td>kernel</td><td>24.8 / 25.2</td><td>26.1 / 26.5</td><td>0.2 / 30 ms</td></tr>
+<tr><td>32 KiB</td><td>batched driver copy</td><td>25.0 / 25.2</td><td>26.2 / 26.6</td><td>0.3 / 28 ms</td></tr>
+<tr><td>34 KiB</td><td>batched driver copy</td><td>24.8 / 25.2</td><td>26.1 / 26.6</td><td>0.2 / 22 ms</td></tr>
+<tr><td>36 KiB</td><td>batched driver copy</td><td>25.0 / 25.2</td><td>26.2 / 26.7</td><td>0.3 / 24 ms</td></tr>
+<tr><td>64 KiB, the serving layout</td><td>batched driver copy</td><td>25.0 / 25.2</td><td>26.2 / 26.7</td><td>0.3 / 6.3 ms</td></tr>
+<tr><td>256 KiB</td><td>batched driver copy</td><td>25.0 / 25.2</td><td>26.3 / 26.8</td><td>0.3 / 1.6 ms</td></tr>
+</tbody>
+</table></div>
+<p>The first column is the size that the dispatcher compares with its floor. Each rate is the median of 20 trials. The rows from 28 to 36 KiB use 7 to 17 KV heads to reach those sizes and give the median of five page placements; the other rows use 8 KV heads and one placement. The last column is the time for which the transfer call holds the calling thread; the whole transfer takes 57 ms.</p>
+<p>At 64 KiB the path that LMCache selects moves 26.2 GB/s to host memory and 26.7 GB/s to the GPU. That equals the kernel primitive of the first table, so its conclusion holds for the selected path, which is within 1% of the link. The kernel branch of the dispatcher, with its chunks and staging copies, gives 25.0 and 25.2 GB/s, 5 to 6% below the link.</p>
+<p>On this host the batched driver copy is the faster branch on both sides of the floor, by 4 to 5%. What the floor protects is the calling thread. The kernel call returns after 0.2 to 0.3 ms. The batched copy call returns after 6.3 ms at 64 KiB, 28 ms at 32 KiB and 42 ms at 16 KiB. That time does not follow the number of entries alone: a restore of 32,768 tokens at 64 KiB (73,728 entries, 4.83 GB) holds the thread for 122 ms of a 181 ms transfer. With one KV head the kernel branch stores at 22.7 to 23.2 GB/s and loads at 24.7 to 25.1 GB/s; the batched copy gives 25.8 and 26.2 to 26.3 GB/s there. These copies ran with no inference beside them.</p>
 <h2 id="one-head">Smaller transfers with tensor parallelism</h2>
 <p>Splitting this model across 8 GPUs would leave one of its 8 KV heads on each GPU, making each per-layer segment 8 times smaller. This benchmark emulates those segment sizes on one GPU. It uses one KV head and 8 times as many tokens to keep the transfer volume at 1.51 GB.</p>
 <div class="scroll"><table>

@@ -86,16 +86,19 @@ measure the serving benefit of that overlap.</p>
 calls the gather/scatter helpers directly and waits for GPU completion
 when timing them. It starts neither an MP server nor an inference
 scheduler, so it does not measure overlap with other requests.</p>
-<p>That test also excludes LMCache's batched driver-copy path, preferred
-for segments of at least 32 KiB when available. The serving layout has
-64 KiB per-layer segments, so its copy mechanism can differ from the
-standalone kernel row. The latter measures the kernel's cost, not total
-LMCache serving performance.</p>
+<p>That test also excludes LMCache's batched driver-copy path, which
+the dispatcher selects for segments of at least 32 KiB. The serving
+layout has 64 KiB per-layer segments. A later test called the
+dispatcher itself, with the server's host objects. It selected the
+batched driver copy at 64 KiB in every run: 26.2 GB/s to host memory
+and 26.7 GB/s to the GPU, against 25.0 and 25.2 GB/s for its kernel
+branch.
+<a href="fragmented-paged-attention-copy.html#lmcache-dispatcher">The
+dispatcher table</a> has the other sizes.</p>
 <p>The kernel measurements remain useful as measurements of that
-primitive. A comparison of the engines' selected copy paths needs a
-matched rerun through their actual dispatchers, with the same layout,
-selected bytes and completion boundary. Measuring overlap with inference
-is a separate experiment; an isolated copy benchmark cannot establish it.</p>
+primitive. The dispatcher test also times completed copies with no
+inference beside them. Measuring overlap with inference is a separate
+experiment; an isolated copy benchmark cannot establish it.</p>
 <p><strong>No MP-versus-in-process speedup was measured.</strong> The
 serving comparisons vary storage backends, layout and host-memory policy
 with MP already enabled. Their gains and failures should not be attributed
