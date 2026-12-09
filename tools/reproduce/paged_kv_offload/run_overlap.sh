@@ -22,6 +22,15 @@
 #                      conversations return (OVL_SESSIONS), so their KV
 #                      stays on the GPU; it shows what the inference of
 #                      the returning requests costs by itself
+#   OVL_HOST_MODE=staging|cache   what host memory does in the storage
+#                      tier. staging (default): each engine's
+#                      buffer-only mode with 12 GiB, so host memory
+#                      holds a restore only while it moves and every
+#                      return reads the drive. cache: the engine's
+#                      default host tier of PKV_HOST_GB; a tier smaller
+#                      than the returning conversations refuses
+#                      restores under load, and the engine computes
+#                      those returns again
 #   OVL_TRACED=1       record engine-side spans: the trace sink for
 #                      LMCache and vLLM, the instrumentation patch for
 #                      SGLang and vLLM, and a count of the driver's
@@ -49,23 +58,40 @@ case $TIER in
 esac
 # The control uses the configuration of the host tier.
 IN_MEMORY=$([ "$TIER" = storage ] && echo 0 || echo 1)
+HOST_MODE=cache
+[ "$IN_MEMORY" = 0 ] && HOST_MODE=${OVL_HOST_MODE:-staging}
+case $HOST_MODE in
+  staging|cache) ;;
+  *) echo "unknown host mode $HOST_MODE" >&2; exit 2 ;;
+esac
 TRACED=${OVL_TRACED:-0}
 CONTROL=normal; [ "${OVL_SERIALIZE:-0}" = 1 ] && CONTROL=serialized
 mkdir -p "$OUT"
 export OVL_METHOD=$METHOD OVL_TIER=$TIER OVL_TRACED=$TRACED OVL_CONTROL=$CONTROL
+export OVL_HOST_MODE=$HOST_MODE
 export PKV_WORKLOAD=$H/overlap_workload.sh
-export PKV_HOST_GB=${PKV_HOST_GB:-$([ "$IN_MEMORY" = 1 ] && echo 32 || echo 2)}
+export PKV_HOST_GB=${PKV_HOST_GB:-$([ "$IN_MEMORY" = 1 ] && echo 32 || echo 12)}
 export PKV_TRACERS=${PKV_TRACERS:-$([ "$IN_MEMORY" = 1 ] && echo none || echo device)}
 PATCH=
 case $METHOD in
   lmcache)
     ENV=${PKV_ENV_LMCACHE:?}; PATCH=vllm
     CONFIG=$([ "$IN_MEMORY" = 1 ] && echo lmcache-l1 || echo lmcache-fsdirect)
+    if [ "$IN_MEMORY" = 0 ] && [ "$HOST_MODE" = staging ]; then
+      # LMCache's documented buffer-only mode: no eviction, and store
+      # and prefetch policies that keep no copy in the host tier.
+      export PKV_LMCACHE_EVICTION=noop
+      export PKV_LMCACHE_SERVER_EXTRA="--l2-store-policy skip_l1 --l2-prefetch-policy skip_l1"
+    fi
     export PKV_FRONT_ARGS="--enable-prompt-tokens-details" ;;
   sglang-*|side-*)
     ENV=${PKV_ENV_SGLANG:?}; PATCH=sglang
-    CONFIG=$([ "$IN_MEMORY" = 1 ] && echo sglang-host || echo sglang-file64)
+    # The storage tier reads with O_DIRECT, so a return cannot come
+    # from the page cache of an earlier read of the same files.
+    CONFIG=$([ "$IN_MEMORY" = 1 ] && echo sglang-host || echo sglang-nixl64)
     PAGE=$([ "$IN_MEMORY" = 1 ] && echo "--page-size 64")
+    [ "$IN_MEMORY" = 0 ] && [ "$HOST_MODE" = staging ] \
+      && export PKV_SGLANG_EXTRA="--hicache-host-memory-mode buffer_only"
     case $METHOD in
       sglang-kernel-lf)  LAYOUT="layer_first kernel" ;;
       sglang-direct-lf)  LAYOUT="layer_first direct" ;;
@@ -139,9 +165,10 @@ RC=$?
 [ -n "$SINK" ] && { kill -TERM "$SINK" 2>/dev/null; wait "$SINK" 2>/dev/null; }
 {
   echo "method=$METHOD tier=$TIER traced=$TRACED control=$CONTROL config=$CONFIG rc=$RC"
-  echo "host_gb=$PKV_HOST_GB tracers=$PKV_TRACERS"
+  echo "host_gb=$PKV_HOST_GB host_mode=$HOST_MODE tracers=$PKV_TRACERS"
   echo "LMCACHE_USE_UPSTREAM_MP=${LMCACHE_USE_UPSTREAM_MP:-unset}"
-  echo "requested: ${LAYOUT:-none} ${PKV_SGLANG_ARGS:-} ${PKV_FRONT_ARGS:-}"
+  echo "requested: ${LAYOUT:-none} ${PKV_SGLANG_ARGS:-} ${PKV_SGLANG_EXTRA:-} ${PKV_FRONT_ARGS:-}"
+  echo "lmcache server: eviction=${PKV_LMCACHE_EVICTION:-LRU} ${PKV_LMCACHE_SERVER_EXTRA:-}"
   # What the engine says it resolved and loaded.
   grep -o "hicache_mem_layout='[a-z_]*'\|hicache_io_backend='[a-z_]*'\|hicache_storage_prefetch_policy='[a-z_]*'\|page_size=[0-9]*" "$OUT/server.log" 2>/dev/null | sort -u
   grep -m4 -i "LMCacheMPConnector\|lmcache_mp_connector\|Creating v1 connector" "$OUT/front.log" 2>/dev/null

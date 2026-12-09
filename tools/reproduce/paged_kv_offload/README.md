@@ -369,9 +369,17 @@ multiprocess server), four SGLang cells (`sglang-kernel-lf`,
 `sglang-direct-lf`, `sglang-kernel-pf` and `sglang-direct-pfd`: the
 kernel or the direct backend, with the layer-first, page-first or
 page-first-direct host layout, all at 64-token pages), and
-`side-NAME`. `OVL_TIER=storage` uses the file-backed configurations
-with 2 GiB of host memory, so each return reads the drive; the
-default keeps every conversation in host memory. `overlap-meta.txt`
+`side-NAME`. The default keeps every conversation in host memory.
+`OVL_TIER=storage` uses the configurations that read with O_DIRECT
+(`lmcache-fsdirect` and `sglang-nixl64`) with 12 GiB of host memory
+in each engine's staging mode: LMCache's buffer-only policies and
+SGLang's `buffer_only` host mode. Host memory then holds a restore
+only while it moves, so every return reads the drive.
+`OVL_HOST_MODE=cache` keeps the engine's default host tier in the
+storage tier. A host tier in that mode that is smaller than the
+returning conversations refuses restores under this load: with
+2 GiB, LMCache and SGLang took 0 to 19% of the returning tokens from
+the cache and computed the rest again. `overlap-meta.txt`
 in the output directory records the layout and backend that the
 engine resolved, the connector that vLLM loaded and the storage
 prefetch policy.

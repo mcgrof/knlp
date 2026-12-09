@@ -8,8 +8,8 @@
 #
 # Usage: overlap_workload.sh OUTDIR   (not meant to be run by hand)
 # Variables, with defaults:
-#   OVL_METHOD, OVL_TIER (host), OVL_TRACED (0), OVL_CONTROL (normal)
-#                       names kept in every window record
+#   OVL_METHOD, OVL_TIER (host), OVL_TRACED (0), OVL_CONTROL (normal),
+#   OVL_HOST_MODE (cache)  names kept in every window record
 #   OVL_LOADS           "decode prefill"
 #   OVL_LEVELS_DECODE   "4 16 32"  streams that decode at the same time
 #   OVL_LEVELS_PREFILL  "1 2 4"    new prompts each second
@@ -105,7 +105,7 @@ prime() {  # prime LOAD
     --ttft-target "$TTFT" --itl-target "$ITL" \
     --tag "method=$METHOD" --tag "tier=$TIER" --tag "offered=$rate" \
     --tag "traced=$TRACED" --tag "control=$CONTROL" --tag "prime=1" \
-    --tag "sessions=$SESSIONS" >> "$OUT/client.log" 2>&1 \
+    --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" >> "$OUT/client.log" 2>&1 \
     || echo "prime window $label rc=$?" >> "$OUT/workload-status.txt"
   NEXT=$("$PY" -c "import math; print($NEXT + math.ceil($secs * $rate * 2**30 / ($RT * 147456)))")
   sleep 2
@@ -153,7 +153,7 @@ for load in $LOADS; do
           --ttft-target "$TTFT" --itl-target "$ITL" \
           --tag "method=$METHOD" --tag "tier=$TIER" --tag "offered=$rate" \
           --tag "traced=$TRACED" --tag "control=$CONTROL" \
-          --tag "sessions=$SESSIONS" >> "$OUT/client.log" 2>&1
+          --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" >> "$OUT/client.log" 2>&1
         r=$?
         if [ -n "$SIDE" ]; then
           wait "$SIDE"; s=$?
