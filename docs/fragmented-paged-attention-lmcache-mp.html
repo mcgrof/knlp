@@ -296,16 +296,73 @@ engines. With a restore, LMCache MP adds 2 to 7 ms and SGLang's kernel
 backend adds about 44 ms. That added stall times the returns each second
 is SGLang's restore part: 0.044 s times 5.8 returns is 26% at
 8 GiB/s.</p>
-<p>This agrees with the control flow that this page describes. LMCache
-copies in the cache server's process, and vLLM runs its other requests
-while the returning request waits. SGLang's
+<p>The engines' own spans show it directly. In traced runs with 16
+streams, the streams of vLLM produced tokens at their normal rate during
+the LMCache server's copy, in every return. During SGLang's load they
+produced 19 to 33% of that, about one decode step for each load.</p>
+<div class="scroll"><table>
+<caption>Engine spans of a return with 16 decode streams, at 2 and 4 GiB/s of returns</caption>
+<thead>
+<tr>
+<th scope="col">Engine</th>
+<th scope="col">Span</th>
+<th scope="col">Median length</th>
+<th scope="col">Returns with a stream token inside</th>
+<th scope="col">Stream tokens inside, against their rate outside</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>LMCache MP on vLLM</td><td>Copy to the GPU by the cache server</td><td>69 and 68 ms</td><td>29 of 29, 58 of 58</td><td>97% and 113%</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>Wait of the returning request in vLLM</td><td>110 and 110 ms</td><td>29 of 29, 58 of 58</td><td>92% and 105%</td></tr>
+<tr><td>SGLang kernel, page-first</td><td>Load from host memory, submit to acknowledgement</td><td>74 and 73 ms</td><td>29 of 29, 56 of 58</td><td>19% and 27%</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>Load from host memory, submit to acknowledgement</td><td>68 and 69 ms</td><td>28 of 29, 58 of 58</td><td>29% and 33%</td></tr>
+</tbody>
+</table></div>
+<p>The last column counts the stream tokens whose time falls inside the
+spans of a window, against the number that the streams produce in the
+same time outside them. This agrees with the control flow that this page
+describes. LMCache copies in the cache server's process, and vLLM runs
+its other requests while the returning request waits. SGLang's
 <a href="https://github.com/sgl-project/sglang/blob/297e54fd105e974cdf401e5b4d20253a22c16f90/python/sglang/srt/managers/scheduler.py#L2061-L2123">scheduler loop</a>
 launches one batch at a time. A return runs as a prefill batch between
 two decode batches of the streams, and its forward pass waits for the
-layers that the load has not delivered yet. So the two designs trade in
-opposite directions. SGLang gives the returning conversation its first
-token after 0.09 s and holds the other requests for the load. LMCache MP
-lets the other requests run, and the return waits 0.16 to 0.40 s.</p>
+layers that the load has not delivered yet.</p>
+<p>A serialized control shows what each design gains from its overlap.
+For vLLM the control holds decode while a request waits for its KV. For
+SGLang the prefill batch waits for the whole load before its forward
+pass, in place of loading layer by layer beside it.</p>
+<div class="scroll"><table>
+<caption>The normal mode against a serialized control, 16 decode streams</caption>
+<thead>
+<tr>
+<th scope="col">Engine</th>
+<th scope="col">KV of the returns</th>
+<th scope="col">Stream tokens/s, normal</th>
+<th scope="col">Stream tokens/s, serialized</th>
+<th scope="col">Stall for a return, normal / serialized</th>
+<th scope="col">First token of a return, normal / serialized</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>LMCache MP on vLLM</td><td>2 GiB/s</td><td>1,287</td><td>1,151 (-11%)</td><td>28 / 103 ms</td><td>0.18 / 0.15 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>4 GiB/s</td><td>1,183</td><td>904 (-24%)</td><td>29 / 107 ms</td><td>0.18 / 0.18 s</td></tr>
+<tr><td>SGLang kernel, page-first</td><td>2 GiB/s</td><td>1,208</td><td>1,157 (-4%)</td><td>68 / 93 ms</td><td>0.09 / 0.13 s</td></tr>
+<tr><td>SGLang kernel, page-first</td><td>4 GiB/s</td><td>1,068</td><td>953 (-11%)</td><td>68 / 92 ms</td><td>0.09 / 0.15 s</td></tr>
+</tbody>
+</table></div>
+<p>Without its overlap, vLLM's streams stopped 103 to 107 ms for a
+return in place of 28 to 29 ms and lost 11% and 24% more. SGLang's
+loading layer by layer saved the streams 24 to 25 ms for a return and
+gave the return its first token 0.04 to 0.06 s sooner. Each cell is one
+window. The stall values are medians over 29 to 58 returns; of the
+throughput changes only the 24% is above what one window resolves. The
+control needs a small patch of each engine, which the harness applies to
+copies of the modules (<code>OVL_SERIALIZE=1</code>). Tracing cost about
+3% of the stream throughput at most.</p>
+<p>So the two designs trade in opposite directions. SGLang gives the
+returning conversation its first token after 0.09 s and holds the other
+requests for the load. LMCache MP lets the other requests run, and the
+return waits 0.16 to 0.40 s.</p>
 
 <h3>The five engine methods under the same load</h3>
 <div class="scroll"><table>
