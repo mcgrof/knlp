@@ -83,6 +83,12 @@ def to_lines(doc, route, offered, duration):
             "path": doc.get("path"),
             "destination": doc.get("destination"),
             "queue_depth": doc.get("queue_depth"),
+            # What the transport itself used and how long a restore took.
+            "cpu_s": paced.get("cpu_s"),
+            "elapsed_s": paced.get("elapsed_s"),
+            "reads_submitted": paced.get("reads_submitted"),
+            "service_ms": paced.get("service_ms"),
+            "upload_ms": paced.get("upload_ms"),
         }
     )
     return lines

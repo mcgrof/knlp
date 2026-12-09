@@ -21,6 +21,7 @@ import requests
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import overlap_side_native  # noqa: E402
 import overlap_tab  # noqa: E402
 from overlap_client import mark_inside, merge_intervals  # noqa: E402
 
@@ -63,6 +64,42 @@ class TabTests(unittest.TestCase):
         reqs = overlap_tab.inference_requests(win, [full, cut, late])
         self.assertEqual([r["met"] for r in reqs], [True, False])
         self.assertEqual([r["tokens"] for r in reqs], [100, 0])
+
+
+class SideNativeTests(unittest.TestCase):
+    def test_paced_result_becomes_restore_lines_and_a_summary(self):
+        doc = {
+            "useful_bytes_per_restore": 1000,
+            "path": "block_contiguous",
+            "destination": "gpu-via-host",
+            "queue_depth": 16,
+            "paced": {
+                "start_monotonic_ns": 5_000_000_000,
+                "restores_served": 2,
+                "restores_due": 3,
+                "read_bytes": 2400,
+                "cpu_s": 0.25,
+                "elapsed_s": 2.0,
+                "reads_submitted": 8,
+                "service_ms": {"p50": 100.0, "p90": 110.0, "max": 120.0},
+                "upload_ms": {"p50": 50.0, "p90": 55.0, "max": 60.0},
+            },
+            # due time in s, time from due in ms, service time in ms
+            "restores": [[0.0, 100.0, 100.0], [1.0, 150.0, 120.0]],
+        }
+        lines = overlap_side_native.to_lines(doc, "route", 2.0, 2.0)
+        first, second, summary = lines
+        self.assertEqual(first["scheduled_ns"], 5_000_000_000)
+        self.assertEqual(first["end_ns"] - first["start_ns"], 100_000_000)
+        self.assertEqual(second["scheduled_ns"], 6_000_000_000)
+        self.assertEqual(second["end_ns"], 6_150_000_000)
+        self.assertEqual(second["start_ns"], 6_030_000_000)
+        self.assertEqual(first["bytes"], 1200)
+        self.assertEqual(summary["kind"], "summary")
+        self.assertEqual(summary["dropped"], 1)
+        self.assertEqual(summary["cpu_s"], 0.25)
+        self.assertEqual(summary["reads_submitted"], 8)
+        self.assertEqual(summary["upload_ms"]["p50"], 50.0)
 
 
 class Bench:
