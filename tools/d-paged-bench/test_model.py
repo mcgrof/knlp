@@ -496,6 +496,27 @@ class ReportTests(unittest.TestCase):
         # Names give no positions on a logarithmic axis: no line chart.
         self.assertEqual(report._sweep_chart({**sweep, "rows": sweep["rows"][:1]}), "")
 
+    def test_tables_from_outside_become_sections_with_links(self):
+        table = {
+            "id": "Copy Calibration!",
+            "link": "Calibration",
+            "title": "Copy step",
+            "text": "Columns are defined here.",
+            "columns": ["Mechanism", "Rate", "Error"],
+            "rows": [["Driver <copies>", 25.4, "10.1%"], []],
+            "note": "One host.",
+        }
+        page = report.render_report(
+            {"cases": [], "summary": {"text": "Lead."}, "tables": [table, "x"]}
+        )
+        self.assertIn('<section id="copycalibration">', page)
+        self.assertIn('<a href="#copycalibration">Calibration</a>', page)
+        self.assertIn('<th scope="row">Driver &lt;copies&gt;</th>', page)
+        self.assertIn("<td>25.4</td><td>10.1%</td>", page)
+        self.assertEqual(page.count("One host."), 1)
+        with self.assertRaises(ValueError):
+            report.render_report({"cases": [], "tables": {}})
+
 
 if __name__ == "__main__":
     unittest.main()

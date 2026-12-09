@@ -66,12 +66,21 @@ python3 d_paged_bench.py report --input /tmp/dpaged-suite/suite.json \
     --out /tmp/dpaged-report.html
 ```
 
+The report takes three more inputs, for results that were pooled from
+many runs outside this tool. `--sweeps FILE` is a list of measured
+sweeps of the three paths; a row has a number, such as the reads in
+flight, or a name, such as a destination. `--tables FILE` is a list of
+other measured tables, each with a title, a text that defines its
+columns, the column heads and the rows. `--summary FILE` is the heading
+and the text of the finding at the top.
+
 `--directory` names a directory, never a raw device. The replay creates
 its own exclusive temporary file and removes it. It does not overwrite
 an existing file. `--source-file FILE` keeps the data instead: the file
 is created and filled when it does not exist, and only read when it
 does, so repeated runs skip the fill. An existing file must have the
-size of the geometry, and the first checked run finds any wrong byte. Default buffered reads measure a warm page-cache path.
+size of the geometry, and the first checked run finds any wrong byte.
+Default buffered reads measure a warm page-cache path.
 `--direct` requests aligned `O_DIRECT` and fails if unsupported; it does
 not silently switch back to buffered reads. It rejects known RAM-backed
 filesystems. `--drop-cache-hint` is an advisory eviction request, not proof

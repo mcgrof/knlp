@@ -298,6 +298,10 @@ def main():
         help="JSON list of measured sweeps: title, note, x_label and rows of x with ms, lo, hi, reads and bytes per path",
     )
     p.add_argument("--summary", help="JSON object with heading and text")
+    p.add_argument(
+        "--tables",
+        help="JSON list of tables measured outside this tool: id, eyebrow, title, text, columns, rows and note",
+    )
     p.add_argument("--out", required=True)
     p = sub.add_parser("build-native")
     p.add_argument("--output", required=True)
@@ -353,6 +357,8 @@ def main():
             bundle["sweeps"] = json.loads(Path(args.sweeps).read_text())
         if args.summary:
             bundle["summary"] = json.loads(Path(args.summary).read_text())
+        if args.tables:
+            bundle["tables"] = json.loads(Path(args.tables).read_text())
         with Path(args.out).open("x") as out:
             out.write(render_report(bundle))
         return

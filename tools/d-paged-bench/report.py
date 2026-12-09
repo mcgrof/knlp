@@ -589,6 +589,55 @@ def _sweep_section(sweeps):
     return "".join(parts)
 
 
+def _table_anchor(table, index):
+    """A fragment name from the table's id: lower-case letters, digits, dashes."""
+    name = "".join(
+        ch for ch in str(table.get("id", "")).lower() if ch.isalnum() or ch == "-"
+    )
+    return name or f"table-{index + 1}"
+
+
+def _tables_section(tables):
+    """Tables measured outside this tool, each as a section of its own.
+
+    The caller gives the title, a paragraph that defines the columns, the
+    column heads and the rows. A numeric cell is formatted like every
+    other number of the report; text is printed as given.
+    """
+    parts = []
+    for index, table in enumerate(tables):
+        if not isinstance(table, dict):
+            continue
+        columns, rows = table.get("columns"), table.get("rows")
+        if not isinstance(columns, list) or not isinstance(rows, list) or not rows:
+            continue
+        title = table.get("title", "Measured table")
+        parts.append(
+            f'<section id="{esc(_table_anchor(table, index))}"><span class="eyebrow">{esc(table.get("eyebrow", "Measured"))}</span><h2>{esc(title)}</h2>'
+        )
+        if table.get("text"):
+            parts.append(f'<p>{esc(table["text"])}</p>')
+        parts.append(
+            f'<div class="table-scroll"><table class="free" aria-label="{esc(title)}"><thead><tr>'
+            + "".join(f'<th scope="col">{esc(column)}</th>' for column in columns)
+            + "</tr></thead><tbody>"
+        )
+        for row in rows:
+            if not isinstance(row, list) or not row:
+                continue
+            cells = [number(cell) if numeric(cell) else str(cell) for cell in row]
+            parts.append(
+                f'<tr><th scope="row">{esc(cells[0])}</th>'
+                + "".join(f"<td>{esc(cell)}</td>" for cell in cells[1:])
+                + "</tr>"
+            )
+        parts.append("</tbody></table></div>")
+        if table.get("note"):
+            parts.append(f'<p class="caption">{esc(table["note"])}</p>')
+        parts.append("</section>")
+    return "".join(parts)
+
+
 def _native_section(native):
     if not native:
         return '<section id="cpu"><h2>CPU measurements</h2><p>No local CPU replay results were included in this report. The figures above remain projections.</p></section>'
@@ -726,7 +775,7 @@ def _native_section(native):
 
 CSS = """
 :root{--bg:#080d0b;--panel:#101a15;--line:#25382d;--text:#e3eee7;--muted:#9bada1;--cyan:#62dce5;--violet:#ae94ff;--amber:#f0b65c;--green:#2ae6a3;--sans:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.7 var(--sans)}a{color:var(--cyan);text-underline-offset:3px}main{max-width:1200px;margin:auto;padding:52px 24px 80px}header{border-bottom:1px solid var(--line);padding:14px 24px}header nav{max-width:1152px;margin:auto;display:flex;gap:22px;flex-wrap:wrap;font:12px var(--mono)}header a{color:var(--muted);text-decoration:none}.logo{color:var(--green)!important;font-weight:700}.eyebrow{font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--green)}h1{font-size:clamp(38px,7vw,68px);line-height:1.08;letter-spacing:-.04em;margin:16px 0 20px}h2{font-size:28px;line-height:1.25;letter-spacing:-.02em;margin:12px 0 18px}h3{font-size:20px;line-height:1.4;margin:20px 0 12px}p{max-width:92ch;color:var(--muted)}strong{color:var(--text)}.lead{font-size:19px;max-width:77ch}.notice{padding:13px 17px;border-left:3px solid var(--amber);background:rgba(240,182,92,.06);font-size:14px}.overview{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:25px 0}.overview>div{padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px}.overview b{display:block;font:700 29px var(--mono);color:var(--green)}.overview span{color:var(--muted);font-size:13px}.policies{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:28px 0}.policy{padding:18px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}.policy h3{font-size:16px;display:flex;gap:9px;align-items:center;margin:0}.circle{display:inline-grid;place-items:center;flex:0 0 26px;width:26px;height:26px;border:1px solid currentColor;border-radius:50%;font:600 13px var(--mono)}.batch{color:var(--cyan)}.gather{color:var(--violet)}.contiguous{color:var(--amber)}.policy p{font-size:13px;margin:10px 0 0}.policy small{display:block;color:var(--muted);font-size:12px;margin-top:12px}section{padding:38px 0;border-top:1px solid var(--line);margin-top:30px}.select-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:24px 0}.select-row label{font-weight:650}select{max-width:100%;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:11px 13px;font:14px var(--sans)}.chips{display:flex;flex-wrap:wrap;gap:8px;margin:15px 0 22px}.chips span{font:11px/1.5 var(--mono);color:var(--muted);padding:5px 8px;border:1px solid var(--line);border-radius:4px}.bar-chart{margin-top:18px}.bar-row,.bar-axis{display:grid;grid-template-columns:126px minmax(70px,1fr) 62px;gap:9px;align-items:center}.bar-row{margin:12px 0;font-size:12px}.bar-name{line-height:1.3}.bar-value{text-align:right;font:12px var(--mono);color:var(--text)}.bar-row svg{margin:0!important;height:25px!important;width:100%}.bar-axis{font-size:10px;color:var(--muted)}.bar-axis>div{display:flex;justify-content:space-between;gap:6px}.chart-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:24px 0}.chart{margin:0;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px}.chart figcaption{font-size:15px;line-height:1.4}.chart svg{display:block;width:100%;height:auto;margin-top:14px}.chart text{font-family:var(--sans)}.grid{stroke:var(--line);stroke-width:1}.axis-label{fill:var(--text);font-size:12px}.tick{fill:var(--muted);font-size:11px}.value{fill:var(--text);font-size:12px;font-variant-numeric:tabular-nums}.caption{font-size:12px;line-height:1.6;margin:12px 0 0;max-width:none}.table-scroll{overflow-x:auto;margin:24px 0}table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}caption{text-align:left;color:var(--muted);font-size:12px;margin-bottom:10px}th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}th:first-child{text-align:left}thead th{font-size:11px;color:var(--muted);font-weight:650}thead .batch{color:var(--cyan)}thead .gather{color:var(--violet)}thead .contiguous{color:var(--amber)}tbody th{font-weight:500;color:var(--muted)}tbody td{white-space:nowrap}details{margin-top:20px;border-top:1px solid var(--line);padding:16px 0}summary{cursor:pointer;font-weight:600}details li{color:var(--muted);max-width:100ch;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);padding:18px;border-radius:6px;font:12px/1.6 var(--mono);color:var(--muted)}.native-run{padding:20px 0 28px;border-bottom:1px solid var(--line)}.native-run:last-child{border-bottom:0}.trend{margin-top:18px}.legend{display:flex;gap:18px;flex-wrap:wrap;margin:12px 0;color:var(--muted);font-size:12px}.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px}footer{color:var(--muted);font-size:12px;margin-top:35px;padding-top:25px;border-top:1px solid var(--line)}[hidden]{display:none!important}:focus-visible{outline:2px solid var(--cyan);outline-offset:4px}.skip{position:absolute;top:-100px;left:16px;background:var(--panel);padding:8px}.skip:focus{top:8px;z-index:10}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.7 var(--sans)}a{color:var(--cyan);text-underline-offset:3px}main{max-width:1200px;margin:auto;padding:52px 24px 80px}header{border-bottom:1px solid var(--line);padding:14px 24px}header nav{max-width:1152px;margin:auto;display:flex;gap:22px;flex-wrap:wrap;font:12px var(--mono)}header a{color:var(--muted);text-decoration:none}.logo{color:var(--green)!important;font-weight:700}.eyebrow{font:600 11px var(--mono);text-transform:uppercase;letter-spacing:.1em;color:var(--green)}h1{font-size:clamp(38px,7vw,68px);line-height:1.08;letter-spacing:-.04em;margin:16px 0 20px}h2{font-size:28px;line-height:1.25;letter-spacing:-.02em;margin:12px 0 18px}h3{font-size:20px;line-height:1.4;margin:20px 0 12px}p{max-width:92ch;color:var(--muted)}strong{color:var(--text)}.lead{font-size:19px;max-width:77ch}.notice{padding:13px 17px;border-left:3px solid var(--amber);background:rgba(240,182,92,.06);font-size:14px}.overview{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:25px 0}.overview>div{padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:8px}.overview b{display:block;font:700 29px var(--mono);color:var(--green)}.overview span{color:var(--muted);font-size:13px}.policies{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:28px 0}.policy{padding:18px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}.policy h3{font-size:16px;display:flex;gap:9px;align-items:center;margin:0}.circle{display:inline-grid;place-items:center;flex:0 0 26px;width:26px;height:26px;border:1px solid currentColor;border-radius:50%;font:600 13px var(--mono)}.batch{color:var(--cyan)}.gather{color:var(--violet)}.contiguous{color:var(--amber)}.policy p{font-size:13px;margin:10px 0 0}.policy small{display:block;color:var(--muted);font-size:12px;margin-top:12px}section{padding:38px 0;border-top:1px solid var(--line);margin-top:30px}.select-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:24px 0}.select-row label{font-weight:650}select{max-width:100%;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:11px 13px;font:14px var(--sans)}.chips{display:flex;flex-wrap:wrap;gap:8px;margin:15px 0 22px}.chips span{font:11px/1.5 var(--mono);color:var(--muted);padding:5px 8px;border:1px solid var(--line);border-radius:4px}.bar-chart{margin-top:18px}.bar-row,.bar-axis{display:grid;grid-template-columns:126px minmax(70px,1fr) 62px;gap:9px;align-items:center}.bar-row{margin:12px 0;font-size:12px}.bar-name{line-height:1.3}.bar-value{text-align:right;font:12px var(--mono);color:var(--text)}.bar-row svg{margin:0!important;height:25px!important;width:100%}.bar-axis{font-size:10px;color:var(--muted)}.bar-axis>div{display:flex;justify-content:space-between;gap:6px}.chart-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:24px 0}.chart{margin:0;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:18px}.chart figcaption{font-size:15px;line-height:1.4}.chart svg{display:block;width:100%;height:auto;margin-top:14px}.chart text{font-family:var(--sans)}.grid{stroke:var(--line);stroke-width:1}.axis-label{fill:var(--text);font-size:12px}.tick{fill:var(--muted);font-size:11px}.value{fill:var(--text);font-size:12px;font-variant-numeric:tabular-nums}.caption{font-size:12px;line-height:1.6;margin:12px 0 0;max-width:none}.table-scroll{overflow-x:auto;margin:24px 0}table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}caption{text-align:left;color:var(--muted);font-size:12px;margin-bottom:10px}th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}th:first-child{text-align:left}thead th{font-size:11px;color:var(--muted);font-weight:650}thead .batch{color:var(--cyan)}thead .gather{color:var(--violet)}thead .contiguous{color:var(--amber)}tbody th{font-weight:500;color:var(--muted)}tbody td{white-space:nowrap}table.free tbody td{white-space:normal}table.free th,table.free td{text-align:left}details{margin-top:20px;border-top:1px solid var(--line);padding:16px 0}summary{cursor:pointer;font-weight:600}details li{color:var(--muted);max-width:100ch;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);padding:18px;border-radius:6px;font:12px/1.6 var(--mono);color:var(--muted)}.native-run{padding:20px 0 28px;border-bottom:1px solid var(--line)}.native-run:last-child{border-bottom:0}.trend{margin-top:18px}.legend{display:flex;gap:18px;flex-wrap:wrap;margin:12px 0;color:var(--muted);font-size:12px}.legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px}footer{color:var(--muted);font-size:12px;margin-top:35px;padding-top:25px;border-top:1px solid var(--line)}[hidden]{display:none!important}:focus-visible{outline:2px solid var(--cyan);outline-offset:4px}.skip{position:absolute;top:-100px;left:16px;background:var(--panel);padding:8px}.skip:focus{top:8px;z-index:10}
 @media(max-width:800px){.chart-grid,.policies{grid-template-columns:1fr}.overview{gap:8px}.overview>div{padding:13px}.overview b{font-size:24px}.chart{padding:13px}.table-scroll table{min-width:600px}}
 @media(max-width:480px){.bar-row,.bar-axis{grid-template-columns:105px minmax(50px,1fr) 50px;gap:7px}.bar-row{font-size:11px}.bar-value{font-size:11px}.bar-axis{font-size:9px}main{padding:34px 16px 55px}header{padding:14px 16px}.lead{font-size:17px}.overview{grid-template-columns:1fr}.overview>div{display:flex;gap:15px;align-items:center}.overview b{min-width:3ch}.chart .axis-label{font-size:13px}.chart .value{font-size:13px}.select-row{display:block}.select-row label{display:block;margin-bottom:8px}select{width:100%}.chips{gap:6px}.chips span{font-size:10px}h2{font-size:25px}}
 """
@@ -741,12 +790,14 @@ def render_report(bundle: dict, title="d-paged-bench") -> str:
     cases = bundle.get("cases", [])
     native = bundle.get("native", [])
     sweeps = bundle.get("sweeps", [])
+    tables = bundle.get("tables", [])
     if (
         not isinstance(cases, list)
         or not isinstance(native, list)
         or not isinstance(sweeps, list)
+        or not isinstance(tables, list)
     ):
-        raise ValueError("cases, native and sweeps must be lists")
+        raise ValueError("cases, native, sweeps and tables must be lists")
     parts = [
         '<!doctype html><html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width,initial-scale=1">',
@@ -783,11 +834,17 @@ def render_report(bundle: dict, title="d-paged-bench") -> str:
         '</div><p class="notice">Actual engines combine these techniques and make separate storage and cache-policy choices. The benchmark isolates mechanisms. Selecting fewer KV pages is an explicit experiment; sparse attention alone does not prove that the other pages can be discarded.</p>'
     )
     summary = bundle.get("summary")
+    table_links = "".join(
+        f'<a href="#{esc(_table_anchor(table, index))}">{esc(table.get("link", table.get("title", "Table")))}</a> · '
+        for index, table in enumerate(tables)
+        if isinstance(table, dict) and table.get("rows")
+    )
     if isinstance(summary, dict) and summary.get("text"):
         parts.append(
-            f'<section id="finding"><span class="eyebrow">Finding</span><h2>{esc(summary.get("heading", "What this run shows"))}</h2><p class="lead">{esc(summary["text"])}</p><p>{'<a href="#measured">Measured sweeps</a> · ' if sweeps else ""}<a href="#cpu">Replay results</a> · <a href="#projections">Configured projections</a> · <a href="#trends">Sensitivity sweeps</a></p></section>'
+            f'<section id="finding"><span class="eyebrow">Finding</span><h2>{esc(summary.get("heading", "What this run shows"))}</h2><p class="lead">{esc(summary["text"])}</p><p>{'<a href="#measured">Measured sweeps</a> · ' if sweeps else ""}{table_links}<a href="#cpu">Replay results</a> · <a href="#projections">Configured projections</a> · <a href="#trends">Sensitivity sweeps</a></p></section>'
         )
     parts.append(_sweep_section(sweeps))
+    parts.append(_tables_section(tables))
     if cases:
         parts.append(
             '<section id="projections"><span class="eyebrow">Projection · configured costs</span><h2>Explore the failure boundaries</h2><p>Choose a scenario to compare work counts, modeled latency and memory pressure. Rejected restores stay visible. A shorter projected wait does not establish a faster GPU kernel.</p><div class="select-row"><label for="scenario">Scenario</label><select id="scenario">'
