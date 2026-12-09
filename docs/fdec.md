@@ -1128,10 +1128,26 @@ its interval is 0.000002. On Qwen3-8B it is -0.022 (-0.040 to -0.005) nats.
 The signs differ and both accuracy intervals contain zero. About one
 interval in 20 excludes zero by chance.
 
-The store stays a candidate brick. The test covers one benchmark, four
-records, one byte budget and one selector, and the read has no thinking. A
-read of all 20 LongHealth records with no brick and with both bricks is in
-progress.
+A store needs no training, so the test is not limited to the four records
+that have cartridges. The cell with no brick and the cell with both bricks
+also read all 20 LongHealth records, 397 questions. The read of Qwen3-8B is
+in progress.
+
+| Reader | Bricks | No record | Whole record | Store | Interaction, points | Interaction, nats |
+|---|---|---:|---:|---:|---:|---:|
+| Llama-3.1-8B-Instruct | no brick | 148 (37.3%) | 303 (76.3%) | 271 (68.3%) |  |  |
+| Llama-3.1-8B-Instruct | both | 148 (37.3%) | 300 (75.6%) | 273 (68.8%) | +1.26 (-0.76 to +3.27) | +0.003 (-0.003 to +0.008) |
+
+With both bricks, every interval of the interaction in this table contains
+zero. The questions of one record share one store, so they are not
+independent. A bootstrap over the 20 records allows for that. On
+Llama-3.1-8B-Instruct it gives -1.26 to +4.01 points and -0.002 to +0.008
+nats. These intervals contain zero too. The data exclude an interaction
+below -1.26 points on Llama-3.1-8B-Instruct. Over the 20 records, the store
+with no brick is 8 points below the whole record on Llama-3.1-8B-Instruct.
+
+The store stays a candidate brick. The test covers one benchmark, one byte
+budget and one selector, and the read has no thinking.
 
 ## What the measurements corrected
 
