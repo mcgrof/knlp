@@ -39,6 +39,12 @@
 #                      request waits for its KV (vLLM), or the prefill
 #                      batch waits for the whole load (SGLang). It
 #                      needs the instrumentation patch.
+#   OVL_ENGINE_ARGS    more flags for the process of the inference
+#                      engine: the SGLang server, or vLLM in front of
+#                      the LMCache server. For example a prefill chunk
+#                      size, "--chunked-prefill-size 2048" for SGLang
+#                      or "--max-num-batched-tokens 4096" for vLLM.
+#                      Every window record keeps them as a tag.
 #   OVL_LOADS, OVL_LEVELS_DECODE, OVL_LEVELS_PREFILL, OVL_RATES,
 #   OVL_IDLE, OVL_WINDOWS, OVL_WINDOW_S, OVL_SESSIONS, OVL_TTFT,
 #   OVL_ITL, OVL_STOP_FILE   see overlap_workload.sh
@@ -68,7 +74,7 @@ TRACED=${OVL_TRACED:-0}
 CONTROL=normal; [ "${OVL_SERIALIZE:-0}" = 1 ] && CONTROL=serialized
 mkdir -p "$OUT"
 export OVL_METHOD=$METHOD OVL_TIER=$TIER OVL_TRACED=$TRACED OVL_CONTROL=$CONTROL
-export OVL_HOST_MODE=$HOST_MODE
+export OVL_HOST_MODE=$HOST_MODE OVL_ENGINE_ARGS=${OVL_ENGINE_ARGS:-}
 export PKV_WORKLOAD=$H/overlap_workload.sh
 export PKV_HOST_GB=${PKV_HOST_GB:-$([ "$IN_MEMORY" = 1 ] && echo 32 || echo 12)}
 export PKV_TRACERS=${PKV_TRACERS:-$([ "$IN_MEMORY" = 1 ] && echo none || echo device)}
@@ -83,7 +89,7 @@ case $METHOD in
       export PKV_LMCACHE_EVICTION=noop
       export PKV_LMCACHE_SERVER_EXTRA="--l2-store-policy skip_l1 --l2-prefetch-policy skip_l1"
     fi
-    export PKV_FRONT_ARGS="--enable-prompt-tokens-details" ;;
+    export PKV_FRONT_ARGS="--enable-prompt-tokens-details${OVL_ENGINE_ARGS:+ $OVL_ENGINE_ARGS}" ;;
   sglang-*|side-*)
     ENV=${PKV_ENV_SGLANG:?}; PATCH=sglang
     # The storage tier reads with O_DIRECT, so a return cannot come
@@ -103,7 +109,8 @@ case $METHOD in
       *) echo "unknown method $METHOD" >&2; exit 2 ;;
     esac
     export PKV_SGLANG_ARGS="--enable-cache-report"
-    [ -n "$LAYOUT" ] && PKV_SGLANG_ARGS+=" $PAGE --hicache-mem-layout ${LAYOUT% *} --hicache-io-backend ${LAYOUT#* }" ;;
+    [ -n "$LAYOUT" ] && PKV_SGLANG_ARGS+=" $PAGE --hicache-mem-layout ${LAYOUT% *} --hicache-io-backend ${LAYOUT#* }"
+    [ -n "${OVL_ENGINE_ARGS:-}" ] && PKV_SGLANG_ARGS+=" $OVL_ENGINE_ARGS" ;;
   *) echo "unknown method $METHOD" >&2; exit 2 ;;
 esac
 SITE=$(ls -d "$ENV"/lib/python3*/site-packages | head -1)
@@ -170,8 +177,9 @@ RC=$?
   echo "requested: ${LAYOUT:-none} ${PKV_SGLANG_ARGS:-} ${PKV_SGLANG_EXTRA:-} ${PKV_FRONT_ARGS:-}"
   echo "lmcache server: eviction=${PKV_LMCACHE_EVICTION:-LRU} ${PKV_LMCACHE_SERVER_EXTRA:-}"
   # What the engine says it resolved and loaded.
-  grep -o "hicache_mem_layout='[a-z_]*'\|hicache_io_backend='[a-z_]*'\|hicache_storage_prefetch_policy='[a-z_]*'\|page_size=[0-9]*" "$OUT/server.log" 2>/dev/null | sort -u
+  grep -o "hicache_mem_layout='[a-z_]*'\|hicache_io_backend='[a-z_]*'\|hicache_storage_prefetch_policy='[a-z_]*'\|page_size=[0-9]*\|chunked_prefill_size=[0-9]*\|max_prefill_tokens=[0-9]*" "$OUT/server.log" 2>/dev/null | sort -u
   grep -m4 -i "LMCacheMPConnector\|lmcache_mp_connector\|Creating v1 connector" "$OUT/front.log" 2>/dev/null
+  grep -m1 -o "max_num_batched_tokens[^,}]*" "$OUT/front.log" 2>/dev/null
   [ -f "$OUT/overlay.log" ] && sort -u -k2 "$OUT/overlay.log"
   sha256sum "$H"/patches/* "$H"/overlap_*.py "$H"/overlap_workload.sh
 } > "$OUT/overlap-meta.txt" 2>&1

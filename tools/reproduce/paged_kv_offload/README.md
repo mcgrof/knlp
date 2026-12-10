@@ -506,6 +506,19 @@ before the prefill batch. The difference between a normal run and
 this control is what overlap is worth; without the control a run
 shows only that overlap happened.
 
+`OVL_ENGINE_ARGS` adds flags to the engine's process, and every
+window record keeps them as the tag `engine_args`. Its first use is a
+control for the prefill load. The two engines cut a long prompt into
+steps of different size by default: on a GPU with 24 GiB the vLLM
+0.33.0 server schedules at most 2,048 tokens in one step across all
+requests (`--max-num-batched-tokens`), and SGLang 0.5.23 resolved a
+chunk of 4,096 tokens for each request (`--chunked-prefill-size`), so
+it computes a prompt of 2,250 tokens in one step. A run with
+`OVL_ENGINE_ARGS="--chunked-prefill-size 2048"` for SGLang, or
+`"--max-num-batched-tokens 4096"` for vLLM, shows whether a difference
+between the engines under a prefill load comes from that step size or
+from the way each engine restores KV.
+
 `python3 -m unittest test_overlap` checks the client, the table and
 the curve against [`overlap_mock_server.py`](overlap_mock_server.py),
 which streams tokens with no model. That proves the clock, the marks

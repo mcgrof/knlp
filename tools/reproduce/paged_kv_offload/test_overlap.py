@@ -446,6 +446,8 @@ class PromptTests(unittest.TestCase):
         )
         rows = [r for r in table if r["load"] == "prefill" and r["level"]]
         self.assertEqual(len(rows), 8)
+        # A run with the engine's own flags carries no tag for them.
+        self.assertNotIn("engine_args", rows[0]["tags"])
         epochs = [r["prompt_epoch"] for r in rows]
         self.assertEqual(len(set(epochs)), 8, epochs)
         for r in rows:
@@ -473,6 +475,7 @@ class WorkloadTests(unittest.TestCase):
             OVL_SESSIONS="5",
             OVL_SIZE="small",
             OVL_IDLE="0",
+            OVL_ENGINE_ARGS="--chunked-prefill-size 2048",
         )
         done = subprocess.run(
             ["bash", str(HERE / "overlap_workload.sh"), str(bench.dir)],
@@ -489,6 +492,10 @@ class WorkloadTests(unittest.TestCase):
         cell = rows["mock-host-decode-l2-r0.2-w0"]
         self.assertEqual(cell["tags"]["size"], "small")
         self.assertEqual(cell["tags"]["sessions"], "5")
+        # The engine flags of the run stay with every window, the
+        # prime window too.
+        for r in rows.values():
+            self.assertEqual(r["tags"]["engine_args"], "--chunked-prefill-size 2048")
         self.assertGreater(cell["restores"], 0)
         self.assertEqual(cell["restores_correct"], cell["restores"])
         # A small conversation is about a fifth of a large one.

@@ -10,6 +10,8 @@
 # Variables, with defaults:
 #   OVL_METHOD, OVL_TIER (host), OVL_TRACED (0), OVL_CONTROL (normal),
 #   OVL_HOST_MODE (cache)  names kept in every window record
+#   OVL_ENGINE_ARGS     the engine flags that run_overlap.sh added, kept
+#                       in every window record as the tag engine_args
 #   OVL_LOADS           "decode prefill"
 #   OVL_LEVELS_DECODE   "4 16 32"  streams that decode at the same time
 #   OVL_LEVELS_PREFILL  "1 2 4"    new prompts each second
@@ -47,6 +49,8 @@ H=$(cd "$(dirname "$0")" && pwd)
 PY=${PKV_CLIENT_PY:?}
 METHOD=${OVL_METHOD:-unknown}; TIER=${OVL_TIER:-host}
 TRACED=${OVL_TRACED:-0}; CONTROL=${OVL_CONTROL:-normal}
+ENGINE_TAG=()
+[ -n "${OVL_ENGINE_ARGS:-}" ] && ENGINE_TAG=(--tag "engine_args=$OVL_ENGINE_ARGS")
 LOADS=${OVL_LOADS:-"decode prefill"}
 RATES=${OVL_RATES:-"0 1 2 4 8"}
 WINDOWS=${OVL_WINDOWS:-1}; WINDOW_S=${OVL_WINDOW_S:-20}
@@ -125,7 +129,8 @@ prime() {  # prime LOAD [CELL]
     --ttft-target "$TTFT" --itl-target "$ITL" \
     --tag "method=$METHOD" --tag "tier=$TIER" --tag "offered=$rate" \
     --tag "traced=$TRACED" --tag "control=$CONTROL" --tag "prime=1" \
-    --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" --tag "size=$SIZE" >> "$OUT/client.log" 2>&1 \
+    --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" --tag "size=$SIZE" \
+    ${ENGINE_TAG[@]+"${ENGINE_TAG[@]}"} >> "$OUT/client.log" 2>&1 \
     || echo "prime window $label rc=$?" >> "$OUT/workload-status.txt"
   NEXT=$("$PY" -c "import math; print($NEXT + math.ceil($secs * $rate * 2**30 / ($RT * 147456)))")
   sleep 2
@@ -182,7 +187,8 @@ for load in $LOADS; do
           --ttft-target "$TTFT" --itl-target "$ITL" \
           --tag "method=$METHOD" --tag "tier=$TIER" --tag "offered=$rate" \
           --tag "traced=$TRACED" --tag "control=$CONTROL" \
-          --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" --tag "size=$SIZE" >> "$OUT/client.log" 2>&1
+          --tag "sessions=$SESSIONS" --tag "host_mode=${OVL_HOST_MODE:-cache}" --tag "size=$SIZE" \
+          ${ENGINE_TAG[@]+"${ENGINE_TAG[@]}"} >> "$OUT/client.log" 2>&1
         r=$?
         if [ -n "$SIDE" ]; then
           wait "$SIDE"; s=$?
