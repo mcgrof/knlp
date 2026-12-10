@@ -298,12 +298,10 @@ backend adds about 44 ms. That added stall times the returns each second
 is SGLang's restore part: 0.044 s times 5.8 returns is 26% at
 8 GiB/s.</p>
 <p>The engines' own spans show it directly. In traced runs with 16
-streams, the streams of vLLM produced tokens at their normal rate during
-the LMCache server's copy, in every return. During SGLang's load they
-produced 19 to 33% of that, about one decode step for each load. These
-traced windows ran while another workload used the host's CPU and
-memory, so the span lengths below can be too long; the test is being
-repeated on a quiet host.</p>
+streams, the streams of vLLM produced tokens at 89 to 102% of their
+normal rate during the LMCache server's copy, in every return. During
+SGLang's load they produced 29 to 30% of that, about one decode step
+for each load.</p>
 <div class="scroll"><table>
 <caption>Engine spans of a return with 16 decode streams, at 2 and 4 GiB/s of returns</caption>
 <thead>
@@ -316,10 +314,10 @@ repeated on a quiet host.</p>
 </tr>
 </thead>
 <tbody>
-<tr><td>LMCache MP on vLLM</td><td>Copy to the GPU by the cache server</td><td>69 and 68 ms</td><td>29 of 29, 58 of 58</td><td>97% and 113%</td></tr>
-<tr><td>LMCache MP on vLLM</td><td>Wait of the returning request in vLLM</td><td>110 and 110 ms</td><td>29 of 29, 58 of 58</td><td>92% and 105%</td></tr>
-<tr><td>SGLang kernel, page-first</td><td>Load from host memory, submit to acknowledgement</td><td>74 and 73 ms</td><td>29 of 29, 56 of 58</td><td>19% and 27%</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>Load from host memory, submit to acknowledgement</td><td>68 and 69 ms</td><td>28 of 29, 58 of 58</td><td>29% and 33%</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>Copy to the GPU by the cache server</td><td>76 and 76 ms</td><td>29 of 29, 58 of 58</td><td>89% and 102%</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>Wait of the returning request in vLLM</td><td>107 and 107 ms</td><td>29 of 29, 58 of 58</td><td>97% and 110%</td></tr>
+<tr><td>SGLang kernel, page-first</td><td>Load from host memory, submit to acknowledgement</td><td>70 and 70 ms</td><td>29 of 29, 58 of 58</td><td>29% and 29%</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>Load from host memory, submit to acknowledgement</td><td>68 and 68 ms</td><td>29 of 29, 58 of 58</td><td>30% and 30%</td></tr>
 </tbody>
 </table></div>
 <p>The last column counts the stream tokens whose time falls inside the
@@ -363,8 +361,9 @@ windows for each cell. The three windows of a cell differ by at most
 2.2% of their mean, and in every cell with returns all serialized
 windows are below all normal ones. The control needs a small patch of
 each engine, which the harness applies to copies of the modules
-(<code>OVL_SERIALIZE=1</code>). Tracing cost 3% of the stream
-throughput at most.</p>
+(<code>OVL_SERIALIZE=1</code>). Tracing cost 1% of the stream
+throughput at most: each traced cell ran with its untraced twin in one
+job and gave 99 to 102% of its throughput.</p>
 <p>So the two designs trade in opposite directions. SGLang gives the
 returning conversation its first token after 0.09 s and holds the other
 requests for the load. LMCache MP lets the other requests run, and the
@@ -712,10 +711,8 @@ with no load. No return was late, also at 8 GiB/s with 32 streams. The
 drive received its 512 KiB read commands at the offered rate, with up
 to about 2,000 commands in flight. Each cell is one window of 20 s.</p>
 <p>LMCache ran in its documented buffer-only mode: its direct file
-adapter, no eviction, and policies that keep no copy in host memory. Its
-windows ran while another workload used the host's CPU and memory. The
-test is being repeated on a quiet host, and the times of the returns
-below may change.</p>
+adapter, no eviction, and policies that keep no copy in host memory. The
+same cells from host memory ran in the same job, as the control.</p>
 <div class="scroll"><table>
 <caption>LMCache MP on vLLM: returns restored from the drive against returns restored from host memory</caption>
 <thead>
@@ -725,29 +722,37 @@ below may change.</p>
 <th scope="col">Lost with restores from the drive</th>
 <th scope="col">Lost with restores from host memory</th>
 <th scope="col">First token of a return: drive / host memory</th>
-<th scope="col">Returns later than 1.0 s, drive</th>
+<th scope="col">Returns later than 1.0 s: drive / host memory</th>
 </tr>
 </thead>
 <tbody>
-<tr><td>4</td><td>2 GiB/s</td><td>7%</td><td>7%</td><td>0.29 / 0.17 s</td><td>0 of 29</td></tr>
-<tr><td>4</td><td>4 GiB/s</td><td>14%</td><td>13%</td><td>0.30 / 0.16 s</td><td>0 of 58</td></tr>
-<tr><td>4</td><td>8 GiB/s</td><td>29%</td><td>25%</td><td>0.47 / 0.18 s</td><td>2 of 116</td></tr>
-<tr><td>16</td><td>2 GiB/s</td><td>6%</td><td>5%</td><td>0.32 / 0.18 s</td><td>0 of 29</td></tr>
-<tr><td>16</td><td>4 GiB/s</td><td>13%</td><td>13%</td><td>0.32 / 0.18 s</td><td>0 of 58</td></tr>
-<tr><td>16</td><td>8 GiB/s</td><td>27%</td><td>26%</td><td>0.54 / 0.21 s</td><td>6 of 116</td></tr>
-<tr><td>32</td><td>2 GiB/s</td><td>19%</td><td>19%</td><td>0.32 / 0.18 s</td><td>0 of 29</td></tr>
-<tr><td>32</td><td>4 GiB/s</td><td>38%</td><td>38%</td><td>0.36 / 0.22 s</td><td>0 of 58</td></tr>
-<tr><td>32</td><td>8 GiB/s</td><td>57%</td><td>58%</td><td>1.13 / 0.40 s</td><td>78 of 116</td></tr>
+<tr><td>4</td><td>2 GiB/s</td><td>6%</td><td>6%</td><td>0.29 / 0.16 s</td><td>0 / 0 of 29</td></tr>
+<tr><td>4</td><td>4 GiB/s</td><td>16%</td><td>15%</td><td>0.29 / 0.16 s</td><td>0 / 0 of 58</td></tr>
+<tr><td>4</td><td>8 GiB/s</td><td>27%</td><td>26%</td><td>0.30 / 0.17 s</td><td>0 / 0 of 116</td></tr>
+<tr><td>16</td><td>2 GiB/s</td><td>6%</td><td>8%</td><td>0.31 / 0.18 s</td><td>0 / 0 of 29</td></tr>
+<tr><td>16</td><td>4 GiB/s</td><td>13%</td><td>13%</td><td>0.30 / 0.18 s</td><td>0 / 0 of 58</td></tr>
+<tr><td>16</td><td>8 GiB/s</td><td>27%</td><td>26%</td><td>0.33 / 0.21 s</td><td>0 / 0 of 116</td></tr>
+<tr><td>32</td><td>2 GiB/s</td><td>19%</td><td>19%</td><td>0.30 / 0.18 s</td><td>0 / 0 of 29</td></tr>
+<tr><td>32</td><td>4 GiB/s</td><td>38%</td><td>38%</td><td>0.35 / 0.22 s</td><td>0 / 0 of 58</td></tr>
+<tr><td>32</td><td>8 GiB/s</td><td>58%</td><td>58%</td><td>0.82 / 0.43 s</td><td>30 / 16 of 116</td></tr>
 </tbody>
 </table></div>
 <p>The drive cost the decode streams nothing more than host memory did.
-The two losses are within 4 points in every cell and within 1.5 points at
+The two losses are within 2 points in every cell and within 1 point at
 32 streams. LMCache reads the drive and copies to the GPU in the server's
 process while vLLM decodes, so the loss is that of the returning requests.
 The return pays for the drive. With no load it reached its first token in
-0.23 s. Up to 4 GiB/s it took 0.12 to 0.14 s longer than from host
-memory. At 8 GiB/s the returns queued, and at 32 streams 78 of 116 missed
-the first-token target of 1.0 s.</p>
+0.22 s. Up to 4 GiB/s, and at 8 GiB/s with 4 and 16 streams, it took
+0.12 to 0.14 s longer than from host memory and no return was late. At
+8 GiB/s with 32 streams the returns queued: 30 of 116 missed the
+first-token target of 1.0 s, against 16 from host memory. The drive
+received 512 KiB read commands at the offered rate, with at most 72 in
+flight up to 4 GiB/s and 354 at 8 GiB/s.</p>
+<p>So both engines keep the streams' throughput when the KV comes from
+the drive. They differ in the return: SGLang puts all read commands of a
+return in flight at once and reached the first token in 0.22 to 0.27 s
+at every load; LMCache MP took 0.29 to 0.35 s and fell behind at the
+highest load.</p>
 <p>A restore that does not happen costs far more. In a run with a host
 tier of 2 GiB in the engines' cache mode, both engines refused the
 restores and computed the returns again, about 0.75 s of prefill for
@@ -770,8 +775,7 @@ two conversations, so two returns of one conversation can be in a batch
 together. In three control cells of SGLang at 32 streams
 the decode streams pushed a part of a conversation off the GPU, and 2 to
 18% of the returned tokens were restored; in those cells the restore
-part is a lower bound. The windows of LMCache from the drive are being
-repeated on a quiet host.</p>
+part is a lower bound.</p>
 
 <details>
 <summary>Connector resolution and implementation evidence</summary>
