@@ -670,14 +670,52 @@ which one window does not resolve. The cells of SGLang's direct backend
 ran while another workload used the host and are being repeated.</p>
 
 <h3>Restores from the drive</h3>
-<p>The decode test ran again with every return read from the NVMe drive.
-LMCache ran in its documented buffer-only mode: its direct file adapter,
-no eviction, and policies that keep no copy in host memory, with 12 GiB
-of host memory to stage the reads (<code>OVL_TIER=storage</code>). Every
-return read its 1.38 GiB from the drive in 512 KiB commands, the limit of
-that drive. The windows from the drive ran while another workload used
-the host's CPU and memory. The test is being repeated on a quiet host,
-and the times of the returns below may change.</p>
+<p>The decode test ran again with every return read from the NVMe drive
+(<code>OVL_TIER=storage</code>). Each engine ran in its mode that holds
+a restore in host memory only while it moves, with 12 GiB of host memory
+to stage the reads. A return read its 1.38 GiB from the drive in 512 KiB
+commands, the limit of that drive.</p>
+<p>SGLang ran with its default page-first layout and kernel backend, its
+NIXL file backend with direct I/O, and its buffer-only host mode. Its
+counters show every returning token as a storage hit.</p>
+<div class="scroll"><table>
+<caption>SGLang kernel, page-first: returns restored from the drive against returns restored from host memory</caption>
+<thead>
+<tr>
+<th scope="col">Decode streams</th>
+<th scope="col">KV of the returns</th>
+<th scope="col">Lost with restores from the drive</th>
+<th scope="col">Lost with restores from host memory</th>
+<th scope="col">First token of a return: drive / host memory</th>
+<th scope="col">Returns later than 1.0 s, drive</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>4</td><td>2 GiB/s</td><td>10%</td><td>8%</td><td>0.22 / 0.09 s</td><td>0 of 29</td></tr>
+<tr><td>4</td><td>4 GiB/s</td><td>20%</td><td>19%</td><td>0.23 / 0.09 s</td><td>0 of 58</td></tr>
+<tr><td>4</td><td>8 GiB/s</td><td>40%</td><td>44%</td><td>0.24 / 0.09 s</td><td>0 of 116</td></tr>
+<tr><td>16</td><td>2 GiB/s</td><td>10%</td><td>11%</td><td>0.23 / 0.09 s</td><td>0 of 29</td></tr>
+<tr><td>16</td><td>4 GiB/s</td><td>22%</td><td>22%</td><td>0.23 / 0.09 s</td><td>0 of 58</td></tr>
+<tr><td>16</td><td>8 GiB/s</td><td>45%</td><td>44%</td><td>0.26 / 0.09 s</td><td>0 of 116</td></tr>
+<tr><td>32</td><td>2 GiB/s</td><td>17%</td><td>18%</td><td>0.23 / 0.09 s</td><td>0 of 29</td></tr>
+<tr><td>32</td><td>4 GiB/s</td><td>34%</td><td>34%</td><td>0.24 / 0.09 s</td><td>0 of 58</td></tr>
+<tr><td>32</td><td>8 GiB/s</td><td>57%</td><td>57%</td><td>0.27 / 0.10 s</td><td>0 of 116</td></tr>
+</tbody>
+</table></div>
+<p>The drive cost SGLang's decode streams nothing more than host memory
+did. The two losses are within 4 points in every cell and within 1 point
+at 32 streams, and the streams stopped the same 66 to 74 ms for a
+return. SGLang reads the drive before it admits the return, so the reads
+do not hold its batches. The return paid for the drive: it reached its
+first token 0.14 to 0.17 s later than from host memory, after 0.20 s
+with no load. No return was late, also at 8 GiB/s with 32 streams. The
+drive received its 512 KiB read commands at the offered rate, with up
+to about 2,000 commands in flight. Each cell is one window of 20 s.</p>
+<p>LMCache ran in its documented buffer-only mode: its direct file
+adapter, no eviction, and policies that keep no copy in host memory. Its
+windows ran while another workload used the host's CPU and memory. The
+test is being repeated on a quiet host, and the times of the returns
+below may change.</p>
 <div class="scroll"><table>
 <caption>LMCache MP on vLLM: returns restored from the drive against returns restored from host memory</caption>
 <thead>
@@ -718,11 +756,10 @@ request of vLLM's 4 streams stayed within the gap target. From 1.45
 returns each second no stream request met the targets in either engine.
 With restores from host memory the same loads lost at most 5% and at
 most 11%.</p>
-<p>SGLang from the drive is not in this table. Its cells ran with the
-layer-first host layout. SGLang's NIXL backend reads without a staging
-copy for the page-first layouts only, and with layer-first a restore from
-the drive took about 1.5 s with no load. Its default page-first layout
-from the drive has not been measured in this test.</p>
+<p>The layout matters for SGLang's storage path. Its NIXL backend reads
+without a staging copy for the page-first layouts only. With the
+layer-first layout a restore from the drive took about 1.5 s with no
+load, against 0.20 s with the default page-first layout.</p>
 
 <p>Limits of this test: one host, one GPU, one model, one page size for
 each engine (16 tokens in vLLM, 64 in SGLang) and one window for each
@@ -733,7 +770,8 @@ two conversations, so two returns of one conversation can be in a batch
 together. In three control cells of SGLang at 32 streams
 the decode streams pushed a part of a conversation off the GPU, and 2 to
 18% of the returned tokens were restored; in those cells the restore
-part is a lower bound. Only LMCache was measured from the drive.</p>
+part is a lower bound. The windows of LMCache from the drive are being
+repeated on a quiet host.</p>
 
 <details>
 <summary>Connector resolution and implementation evidence</summary>
