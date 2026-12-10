@@ -145,11 +145,11 @@
         </article>
         <article class="site-card">
           <div class="site-card-kicker">Mixture of experts · NVMe offload</div>
-          <h3><a href="emo-ifp.html">EMO expert pools from NVMe</a></h3>
+          <h3><a href="emo-ifp.html">EMO–IFP: pools, storage and batching</a></h3>
           <div class="site-stage"><span class="site-stage-badge evaluation">Experimental R&amp;D</span><span>Prompt-selected pools · prefetch requirements</span></div>
-          <p>Keep one expert pool of a mixture-of-experts model on the GPU, pick it from each request's question, and read the next pool from NVMe straight into GPU memory while earlier requests run.</p>
-          <p class="site-card-progress"><strong>Finding</strong>One pool serves a mixed five-domain stream within 1.2–1.6% of all pools resident. Hiding a switch needs lead time in seconds and reads of only the missing experts. Two resident pools keep random arrivals within 1.5 times the resident median at every load tested.</p>
-          <div class="site-card-links"><a href="emo-ifp.html#prefetch">Prefetch requirements</a><a href="emo-ifp.html#arrivals">Random arrivals</a><a href="emo-ifp.html#reproduce">Reproduce</a></div>
+          <p>Measure how expert pools, prompt selection, storage and batching trade GPU memory against answer quality and serving time.</p>
+          <p class="site-card-progress"><strong>Finding</strong>The resident union of five pools matches full-model batched throughput with 11 GB less peak GPU memory. Reading pools on demand saves more GPU memory but adds wait; the study pages separate storage, arrival and routing results.</p>
+          <div class="site-card-links"><a href="emo-ifp.html">Research overview</a><a href="emo-ifp-batching.html">Batching</a><a href="emo-ifp-arrivals.html">Arrival latency</a><a href="emo-ifp-reproduce.html">Reproduce</a></div>
         </article>
         <article class="site-card">
           <div class="site-card-kicker">Relational graphs · storage</div>
