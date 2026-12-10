@@ -434,8 +434,12 @@ that were busy, the part that the engine and the harness do not
 explain, and the memory in use. A window in which other processes
 used more than half a core carries the mark `OTHER LOAD`. `meta.txt`
 has the busy cores and the load average from just before the engine
-started. Compare a method only with a control from the same run, and
-repeat a window that has the mark.
+started. The mark asks for a look; it is not a verdict. On the test
+host a steady 1.5 cores of another user's work left cells within 1%
+of the same cells measured without it. The workload that moved the
+control also held 20 GiB of memory and doubled the engine's start
+time. So compare a method only with a control from the same run, and
+give the host line beside a result.
 
 A return is also a request: after its restore it computes its last
 tokens and decodes its answer over the whole conversation, in the same
