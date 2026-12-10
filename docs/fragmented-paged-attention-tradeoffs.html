@@ -85,7 +85,10 @@ copy of 55 ms after a 100 ms read of one 1.37 GiB conversation, with one
 CPU core busy for the time of the copy
 (<a href="fragmented-paged-attention-gpu-direct.html#host-stage-cost">measured without an engine</a>).
 Beside a decode load it took the same throughput from the engine as
-reads straight into GPU memory.
+reads straight into GPU memory. That cost is in the order of the
+copies: with the copy of each block started when its read completes,
+the host stage took the same 100 ms as the reads in place. An engine
+can make that change without kernel support.
 These were synthetic I/O tests, not direct-I/O integrations of
 the four engines.</p>
 <p>The measurements favor separating GPU allocation granularity from storage
