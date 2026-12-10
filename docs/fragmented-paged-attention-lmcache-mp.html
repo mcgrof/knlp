@@ -300,7 +300,10 @@ is SGLang's restore part: 0.044 s times 5.8 returns is 26% at
 <p>The engines' own spans show it directly. In traced runs with 16
 streams, the streams of vLLM produced tokens at their normal rate during
 the LMCache server's copy, in every return. During SGLang's load they
-produced 19 to 33% of that, about one decode step for each load.</p>
+produced 19 to 33% of that, about one decode step for each load. These
+traced windows ran while another workload used the host's CPU and
+memory, so the span lengths below can be too long; the test is being
+repeated on a quiet host.</p>
 <div class="scroll"><table>
 <caption>Engine spans of a return with 16 decode streams, at 2 and 4 GiB/s of returns</caption>
 <thead>
@@ -333,7 +336,7 @@ For vLLM the control holds decode while a request waits for its KV. For
 SGLang the prefill batch waits for the whole load before its forward
 pass, in place of loading layer by layer beside it.</p>
 <div class="scroll"><table>
-<caption>The normal mode against a serialized control, 16 decode streams</caption>
+<caption>The normal mode against a serialized control, 16 decode streams: mean of three windows of 20 s</caption>
 <thead>
 <tr>
 <th scope="col">Engine</th>
@@ -345,21 +348,23 @@ pass, in place of loading layer by layer beside it.</p>
 </tr>
 </thead>
 <tbody>
-<tr><td>LMCache MP on vLLM</td><td>2 GiB/s</td><td>1,287</td><td>1,151 (-11%)</td><td>28 / 103 ms</td><td>0.18 / 0.15 s</td></tr>
-<tr><td>LMCache MP on vLLM</td><td>4 GiB/s</td><td>1,183</td><td>904 (-24%)</td><td>29 / 107 ms</td><td>0.18 / 0.18 s</td></tr>
-<tr><td>SGLang kernel, page-first</td><td>2 GiB/s</td><td>1,208</td><td>1,157 (-4%)</td><td>68 / 93 ms</td><td>0.09 / 0.13 s</td></tr>
-<tr><td>SGLang kernel, page-first</td><td>4 GiB/s</td><td>1,068</td><td>953 (-11%)</td><td>68 / 92 ms</td><td>0.09 / 0.15 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>2 GiB/s</td><td>1,277</td><td>1,163 (-9%)</td><td>29 / 97 ms</td><td>0.18 / 0.14 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>4 GiB/s</td><td>1,183</td><td>953 (-19%)</td><td>29 / 97 ms</td><td>0.18 / 0.14 s</td></tr>
+<tr><td>SGLang kernel, page-first</td><td>2 GiB/s</td><td>1,215</td><td>1,189 (-2%)</td><td>68 / 73 ms</td><td>0.09 / 0.10 s</td></tr>
+<tr><td>SGLang kernel, page-first</td><td>4 GiB/s</td><td>1,070</td><td>1,025 (-4%)</td><td>68 / 73 ms</td><td>0.09 / 0.10 s</td></tr>
 </tbody>
 </table></div>
-<p>Without its overlap, vLLM's streams stopped 103 to 107 ms for a
-return in place of 28 to 29 ms and lost 11% and 24% more. SGLang's
-loading layer by layer saved the streams 24 to 25 ms for a return and
-gave the return its first token 0.04 to 0.06 s sooner. Each cell is one
-window. The stall values are medians over 29 to 58 returns; of the
-throughput changes only the 24% is above what one window resolves. The
-control needs a small patch of each engine, which the harness applies to
-copies of the modules (<code>OVL_SERIALIZE=1</code>). Tracing cost about
-3% of the stream throughput at most.</p>
+<p>Without its overlap, vLLM's streams stopped 97 ms for a return in
+place of 29 ms and lost 9% and 19% more. SGLang's loading layer by layer
+saved the streams 5 to 6 ms for a return and gave the return its first
+token 0.01 s sooner; without it the streams lost 2% and 4% more. The
+normal and the serialized mode of an engine ran in one job, with three
+windows for each cell. The three windows of a cell differ by at most
+2.2% of their mean, and in every cell with returns all serialized
+windows are below all normal ones. The control needs a small patch of
+each engine, which the harness applies to copies of the modules
+(<code>OVL_SERIALIZE=1</code>). Tracing cost 3% of the stream
+throughput at most.</p>
 <p>So the two designs trade in opposite directions. SGLang gives the
 returning conversation its first token after 0.09 s and holds the other
 requests for the load. LMCache MP lets the other requests run, and the
@@ -661,7 +666,8 @@ tokens there. At the limit, LMCache on vLLM keeps more than SGLang. At
 8 GiB/s 86% of its new prompts met the targets and none of its returns
 was late, against 64 to 71% and 16 to 25 late returns of 116 with
 SGLang. The two SGLang backends differ by 11 to 13% at 4 and 8 GiB/s,
-which one window does not resolve.</p>
+which one window does not resolve. The cells of SGLang's direct backend
+ran while another workload used the host and are being repeated.</p>
 
 <h3>Restores from the drive</h3>
 <p>The decode test ran again with every return read from the NVMe drive.
@@ -669,7 +675,9 @@ LMCache ran in its documented buffer-only mode: its direct file adapter,
 no eviction, and policies that keep no copy in host memory, with 12 GiB
 of host memory to stage the reads (<code>OVL_TIER=storage</code>). Every
 return read its 1.38 GiB from the drive in 512 KiB commands, the limit of
-that drive.</p>
+that drive. The windows from the drive ran while another workload used
+the host's CPU and memory. The test is being repeated on a quiet host,
+and the times of the returns below may change.</p>
 <div class="scroll"><table>
 <caption>LMCache MP on vLLM: returns restored from the drive against returns restored from host memory</caption>
 <thead>
