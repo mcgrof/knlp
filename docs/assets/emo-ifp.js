@@ -31,6 +31,8 @@
   "mixed-batches-rules": "emo-ifp-mixed-batches.html#mixed-batches-rules",
   "mixed-batches-results": "emo-ifp-mixed-batches.html#mixed-batches-results",
   "mixed-batches-answers": "emo-ifp-mixed-batches.html#mixed-batches-answers",
+  "mixed-batches-generation": "emo-ifp-mixed-batches.html#mixed-batches-generation",
+  "mixed-batches-one-domain": "emo-ifp-mixed-batches.html#mixed-batches-one-domain",
   "mixed-batches-limits": "emo-ifp-mixed-batches.html#mixed-batches-limits",
   "value": "emo-ifp-pools.html#value",
   "limits": "emo-ifp-reproduce.html#limits",
