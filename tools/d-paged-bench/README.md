@@ -179,10 +179,10 @@ usually needs root. `dmabuf-gpu` takes GPU memory. The built-in
 provider is for AMD GPUs (`build-native --gpu hip`, with the ROCm HIP,
 HSA and hiprtc libraries) and exports the memory with
 `hsa_amd_portable_export_dmabuf`. It ran on one 48 GiB AMD GPU, with
-every selected byte checked in 82 cells; the
+every selected byte checked: 130 cells with `--dest dmabuf-gpu` and 24
+cells with `--dest gpu-via-host`. The
 [result page](https://knlp.io/d-paged-bench.html) gives those cells as
-the second host. With this provider `--dest gpu-via-host` builds and
-has not yet run on a GPU. Another exporter can be added as a header
+the second host. Another exporter can be added as a header
 that defines `GpuMemory`; build with
 `-DDPB_GPU_PROVIDER='"header.h"'`. The GPU memory results of the
 serving host on the result page come from an NVIDIA GPU through such a
