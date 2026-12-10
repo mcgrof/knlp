@@ -681,6 +681,15 @@ both runs, and in the second run their ranges do not overlap. So past
 its limit LMCache MP degraded least and SGLang's direct backend most.
 The values themselves belong to the sequence of the test as well as to
 the load.</p>
+<p>The engines' own gauges show two states at this load. While requests
+finish quickly, 26 to 37% of the GPU KV pool is in use and no request
+waits. In the other state the pool is 70 to 89% in use and the queue
+grows until the window ends. A returning conversation takes a quarter
+of the pool of this test (40,000 tokens in SGLang, 6 GiB in vLLM), so a
+few returns that wait are enough to fill it. In the first run every
+window at 8 GiB/s spent its first 10 s in the low state. In the second
+run the windows were in the high state from their first second. The
+test does not show what tips an engine from one state to the other.</p>
 
 <h3>Restores from the drive</h3>
 <p>The decode test ran again with every return read from the NVMe drive
