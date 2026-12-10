@@ -601,95 +601,66 @@ and 0.18 to 0.21 s for a large one. No control without a restore ran for
 small returns, so the restore part of these losses is not separated.</p>
 <h3>Under a prefill load</h3>
 <p>The same test ran with a prefill-heavy load in place of the streams:
-1, 2 or 4 new prompts of 2,250 tokens arrive each second and get a
-16-token answer. Eight conversations return, so that the host tier of
-32 GiB keeps them beside the new prompts. With 16 conversations the new
+new prompts of 2,250 tokens arrive at a set rate and get a 16-token
+answer. Eight conversations return, so that the host tier of 32 GiB
+keeps them beside the new prompts. With 16 conversations the new
 prompts pushed them out of the tier, and the engines computed the
 returns again. The result is the prompt tokens per second of the new
 prompts whose requests met both targets.</p>
-<p>At 1 and 2 prompts each second no engine lost prefill throughput at
-any return rate up to 8 GiB/s: LMCache MP and SGLang's kernel backend
-kept 2,277 and 4,550 tokens/s in every cell. An engine below its prefill
-limit serves the returns in time that it does not use. The decode
-streams above have no such time. At 4 prompts each second the engines
-are at their limit on this GPU:</p>
+<p>At 1 prompt each second no engine lost prefill throughput at any
+return rate up to 8 GiB/s. LMCache MP and SGLang's kernel backend kept
+2,277 tokens/s in every cell. SGLang's direct backend kept it up to
+4 GiB/s and had 2 of 20 prompts outside the targets at 8 GiB/s. An
+engine with time to spare serves the returns in that time. The decode
+streams above have no such time.</p>
+<p>At 4 prompts each second every method held 8,992 to 9,000 tokens/s
+without returns, with every prompt within the targets, in three windows.
+With returns at 8 GiB/s no method sustained that load:</p>
 <div class="scroll"><table>
-<caption>Prompt tokens per second of new prompts within both latency targets, at 4 new prompts each second, while conversations return from host memory</caption>
+<caption>4 new prompts each second while conversations return from host memory at 8 GiB/s (5.8 returns each second); three windows of 20 s for each method</caption>
 <thead>
 <tr>
-<th scope="col">KV of the returns</th>
-<th scope="col">LMCache MP on vLLM</th>
-<th scope="col">SGLang kernel, page-first (default)</th>
-<th scope="col">SGLang direct, page-first-direct</th>
+<th scope="col">Method</th>
+<th scope="col">Prompt tokens/s within both targets</th>
+<th scope="col">Prompts within both targets</th>
+<th scope="col">Prompts with a late first token</th>
+<th scope="col">First token of a prompt, median</th>
+<th scope="col">Late returns</th>
+<th scope="col">First token of a return, median</th>
 </tr>
 </thead>
 <tbody>
-<tr>
-<td>0 GiB/s</td>
-<td>8,995</td>
-<td>8,995</td>
-<td>8,995</td>
-</tr>
-<tr>
-<td>1 GiB/s</td>
-<td>7,057 (-22%) <sup>abc</sup></td>
-<td>8,995 (+0%)</td>
-<td>8,995 (-0%)</td>
-</tr>
-<tr>
-<td>2 GiB/s</td>
-<td>8,995 (-0%)</td>
-<td>8,766 (-3%)</td>
-<td>8,766 (-3%)</td>
-</tr>
-<tr>
-<td>4 GiB/s</td>
-<td>8,653 (-4%)</td>
-<td>8,423 (-6%)</td>
-<td>8,423 (-6%)</td>
-</tr>
-<tr>
-<td>8 GiB/s</td>
-<td>7,631 (-15%) <sup>a</sup></td>
-<td>6,487 (-28%) <sup>a</sup></td>
-<td>5,463 (-39%) <sup>ab</sup></td>
-</tr>
+<tr><td>LMCache MP on vLLM</td><td>5,919 to 6,263</td><td>54 to 57 of 80</td><td>0</td><td>0.29 to 0.30 s</td><td>0 of 116</td><td>0.47 to 0.49 s</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>2,964 to 3,527</td><td>26 to 31 of 80</td><td>26 to 33</td><td>0.78 to 0.87 s</td><td>46 to 57 of 116</td><td>0.89 to 0.98 s</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>684 to 1,250</td><td>6 to 11 of 76</td><td>53 to 61</td><td>1.8 to 2.3 s</td><td>77 to 90 of 107 to 109</td><td>1.8 to 2.3 s</td></tr>
 </tbody>
 </table></div>
-<p>Marks: <sup>a</sup> fewer than 90% of the new prompts met both
-targets; <sup>b</sup> less than 90% of the returning volume was on time;
-<sup>c</sup> the returns took less than 95% of their tokens from the
-cache. The LMCache cell at 1 GiB/s is not a host-hit cell: LMCache
-starts to evict at 80% of its tier, and the returns found 78% of their
-tokens there. Each cell is one window of 20 s; the two SGLang columns
-come from one run and the LMCache column from a run that followed it.</p>
-<p>Up to 4 GiB/s the engines hold this load. At 4 GiB/s they lose 4%
-with LMCache MP and 6% with SGLang, with either backend, and 94 to 96%
-of the new prompts stay within the targets. At 8 GiB/s no engine
-sustains it: fewer than 90% of the new prompts met the targets with
-every method. LMCache MP kept the most, 85% of its prompts within the
-targets and no late return. SGLang's kernel backend kept 76%, and its
-direct backend 60%, with 30 of 116 returns late.</p>
-<p>How far an overloaded engine falls depends on what ran before the
-window. The cells above came up from the lower return rates. A second
-run went from three windows without returns straight to three windows
-at 8 GiB/s. There LMCache MP kept 5,919 to 6,263 tokens/s and still had
-no late return. SGLang's kernel backend kept 2,964 to 3,527 with 46 to
-57 late returns of 116, and its direct backend 684 to 1,250 with 77 to
-90 late. The order of the three methods was the same in every window of
-both runs, and in the second run their ranges do not overlap. So past
-its limit LMCache MP degraded least and SGLang's direct backend most.
-The values themselves belong to the sequence of the test as well as to
-the load.</p>
-<p>The engines' own gauges show two states at this load. While requests
-finish quickly, 26 to 37% of the GPU KV pool is in use and no request
-waits. In the other state the pool is 70 to 89% in use and the queue
-grows until the window ends. A returning conversation takes a quarter
-of the pool of this test (40,000 tokens in SGLang, 6 GiB in vLLM), so a
-few returns that wait are enough to fill it. In the first run every
-window at 8 GiB/s spent its first 10 s in the low state. In the second
-run the windows were in the high state from their first second. The
-test does not show what tips an engine from one state to the other.</p>
+<p>A first token is late after 1.0 s. A prompt is also outside the
+targets when one gap between two tokens of its answer is longer than
+0.1 s. The three ranges do not overlap, so the order holds for this
+cell: LMCache MP kept most and SGLang's direct backend least. The
+methods fail in different ways. With LMCache MP no first token was
+late. Its 23 to 26 missed prompts each had a gap in the answer above
+the target; the largest gap of such a prompt was 0.12 s at the median.
+With SGLang the prompts and the returns waited in the queue. More than
+half of the missed prompts had a late first token with the kernel
+backend, and more than four fifths with the direct backend.</p>
+<p>In these windows 3 requests ran at a time, at the median, in each
+engine. The median use of the GPU KV pool was 79% in vLLM and 82 to 87%
+in SGLang. SGLang's queue grew to the end of each window, to 12 or 13
+requests with the kernel backend and to 30 to 34 with the direct
+backend. A returning conversation takes a quarter of the pool of this
+test, which is 40,000 tokens in SGLang and 6 GiB in vLLM. No run varied
+the pool.</p>
+<p>The cells between these two loads, and loads of 6 and 8 prompts each
+second, are being measured again with three windows each. An earlier
+table here gave cells at 2 and 4 prompts each second in which the test
+repeated its prompts from one cell to the next. The engines served half
+of those prompts from their cache tier, so those cells carried half of
+the load that the table named. The
+<a href="https://github.com/mcgrof/knlp/blob/796cb2fa5f07aa8a0d1bec1b5373873c3023188f/tools/reproduce/paged_kv_offload/README.md#inference-beside-restores">harness</a>
+now gives every window its own prompts and reports the share of them
+that an engine took from its cache.</p>
 
 <h3>Restores from the drive</h3>
 <p>The decode test ran again with every return read from the NVMe drive
@@ -789,141 +760,94 @@ without a staging copy for the page-first layouts only. With the
 layer-first layout a restore from the drive took about 1.5 s with no
 load, against 0.20 s with the default page-first layout.</p>
 
-<h3 id="by-load-and-source">Each engine by load and by source of the KV</h3>
-<p>The figure puts the three cases of this page side by side for each
-method. Every point is in a table above. The prefill panel leaves out
-one cell of LMCache MP, at 1 GiB/s, whose returns did not come from the
-cache.</p>
+<h3 id="by-load-and-source">Each engine by source of the KV</h3>
+<p>The figure puts the two decode cases of this page side by side for
+each method. Every point is in a table above.</p>
 <figure class="figure" id="fig-engines-by-load-and-source">
-<figcaption><strong>Inference that each engine keeps, by load and by source of the KV</strong><span>Tokens per second within both latency targets, against the KV that the returning conversations bring back each second. A hollow marker is a cell that the engine did not sustain: fewer than 90% of its requests met the targets, or less than 90% of the returning KV was restored on time.</span></figcaption>
+<figcaption><strong>Decode throughput that each engine keeps, by source of the KV</strong><span>Tokens per second of 32 decode streams within both latency targets, against the KV that the returning conversations bring back each second. A hollow marker is a cell that the engine did not sustain: fewer than 90% of its requests met the targets, or less than 90% of the returning KV was restored on time.</span></figcaption>
 <div class="legend"><span><i style="background:#c98500"></i>LMCache MP on vLLM</span><span><i style="background:#d55181"></i>SGLang, kernel backend (default)</span><span><i style="background:#9085e9"></i>SGLang, direct backend</span></div>
-<svg class="viz" viewBox="0 0 1130 354" role="img" aria-labelledby="fig-engines-by-load-and-source-t fig-engines-by-load-and-source-d">
-<title id="fig-engines-by-load-and-source-t">Inference that each engine keeps, by load and by source of the KV</title>
-<desc id="fig-engines-by-load-and-source-d">Three panels. With a decode load of 32 streams and returns restored from host memory, all three methods fall from about 2,650 to about 1,130 tokens per second between 0 and 8 GiB/s. With the same load and returns read from the drive, LMCache on vLLM and SGLang&#x27;s kernel backend fall to the same values. With a prefill load of 4 new prompts each second and returns from host memory, the three methods keep 8,423 to 8,995 prompt tokens per second up to 4 GiB/s; at 8 GiB/s LMCache keeps 7,631, SGLang&#x27;s kernel backend 6,487 and its direct backend 5,463, and none of the three sustains that cell.</desc>
+<svg class="viz" viewBox="0 0 1000 354" role="img" aria-labelledby="fig-engines-by-load-and-source-t fig-engines-by-load-and-source-d">
+<title id="fig-engines-by-load-and-source-t">Decode throughput that each engine keeps, by source of the KV</title>
+<desc id="fig-engines-by-load-and-source-d">Two panels. With a decode load of 32 streams and returns restored from host memory, all three methods fall from about 2,650 to about 1,130 tokens per second between 0 and 8 GiB/s. With the same load and returns read from the drive, LMCache on vLLM and SGLang&#x27;s kernel backend fall to the same values.</desc>
 <text class="name" x="62.0" y="16">Decode load, KV from host memory</text>
 <text class="sub" x="62.0" y="32">32 streams</text>
-<line class="grid" x1="62.0" y1="296.0" x2="258.0" y2="296.0"/>
+<line class="grid" x1="62.0" y1="296.0" x2="381.0" y2="296.0"/>
 <text class="tick" x="54.0" y="300.0" text-anchor="end">0</text>
-<line class="grid" x1="62.0" y1="212.7" x2="258.0" y2="212.7"/>
+<line class="grid" x1="62.0" y1="212.7" x2="381.0" y2="212.7"/>
 <text class="tick" x="54.0" y="216.7" text-anchor="end">1,000</text>
-<line class="grid" x1="62.0" y1="129.3" x2="258.0" y2="129.3"/>
+<line class="grid" x1="62.0" y1="129.3" x2="381.0" y2="129.3"/>
 <text class="tick" x="54.0" y="133.3" text-anchor="end">2,000</text>
-<line class="grid" x1="62.0" y1="46.0" x2="258.0" y2="46.0"/>
+<line class="grid" x1="62.0" y1="46.0" x2="381.0" y2="46.0"/>
 <text class="tick" x="54.0" y="50.0" text-anchor="end">3,000</text>
 <text class="tick" x="62.0" y="316" text-anchor="middle">0</text>
-<text class="tick" x="86.5" y="316" text-anchor="middle">1</text>
-<text class="tick" x="111.0" y="316" text-anchor="middle">2</text>
-<text class="tick" x="160.0" y="316" text-anchor="middle">4</text>
-<text class="tick" x="258.0" y="316" text-anchor="middle">8</text>
-<text class="tick" x="160.0" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
+<text class="tick" x="101.9" y="316" text-anchor="middle">1</text>
+<text class="tick" x="141.8" y="316" text-anchor="middle">2</text>
+<text class="tick" x="221.5" y="316" text-anchor="middle">4</text>
+<text class="tick" x="381.0" y="316" text-anchor="middle">8</text>
+<text class="tick" x="221.5" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
 <text class="tick" x="14.0" y="171.0" text-anchor="middle" transform="rotate(-90 14.0 171.0)">tokens/s within targets</text>
-<polyline points="62.0,70.9 86.5,91.9 111.0,114.3 160.0,157.1 258.0,202.5" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="62.0,70.9 101.9,91.9 141.8,114.3 221.5,157.1 381.0,202.5" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <g><title>LMCache MP on vLLM, Decode load, KV from host memory: 2,701 tokens/s at 0 GiB/s</title><circle cx="62.0" cy="70.9" r="12" fill="transparent"/><circle cx="62.0" cy="70.9" r="6.5" fill="#101914"/><circle cx="62.0" cy="70.9" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Decode load, KV from host memory: 2,449 tokens/s at 1 GiB/s; 0.96 GiB/s on time</title><circle cx="86.5" cy="91.9" r="12" fill="transparent"/><circle cx="86.5" cy="91.9" r="6.5" fill="#101914"/><circle cx="86.5" cy="91.9" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Decode load, KV from host memory: 2,180 tokens/s at 2 GiB/s; 1.99 GiB/s on time</title><circle cx="111.0" cy="114.3" r="12" fill="transparent"/><circle cx="111.0" cy="114.3" r="6.5" fill="#101914"/><circle cx="111.0" cy="114.3" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Decode load, KV from host memory: 1,667 tokens/s at 4 GiB/s; 3.98 GiB/s on time</title><circle cx="160.0" cy="157.1" r="12" fill="transparent"/><circle cx="160.0" cy="157.1" r="6.5" fill="#101914"/><circle cx="160.0" cy="157.1" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<polyline points="62.0,76.3 86.5,94.7 111.0,115.2 160.0,151.6 258.0,202.6" fill="none" stroke="#d55181" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>LMCache MP on vLLM, Decode load, KV from host memory: 2,449 tokens/s at 1 GiB/s; 0.96 GiB/s on time</title><circle cx="101.9" cy="91.9" r="12" fill="transparent"/><circle cx="101.9" cy="91.9" r="6.5" fill="#101914"/><circle cx="101.9" cy="91.9" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Decode load, KV from host memory: 2,180 tokens/s at 2 GiB/s; 1.99 GiB/s on time</title><circle cx="141.8" cy="114.3" r="12" fill="transparent"/><circle cx="141.8" cy="114.3" r="6.5" fill="#101914"/><circle cx="141.8" cy="114.3" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Decode load, KV from host memory: 1,667 tokens/s at 4 GiB/s; 3.98 GiB/s on time</title><circle cx="221.5" cy="157.1" r="12" fill="transparent"/><circle cx="221.5" cy="157.1" r="6.5" fill="#101914"/><circle cx="221.5" cy="157.1" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<polyline points="62.0,76.3 101.9,94.7 141.8,115.2 221.5,151.6 381.0,202.6" fill="none" stroke="#d55181" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 2,637 tokens/s at 0 GiB/s</title><circle cx="62.0" cy="76.3" r="12" fill="transparent"/><circle cx="62.0" cy="76.3" r="6.5" fill="#101914"/><circle cx="62.0" cy="76.3" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 2,416 tokens/s at 1 GiB/s; 0.97 GiB/s on time</title><circle cx="86.5" cy="94.7" r="12" fill="transparent"/><circle cx="86.5" cy="94.7" r="6.5" fill="#101914"/><circle cx="86.5" cy="94.7" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 2,169 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="111.0" cy="115.2" r="12" fill="transparent"/><circle cx="111.0" cy="115.2" r="6.5" fill="#101914"/><circle cx="111.0" cy="115.2" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 1,733 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="160.0" cy="151.6" r="12" fill="transparent"/><circle cx="160.0" cy="151.6" r="6.5" fill="#101914"/><circle cx="160.0" cy="151.6" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 1,121 tokens/s at 8 GiB/s; 8.01 GiB/s on time</title><circle cx="258.0" cy="202.6" r="12" fill="transparent"/><circle cx="258.0" cy="202.6" r="6.5" fill="#101914"/><circle cx="258.0" cy="202.6" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<polyline points="62.0,76.7 86.5,95.2 111.0,115.5 160.0,150.5 258.0,200.9" fill="none" stroke="#9085e9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 2,416 tokens/s at 1 GiB/s; 0.97 GiB/s on time</title><circle cx="101.9" cy="94.7" r="12" fill="transparent"/><circle cx="101.9" cy="94.7" r="6.5" fill="#101914"/><circle cx="101.9" cy="94.7" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 2,169 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="141.8" cy="115.2" r="12" fill="transparent"/><circle cx="141.8" cy="115.2" r="6.5" fill="#101914"/><circle cx="141.8" cy="115.2" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 1,733 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="221.5" cy="151.6" r="12" fill="transparent"/><circle cx="221.5" cy="151.6" r="6.5" fill="#101914"/><circle cx="221.5" cy="151.6" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Decode load, KV from host memory: 1,121 tokens/s at 8 GiB/s; 8.01 GiB/s on time</title><circle cx="381.0" cy="202.6" r="12" fill="transparent"/><circle cx="381.0" cy="202.6" r="6.5" fill="#101914"/><circle cx="381.0" cy="202.6" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<polyline points="62.0,76.7 101.9,95.2 141.8,115.5 221.5,150.5 381.0,200.9" fill="none" stroke="#9085e9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <g><title>SGLang, direct backend, Decode load, KV from host memory: 2,632 tokens/s at 0 GiB/s</title><circle cx="62.0" cy="76.7" r="12" fill="transparent"/><circle cx="62.0" cy="76.7" r="6.5" fill="#101914"/><circle cx="62.0" cy="76.7" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>SGLang, direct backend, Decode load, KV from host memory: 2,410 tokens/s at 1 GiB/s; 0.97 GiB/s on time</title><circle cx="86.5" cy="95.2" r="12" fill="transparent"/><circle cx="86.5" cy="95.2" r="6.5" fill="#101914"/><circle cx="86.5" cy="95.2" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>SGLang, direct backend, Decode load, KV from host memory: 2,166 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="111.0" cy="115.5" r="12" fill="transparent"/><circle cx="111.0" cy="115.5" r="6.5" fill="#101914"/><circle cx="111.0" cy="115.5" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>SGLang, direct backend, Decode load, KV from host memory: 1,746 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="160.0" cy="150.5" r="12" fill="transparent"/><circle cx="160.0" cy="150.5" r="6.5" fill="#101914"/><circle cx="160.0" cy="150.5" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>SGLang, direct backend, Decode load, KV from host memory: 1,141 tokens/s at 8 GiB/s; 8.01 GiB/s on time</title><circle cx="258.0" cy="200.9" r="12" fill="transparent"/><circle cx="258.0" cy="200.9" r="6.5" fill="#101914"/><circle cx="258.0" cy="200.9" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Decode load, KV from host memory: 1,122 tokens/s at 8 GiB/s; 6.86 GiB/s on time, 16 late</title><circle cx="258.0" cy="202.5" r="12" fill="transparent"/><circle cx="258.0" cy="202.5" r="6.5" fill="#101914"/><circle cx="258.0" cy="202.5" r="3.5" fill="#101914" stroke="#c98500" stroke-width="2"/></g>
-<text class="val" x="270.0" y="204.9">1,141</text>
-<text class="sub" x="312.0" y="204.9">direct</text>
-<text class="val" x="270.0" y="219.9">1,122</text>
-<text class="sub" x="312.0" y="219.9">LMCache</text>
-<text class="val" x="270.0" y="234.9">1,121</text>
-<text class="sub" x="312.0" y="234.9">kernel</text>
-<text class="name" x="443.0" y="16">Decode load, KV from the drive</text>
-<text class="sub" x="443.0" y="32">32 streams</text>
-<line class="grid" x1="443.0" y1="296.0" x2="639.0" y2="296.0"/>
-<text class="tick" x="435.0" y="300.0" text-anchor="end">0</text>
-<line class="grid" x1="443.0" y1="212.7" x2="639.0" y2="212.7"/>
-<text class="tick" x="435.0" y="216.7" text-anchor="end">1,000</text>
-<line class="grid" x1="443.0" y1="129.3" x2="639.0" y2="129.3"/>
-<text class="tick" x="435.0" y="133.3" text-anchor="end">2,000</text>
-<line class="grid" x1="443.0" y1="46.0" x2="639.0" y2="46.0"/>
-<text class="tick" x="435.0" y="50.0" text-anchor="end">3,000</text>
-<text class="tick" x="443.0" y="316" text-anchor="middle">0</text>
-<text class="tick" x="467.5" y="316" text-anchor="middle">1</text>
-<text class="tick" x="492.0" y="316" text-anchor="middle">2</text>
-<text class="tick" x="541.0" y="316" text-anchor="middle">4</text>
-<text class="tick" x="639.0" y="316" text-anchor="middle">8</text>
-<text class="tick" x="541.0" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
-<text class="tick" x="395.0" y="171.0" text-anchor="middle" transform="rotate(-90 395.0 171.0)">tokens/s within targets</text>
-<polyline points="443.0,70.9 492.0,113.5 541.0,156.8 639.0,201.1" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<g><title>LMCache MP on vLLM, Decode load, KV from the drive: 2,702 tokens/s at 0 GiB/s</title><circle cx="443.0" cy="70.9" r="12" fill="transparent"/><circle cx="443.0" cy="70.9" r="6.5" fill="#101914"/><circle cx="443.0" cy="70.9" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Decode load, KV from the drive: 2,190 tokens/s at 2 GiB/s; 1.99 GiB/s on time</title><circle cx="492.0" cy="113.5" r="12" fill="transparent"/><circle cx="492.0" cy="113.5" r="6.5" fill="#101914"/><circle cx="492.0" cy="113.5" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Decode load, KV from the drive: 1,670 tokens/s at 4 GiB/s; 3.98 GiB/s on time</title><circle cx="541.0" cy="156.8" r="12" fill="transparent"/><circle cx="541.0" cy="156.8" r="6.5" fill="#101914"/><circle cx="541.0" cy="156.8" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<polyline points="443.0,76.4 492.0,114.2 541.0,151.3 639.0,202.0" fill="none" stroke="#d55181" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<g><title>SGLang, kernel backend (default), Decode load, KV from the drive: 2,635 tokens/s at 0 GiB/s</title><circle cx="443.0" cy="76.4" r="12" fill="transparent"/><circle cx="443.0" cy="76.4" r="6.5" fill="#101914"/><circle cx="443.0" cy="76.4" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Decode load, KV from the drive: 2,181 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="492.0" cy="114.2" r="12" fill="transparent"/><circle cx="492.0" cy="114.2" r="6.5" fill="#101914"/><circle cx="492.0" cy="114.2" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Decode load, KV from the drive: 1,736 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="541.0" cy="151.3" r="12" fill="transparent"/><circle cx="541.0" cy="151.3" r="6.5" fill="#101914"/><circle cx="541.0" cy="151.3" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Decode load, KV from the drive: 1,129 tokens/s at 8 GiB/s; 8.01 GiB/s on time</title><circle cx="639.0" cy="202.0" r="12" fill="transparent"/><circle cx="639.0" cy="202.0" r="6.5" fill="#101914"/><circle cx="639.0" cy="202.0" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Decode load, KV from the drive: 1,138 tokens/s at 8 GiB/s; 5.90 GiB/s on time, 30 late</title><circle cx="639.0" cy="201.1" r="12" fill="transparent"/><circle cx="639.0" cy="201.1" r="6.5" fill="#101914"/><circle cx="639.0" cy="201.1" r="3.5" fill="#101914" stroke="#c98500" stroke-width="2"/></g>
-<text class="val" x="651.0" y="205.1">1,138</text>
-<text class="sub" x="693.0" y="205.1">LMCache</text>
-<text class="val" x="651.0" y="220.1">1,129</text>
-<text class="sub" x="693.0" y="220.1">kernel</text>
-<text class="name" x="824.0" y="16">Prefill load, KV from host memory</text>
-<text class="sub" x="824.0" y="32">4 new prompts each second</text>
-<line class="grid" x1="824.0" y1="296.0" x2="1020.0" y2="296.0"/>
-<text class="tick" x="816.0" y="300.0" text-anchor="end">0</text>
-<line class="grid" x1="824.0" y1="233.5" x2="1020.0" y2="233.5"/>
-<text class="tick" x="816.0" y="237.5" text-anchor="end">2,500</text>
-<line class="grid" x1="824.0" y1="171.0" x2="1020.0" y2="171.0"/>
-<text class="tick" x="816.0" y="175.0" text-anchor="end">5,000</text>
-<line class="grid" x1="824.0" y1="108.5" x2="1020.0" y2="108.5"/>
-<text class="tick" x="816.0" y="112.5" text-anchor="end">7,500</text>
-<line class="grid" x1="824.0" y1="46.0" x2="1020.0" y2="46.0"/>
-<text class="tick" x="816.0" y="50.0" text-anchor="end">10,000</text>
-<text class="tick" x="824.0" y="316" text-anchor="middle">0</text>
-<text class="tick" x="848.5" y="316" text-anchor="middle">1</text>
-<text class="tick" x="873.0" y="316" text-anchor="middle">2</text>
-<text class="tick" x="922.0" y="316" text-anchor="middle">4</text>
-<text class="tick" x="1020.0" y="316" text-anchor="middle">8</text>
-<text class="tick" x="922.0" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
-<text class="tick" x="776.0" y="171.0" text-anchor="middle" transform="rotate(-90 776.0 171.0)">prompt tokens/s within targets</text>
-<polyline points="824.0,71.1 873.0,71.1 922.0,79.7 1020.0,105.2" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<g><title>LMCache MP on vLLM, Prefill load, KV from host memory: 8,995 tokens/s at 0 GiB/s</title><circle cx="824.0" cy="71.1" r="12" fill="transparent"/><circle cx="824.0" cy="71.1" r="6.5" fill="#101914"/><circle cx="824.0" cy="71.1" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Prefill load, KV from host memory: 8,995 tokens/s at 2 GiB/s; 1.99 GiB/s on time</title><circle cx="873.0" cy="71.1" r="12" fill="transparent"/><circle cx="873.0" cy="71.1" r="6.5" fill="#101914"/><circle cx="873.0" cy="71.1" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Prefill load, KV from host memory: 8,653 tokens/s at 4 GiB/s; 3.98 GiB/s on time</title><circle cx="922.0" cy="79.7" r="12" fill="transparent"/><circle cx="922.0" cy="79.7" r="6.5" fill="#101914"/><circle cx="922.0" cy="79.7" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
-<polyline points="824.0,71.1 848.5,71.1 873.0,76.8 922.0,85.4 1020.0,133.8" fill="none" stroke="#d55181" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<g><title>SGLang, kernel backend (default), Prefill load, KV from host memory: 8,995 tokens/s at 0 GiB/s</title><circle cx="824.0" cy="71.1" r="12" fill="transparent"/><circle cx="824.0" cy="71.1" r="6.5" fill="#101914"/><circle cx="824.0" cy="71.1" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Prefill load, KV from host memory: 8,995 tokens/s at 1 GiB/s; 0.97 GiB/s on time</title><circle cx="848.5" cy="71.1" r="12" fill="transparent"/><circle cx="848.5" cy="71.1" r="6.5" fill="#101914"/><circle cx="848.5" cy="71.1" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Prefill load, KV from host memory: 8,766 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="873.0" cy="76.8" r="12" fill="transparent"/><circle cx="873.0" cy="76.8" r="6.5" fill="#101914"/><circle cx="873.0" cy="76.8" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<g><title>SGLang, kernel backend (default), Prefill load, KV from host memory: 8,423 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="922.0" cy="85.4" r="12" fill="transparent"/><circle cx="922.0" cy="85.4" r="6.5" fill="#101914"/><circle cx="922.0" cy="85.4" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
-<polyline points="824.0,71.1 848.5,71.1 873.0,76.8 922.0,85.4 1020.0,159.4" fill="none" stroke="#9085e9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<g><title>SGLang, direct backend, Prefill load, KV from host memory: 8,995 tokens/s at 0 GiB/s</title><circle cx="824.0" cy="71.1" r="12" fill="transparent"/><circle cx="824.0" cy="71.1" r="6.5" fill="#101914"/><circle cx="824.0" cy="71.1" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>SGLang, direct backend, Prefill load, KV from host memory: 8,995 tokens/s at 1 GiB/s; 0.97 GiB/s on time</title><circle cx="848.5" cy="71.1" r="12" fill="transparent"/><circle cx="848.5" cy="71.1" r="6.5" fill="#101914"/><circle cx="848.5" cy="71.1" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>SGLang, direct backend, Prefill load, KV from host memory: 8,766 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="873.0" cy="76.8" r="12" fill="transparent"/><circle cx="873.0" cy="76.8" r="6.5" fill="#101914"/><circle cx="873.0" cy="76.8" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>SGLang, direct backend, Prefill load, KV from host memory: 8,423 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="922.0" cy="85.4" r="12" fill="transparent"/><circle cx="922.0" cy="85.4" r="6.5" fill="#101914"/><circle cx="922.0" cy="85.4" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
-<g><title>LMCache MP on vLLM, Prefill load, KV from host memory: 7,631 tokens/s at 8 GiB/s; 7.95 GiB/s on time; 68 of 80 requests within the targets</title><circle cx="1020.0" cy="105.2" r="12" fill="transparent"/><circle cx="1020.0" cy="105.2" r="6.5" fill="#101914"/><circle cx="1020.0" cy="105.2" r="3.5" fill="#101914" stroke="#c98500" stroke-width="2"/></g>
-<g><title>SGLang, kernel backend (default), Prefill load, KV from host memory: 6,487 tokens/s at 8 GiB/s; 8.00 GiB/s on time; 61 of 80 requests within the targets</title><circle cx="1020.0" cy="133.8" r="12" fill="transparent"/><circle cx="1020.0" cy="133.8" r="6.5" fill="#101914"/><circle cx="1020.0" cy="133.8" r="3.5" fill="#101914" stroke="#d55181" stroke-width="2"/></g>
-<g><title>SGLang, direct backend, Prefill load, KV from host memory: 5,463 tokens/s at 8 GiB/s; 5.93 GiB/s on time, 30 late; 48 of 80 requests within the targets</title><circle cx="1020.0" cy="159.4" r="12" fill="transparent"/><circle cx="1020.0" cy="159.4" r="6.5" fill="#101914"/><circle cx="1020.0" cy="159.4" r="3.5" fill="#101914" stroke="#9085e9" stroke-width="2"/></g>
-<text class="val" x="1032.0" y="109.2">7,631</text>
-<text class="sub" x="1074.0" y="109.2">LMCache</text>
-<text class="val" x="1032.0" y="137.8">6,487</text>
-<text class="sub" x="1074.0" y="137.8">kernel</text>
-<text class="val" x="1032.0" y="163.4">5,463</text>
-<text class="sub" x="1074.0" y="163.4">direct</text>
+<g><title>SGLang, direct backend, Decode load, KV from host memory: 2,410 tokens/s at 1 GiB/s; 0.97 GiB/s on time</title><circle cx="101.9" cy="95.2" r="12" fill="transparent"/><circle cx="101.9" cy="95.2" r="6.5" fill="#101914"/><circle cx="101.9" cy="95.2" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<g><title>SGLang, direct backend, Decode load, KV from host memory: 2,166 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="141.8" cy="115.5" r="12" fill="transparent"/><circle cx="141.8" cy="115.5" r="6.5" fill="#101914"/><circle cx="141.8" cy="115.5" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<g><title>SGLang, direct backend, Decode load, KV from host memory: 1,746 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="221.5" cy="150.5" r="12" fill="transparent"/><circle cx="221.5" cy="150.5" r="6.5" fill="#101914"/><circle cx="221.5" cy="150.5" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<g><title>SGLang, direct backend, Decode load, KV from host memory: 1,141 tokens/s at 8 GiB/s; 8.01 GiB/s on time</title><circle cx="381.0" cy="200.9" r="12" fill="transparent"/><circle cx="381.0" cy="200.9" r="6.5" fill="#101914"/><circle cx="381.0" cy="200.9" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Decode load, KV from host memory: 1,122 tokens/s at 8 GiB/s; 6.86 GiB/s on time, 16 late</title><circle cx="381.0" cy="202.5" r="12" fill="transparent"/><circle cx="381.0" cy="202.5" r="6.5" fill="#101914"/><circle cx="381.0" cy="202.5" r="3.5" fill="#101914" stroke="#c98500" stroke-width="2"/></g>
+<text class="val" x="393.0" y="204.9">1,141</text>
+<text class="sub" x="435.0" y="204.9">direct</text>
+<text class="val" x="393.0" y="219.9">1,122</text>
+<text class="sub" x="435.0" y="219.9">LMCache</text>
+<text class="val" x="393.0" y="234.9">1,121</text>
+<text class="sub" x="435.0" y="234.9">kernel</text>
+<text class="name" x="551.0" y="16">Decode load, KV from the drive</text>
+<text class="sub" x="551.0" y="32">32 streams</text>
+<line class="grid" x1="551.0" y1="296.0" x2="870.0" y2="296.0"/>
+<text class="tick" x="543.0" y="300.0" text-anchor="end">0</text>
+<line class="grid" x1="551.0" y1="212.7" x2="870.0" y2="212.7"/>
+<text class="tick" x="543.0" y="216.7" text-anchor="end">1,000</text>
+<line class="grid" x1="551.0" y1="129.3" x2="870.0" y2="129.3"/>
+<text class="tick" x="543.0" y="133.3" text-anchor="end">2,000</text>
+<line class="grid" x1="551.0" y1="46.0" x2="870.0" y2="46.0"/>
+<text class="tick" x="543.0" y="50.0" text-anchor="end">3,000</text>
+<text class="tick" x="551.0" y="316" text-anchor="middle">0</text>
+<text class="tick" x="590.9" y="316" text-anchor="middle">1</text>
+<text class="tick" x="630.8" y="316" text-anchor="middle">2</text>
+<text class="tick" x="710.5" y="316" text-anchor="middle">4</text>
+<text class="tick" x="870.0" y="316" text-anchor="middle">8</text>
+<text class="tick" x="710.5" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
+<text class="tick" x="503.0" y="171.0" text-anchor="middle" transform="rotate(-90 503.0 171.0)">tokens/s within targets</text>
+<polyline points="551.0,70.9 630.8,113.5 710.5,156.8 870.0,201.1" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>LMCache MP on vLLM, Decode load, KV from the drive: 2,702 tokens/s at 0 GiB/s</title><circle cx="551.0" cy="70.9" r="12" fill="transparent"/><circle cx="551.0" cy="70.9" r="6.5" fill="#101914"/><circle cx="551.0" cy="70.9" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Decode load, KV from the drive: 2,190 tokens/s at 2 GiB/s; 1.99 GiB/s on time</title><circle cx="630.8" cy="113.5" r="12" fill="transparent"/><circle cx="630.8" cy="113.5" r="6.5" fill="#101914"/><circle cx="630.8" cy="113.5" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Decode load, KV from the drive: 1,670 tokens/s at 4 GiB/s; 3.98 GiB/s on time</title><circle cx="710.5" cy="156.8" r="12" fill="transparent"/><circle cx="710.5" cy="156.8" r="6.5" fill="#101914"/><circle cx="710.5" cy="156.8" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<polyline points="551.0,76.4 630.8,114.2 710.5,151.3 870.0,202.0" fill="none" stroke="#d55181" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>SGLang, kernel backend (default), Decode load, KV from the drive: 2,635 tokens/s at 0 GiB/s</title><circle cx="551.0" cy="76.4" r="12" fill="transparent"/><circle cx="551.0" cy="76.4" r="6.5" fill="#101914"/><circle cx="551.0" cy="76.4" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Decode load, KV from the drive: 2,181 tokens/s at 2 GiB/s; 2.00 GiB/s on time</title><circle cx="630.8" cy="114.2" r="12" fill="transparent"/><circle cx="630.8" cy="114.2" r="6.5" fill="#101914"/><circle cx="630.8" cy="114.2" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Decode load, KV from the drive: 1,736 tokens/s at 4 GiB/s; 4.00 GiB/s on time</title><circle cx="710.5" cy="151.3" r="12" fill="transparent"/><circle cx="710.5" cy="151.3" r="6.5" fill="#101914"/><circle cx="710.5" cy="151.3" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Decode load, KV from the drive: 1,129 tokens/s at 8 GiB/s; 8.01 GiB/s on time</title><circle cx="870.0" cy="202.0" r="12" fill="transparent"/><circle cx="870.0" cy="202.0" r="6.5" fill="#101914"/><circle cx="870.0" cy="202.0" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Decode load, KV from the drive: 1,138 tokens/s at 8 GiB/s; 5.90 GiB/s on time, 30 late</title><circle cx="870.0" cy="201.1" r="12" fill="transparent"/><circle cx="870.0" cy="201.1" r="6.5" fill="#101914"/><circle cx="870.0" cy="201.1" r="3.5" fill="#101914" stroke="#c98500" stroke-width="2"/></g>
+<text class="val" x="882.0" y="205.1">1,138</text>
+<text class="sub" x="924.0" y="205.1">LMCache</text>
+<text class="val" x="882.0" y="220.1">1,129</text>
+<text class="sub" x="924.0" y="220.1">kernel</text>
 </svg>
 </figure>
 <p>Under the decode load the methods lose the same throughput at 32
 streams, and it makes no difference whether the KV of the returns comes
-from host memory or from the drive. Under the prefill load the methods
-hold their throughput up to 4 GiB/s and differ only where no engine
-sustains the load. So at these loads the choice between the restore
-paths shows in what the returning request waits and in what happens
-past the limit. With 4 and 16 decode streams LMCache MP also keeps more
-throughput than SGLang, as the tables of the five methods show.</p>
+from host memory or from the drive. With 4 and 16 decode streams
+LMCache MP keeps more throughput than SGLang, as the tables of the five
+methods show.</p>
 
 <p>Limits of this test: one host, one GPU, one model, one page size for
 each engine (16 tokens in vLLM, 64 in SGLang) and one window for each
