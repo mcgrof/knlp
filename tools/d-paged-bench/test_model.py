@@ -496,6 +496,65 @@ class ReportTests(unittest.TestCase):
         # Names give no positions on a logarithmic axis: no line chart.
         self.assertEqual(report._sweep_chart({**sweep, "rows": sweep["rows"][:1]}), "")
 
+    def test_host_staged_runs_show_their_copy_order(self):
+        sample = {
+            "wall_ms": 100.0,
+            "cpu_ms": 9.0,
+            "read_bytes": 1048576,
+            "syscalls": 4,
+            "submissions": 4,
+            "descriptors": 0,
+            "memcpy_calls": 0,
+            "memcpy_bytes": 0,
+            "kernel_launches": 0,
+            "upload_calls": 4,
+            "upload_bytes": 1048576,
+            "upload_ms": 2.5,
+            "upload_wait_ms": 0.75,
+        }
+        run = {
+            "measurement_kind": "gpu_host_staged_replay",
+            "gpu_measured": True,
+            "cache_mode": "direct",
+            "io": "uring",
+            "queue_depth": 16,
+            "destination": "gpu-via-host",
+            "correctness": "all_selected_bytes_verified",
+            "config": {"bytes": 1048576, "fragment_bytes": 4096, "block_bytes": 65536},
+            "results": [
+                {
+                    "path": path,
+                    "source_bytes": 1048576,
+                    "read_amplification": 1,
+                    "median_wall_ms": 100.0,
+                    "median_cpu_ms": 9.0,
+                    "min_wall_ms": 99.0,
+                    "max_wall_ms": 101.0,
+                    "samples": [sample],
+                }
+                for path in report.NATIVE_POLICIES
+            ],
+        }
+        after = report._native_section([{**run, "upload_order": "after"}])
+        self.assertIn("GPU memory through host staging</span>", after)
+        self.assertIn("Time of those copies (median)", after)
+        self.assertIn("Wait for the driver after the last copy call", after)
+        self.assertIn("0.75 ms", after)
+        self.assertNotIn("copies beside the reads", after)
+        beside = report._native_section([{**run, "upload_order": "pipelined"}])
+        self.assertIn(
+            "GPU memory through host staging, copies beside the reads", beside
+        )
+        self.assertIn("Time in the copy calls and the last wait (median)", beside)
+        self.assertIn("as each read completes", beside)
+        # A result from before the option has no order and no wait.
+        old = dict(run)
+        for row in old["results"]:
+            row["samples"] = [
+                {k: v for k, v in sample.items() if k != "upload_wait_ms"}
+            ]
+        self.assertIn("Time of those copies (median)", report._native_section([old]))
+
     def test_tables_from_outside_become_sections_with_links(self):
         table = {
             "id": "Copy Calibration!",

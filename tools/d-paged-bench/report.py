@@ -642,7 +642,7 @@ def _native_section(native):
     if not native:
         return '<section id="cpu"><h2>CPU measurements</h2><p>No local CPU replay results were included in this report. The figures above remain projections.</p></section>'
     parts = [
-        '<section id="cpu"><span class="eyebrow">Measured locally</span><h2>Replay results</h2><p>These runs execute host-memory copies or regular-file reads. They check every selected byte. With a host destination the staged path scatters on the CPU; it does not measure a GPU kernel. A run marked DMA-BUF reads with io_uring straight into a registered buffer; with GPU memory its staged path scatters on the GPU. A run through host staging reads into pinned host memory and then copies to GPU memory. Reads submitted are not NVMe commands.</p>'
+        '<section id="cpu"><span class="eyebrow">Measured locally</span><h2>Replay results</h2><p>These runs execute host-memory copies or regular-file reads. They check every selected byte. With a host destination the staged path scatters on the CPU; it does not measure a GPU kernel. A run marked DMA-BUF reads with io_uring straight into a registered buffer; with GPU memory its staged path scatters on the GPU. A run through host staging reads into pinned host memory and then copies to GPU memory: after the last read, or beside the reads when marked so. Reads submitted are not NVMe commands.</p>'
     ]
     for index, entry in enumerate(native):
         run = entry.get("result", entry) if isinstance(entry, dict) else {}
@@ -660,6 +660,9 @@ def _native_section(native):
             "gpu-via-host": "GPU memory through host staging",
         }
         destination = destinations.get(run.get("destination"))
+        pipelined = run.get("upload_order") == "pipelined"
+        if destination and pipelined:
+            destination += ", copies beside the reads"
         headline = entry.get(
             "name"
         ) or f"{mode_labels.get(mode, mode)} · {config.get('selection', 'unspecified')} selection" + (
@@ -701,6 +704,7 @@ def _native_section(native):
                 "kernel_launches",
                 "upload_calls",
                 "upload_ms",
+                "upload_wait_ms",
             ):
                 values = [sample[key] for sample in samples if numeric(sample.get(key))]
                 rows[policy][key] = median(values) if values else row.get(key)
@@ -761,8 +765,17 @@ def _native_section(native):
                                 number,
                             ),
                             (
-                                "Time of those copies (median)",
+                                (
+                                    "Time in the copy calls and the last wait (median)"
+                                    if pipelined
+                                    else "Time of those copies (median)"
+                                ),
                                 "upload_ms",
+                                lambda x: f"{number(x)} ms" if numeric(x) else "—",
+                            ),
+                            (
+                                "Wait for the driver after the last copy call (median)",
+                                "upload_wait_ms",
                                 lambda x: f"{number(x)} ms" if numeric(x) else "—",
                             ),
                         )
@@ -772,7 +785,11 @@ def _native_section(native):
                     ("Staging allocation", "staging_bytes", byte_size),
                 ),
                 (
-                    "Measured reads into pinned host memory and driver copies to GPU memory"
+                    (
+                        "Measured reads into pinned host memory, with a driver copy to GPU memory as each read completes"
+                        if pipelined
+                        else "Measured reads into pinned host memory and driver copies to GPU memory"
+                    )
                     if run.get("destination") == "gpu-via-host"
                     else (
                         "Measured reads into GPU memory; the scatter runs on the GPU"

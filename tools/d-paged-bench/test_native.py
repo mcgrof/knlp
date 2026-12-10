@@ -422,14 +422,25 @@ class HostStagedGpuTests(unittest.TestCase):
             )
             return json.loads(result.stdout)
 
-    def check_uploads(self, data, selected):
+    def check_uploads(self, data, selected, order="after"):
         self.assertEqual(data["measurement_kind"], "gpu_host_staged_replay")
         self.assertTrue(data["gpu_measured"])
         self.assertEqual(data["gpu_provider"], "host_memory_stand_in")
         self.assertEqual(data["destination"], "gpu-via-host")
         self.assertEqual(data["correctness"], "all_selected_bytes_verified")
-        # The first note names this route, not the CPU-only replay.
-        self.assertIn("driver copies", data["notes"][0])
+        self.assertEqual(data["upload_order"], order)
+        # The first note names this route and its copy order, not the
+        # CPU-only replay.
+        phrase = {
+            "after": "driver copies move them to GPU memory after the last read",
+            "pipelined": "when its read completes",
+        }[order]
+        self.assertIn(phrase, data["notes"][0])
+        for row in data["results"]:
+            for sample in row["samples"]:
+                # The wait for the driver is a part of the copy time.
+                self.assertGreaterEqual(sample["upload_wait_ms"], 0)
+                self.assertLessEqual(sample["upload_wait_ms"], sample["upload_ms"])
         descriptor, staged, block = data["results"]
         for row in (descriptor, staged):
             for sample in row["samples"]:
@@ -482,6 +493,58 @@ class HostStagedGpuTests(unittest.TestCase):
         # 16 reads of one block each: one copy for each of them.
         self.assertEqual(data["results"][2]["samples"][0]["upload_calls"], 16)
 
+    def test_pipelined_copies_move_the_same_bytes(self):
+        data = self.run_cell(self.binaries["sync"], "--upload-order", "pipelined")
+        self.check_uploads(data, 256, order="pipelined")
+        self.assertEqual(data["results"][2]["samples"][0]["upload_calls"], 1)
+
+    def test_pipelined_copies_follow_each_read_in_flight(self):
+        if "uring" not in self.binaries:
+            self.skipTest("no io_uring build")
+        for extra in ([], ["--descriptor-reads", "single"]):
+            with self.subTest(extra=extra):
+                try:
+                    data = self.run_cell(
+                        self.binaries["uring"],
+                        "--io",
+                        "uring",
+                        "--queue-depth",
+                        "8",
+                        "--max-read-bytes",
+                        "65536",
+                        "--active-fraction",
+                        "0.25",
+                        "--upload-order",
+                        "pipelined",
+                        *extra,
+                    )
+                except subprocess.CalledProcessError as error:
+                    if "io_uring" in error.stderr:
+                        self.skipTest("io_uring is not available here")
+                    raise
+                # One copy for each selected fragment, also when adjacent
+                # slots share a read.
+                self.check_uploads(data, 64, order="pipelined")
+
+    def test_the_pipelined_order_needs_the_host_staged_route(self):
+        with tempfile.TemporaryDirectory(prefix="d-paged-data-test-") as directory:
+            result = subprocess.run(
+                [
+                    str(self.binaries["sync"]),
+                    "--directory",
+                    directory,
+                    "--dest",
+                    "host",
+                    "--upload-order",
+                    "pipelined",
+                ],
+                text=True,
+                capture_output=True,
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("gpu-via-host", result.stderr)
+
     def test_a_paced_stream_reports_the_upload_time(self):
         data = self.run_cell(
             self.binaries["sync"],
@@ -499,6 +562,10 @@ class HostStagedGpuTests(unittest.TestCase):
         self.assertEqual(data["correctness"], "first_and_last_restore_verified")
         self.assertGreater(data["paced"]["restores_served"], 0)
         self.assertGreaterEqual(data["paced"]["upload_ms"]["p50"], 0)
+        self.assertEqual(data["upload_order"], "after")
+        self.assertLessEqual(
+            data["paced"]["upload_wait_ms"]["max"], data["paced"]["upload_ms"]["max"]
+        )
 
 
 if __name__ == "__main__":

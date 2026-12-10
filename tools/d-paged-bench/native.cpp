@@ -210,6 +210,9 @@ struct Config {
   std::string order = "random";
   std::string descriptor_reads = "vector";
   std::string gpu_scatter = "kernel";
+  // When a host-staged destination copies to GPU memory: after the last
+  // read, or for each read as soon as it completes.
+  std::string upload_order = "after";
   bool reuse_blocks = false;
   size_t spoil = 32 * 1024 * 1024;
   size_t idle_ms = 0;
@@ -226,6 +229,7 @@ struct Config {
   // Direct reads use fresh blocks for every timed run unless told otherwise.
   bool cold() const { return direct && !reuse_blocks; }
   bool dmabuf() const { return dest == "dmabuf-heap" || dest == "dmabuf-gpu"; }
+  bool pipelined() const { return upload_order == "pipelined"; }
   size_t regions() const { return paced() ? pace_regions : cold() ? 3 : 1; }
   size_t file_bytes() const { return regions() * bytes + (cold() ? spoil : 0); }
 };
@@ -339,6 +343,7 @@ Config parse(int argc, char **argv) {
                    "  [--io sync|uring] [--queue-depth N]\n"
                    "  [--dest host|dmabuf-heap|dmabuf-gpu|gpu-via-host]\n"
                    "  [--descriptor-reads vector|single] [--gpu-scatter kernel|memcpy]\n"
+                   "  [--upload-order after|pipelined]\n"
                    "Defaults: 16 MiB, 4096-byte fragments, 65536-byte blocks,\n"
                    "all fragments, random selection, 3 iterations, seed 1.\n"
                    "Buffered mode measures a warm page-cache replay. --direct fails\n"
@@ -364,6 +369,9 @@ Config parse(int argc, char **argv) {
                    "--dest gpu-via-host reads into pinned host memory as --dest host\n"
                    "does and then copies to GPU memory with one driver copy for each\n"
                    "read unit; it needs a build with a GPU memory provider.\n"
+                   "--upload-order after starts those copies when the last read is\n"
+                   "complete, as the engines do today. pipelined starts the copy of\n"
+                   "each read unit when its read completes, beside the later reads.\n"
                    "The dataset is limited to 2 GiB; output contains no device identity.\n";
       std::exit(0);
     }
@@ -399,6 +407,7 @@ Config parse(int argc, char **argv) {
     else if (key == "--order") c.order = value;
     else if (key == "--descriptor-reads") c.descriptor_reads = value;
     else if (key == "--gpu-scatter") c.gpu_scatter = value;
+    else if (key == "--upload-order") c.upload_order = value;
     else if (key == "--active-fraction") {
       size_t end = 0;
       c.active_fraction = std::stod(value, &end);
@@ -433,6 +442,10 @@ Config parse(int argc, char **argv) {
     throw std::runtime_error("descriptor-reads must be vector or single");
   if (c.gpu_scatter != "kernel" && c.gpu_scatter != "memcpy")
     throw std::runtime_error("gpu-scatter must be kernel or memcpy");
+  if (c.upload_order != "after" && c.upload_order != "pipelined")
+    throw std::runtime_error("upload-order must be after or pipelined");
+  if (c.pipelined() && c.dest != "gpu-via-host")
+    throw std::runtime_error("--upload-order pipelined applies to --dest gpu-via-host");
   if (!c.queue_depth || c.queue_depth > 4096)
     throw std::runtime_error("queue depth must be between 1 and 4096");
   if (c.io == "sync" && c.queue_depth != 1)
@@ -552,6 +565,8 @@ struct Sample {
   uint64_t upload_calls = 0;
   uint64_t upload_bytes = 0;
   double upload_ms = 0;
+  // The part of upload_ms after the last copy call: the wait for the driver.
+  double upload_wait_ms = 0;
   uint64_t checksum = 0;
   uint64_t selected = 0;
   uint64_t touched = 0;
@@ -773,6 +788,9 @@ struct Op {
   uint32_t iov_first;
   uint32_t iov_count;
   uint32_t run;
+  // The fragments of the run that this read covers; a count of 0 means all.
+  uint32_t part_first = 0;
+  uint32_t part_count = 0;
 };
 
 struct Ring {
@@ -1067,31 +1085,49 @@ struct Experiment {
   // The second hop of a host-staged restore. The driver copies what the
   // reads brought into pinned host memory to GPU memory: one copy for each
   // read unit of the path (a block run, or one fragment), then one wait for
-  // all of them. The reads are complete before the first copy starts.
+  // all of them. With --upload-order after the reads are complete before
+  // the first copy starts; with pipelined each read unit is copied when
+  // its read completes.
+  void upload_part(size_t method, const Run &run, size_t first, size_t count, Sample &result) {
+    if (method == 2) {
+      dest->upload(run.first * c.fragment, run.count * c.fragment);
+      ++result.upload_calls;
+      result.upload_bytes += run.count * c.fragment;
+      return;
+    }
+    for (size_t j = first; j < first + count; ++j) {
+      dest->upload(slots[run.first + j] * c.fragment, c.fragment);
+      ++result.upload_calls;
+      result.upload_bytes += c.fragment;
+    }
+  }
+
+  static double ms_since(std::chrono::steady_clock::time_point begin) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+  }
+
+  // Pipelined order: the copy of one completed read, timed.
+  void upload_now(size_t method, const Run &run, size_t first, size_t count, Sample &result) {
+    auto begin = std::chrono::steady_clock::now();
+    upload_part(method, run, first, count, result);
+    result.upload_ms += ms_since(begin);
+  }
+
   void upload(size_t method, const std::vector<Run> &work, Sample &result) {
     auto begin = std::chrono::steady_clock::now();
-    for (const Run &run : work) {
-      if (method == 2) {
-        dest->upload(run.first * c.fragment, run.count * c.fragment);
-        ++result.upload_calls;
-        result.upload_bytes += run.count * c.fragment;
-        continue;
-      }
-      for (size_t j = 0; j < run.count; ++j) {
-        dest->upload(slots[run.first + j] * c.fragment, c.fragment);
-        ++result.upload_calls;
-        result.upload_bytes += c.fragment;
-      }
-    }
+    if (!c.pipelined())
+      for (const Run &run : work) upload_part(method, run, 0, run.count, result);
+    auto wait = std::chrono::steady_clock::now();
     dest->upload_done();
-    result.upload_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    result.upload_wait_ms = ms_since(wait);
+    result.upload_ms += ms_since(begin);
   }
 
   void execute_sync(size_t method, const std::vector<Run> &work, size_t region, Sample &result) {
     std::vector<iovec> iov;
     iov.reserve(limit);
     unsigned char *pool = dest->pool, *staging = dest->staging;
+    const bool pipelined = dest->uploads() && c.pipelined();
     for (const auto &run : work) {
       size_t offset = run.first * c.fragment;
       size_t bytes = run.count * c.fragment;
@@ -1129,6 +1165,7 @@ struct Experiment {
           result.memcpy_bytes += bytes;
         } else read_all(fd, pool + offset, bytes, region + offset, result);
       }
+      if (pipelined) upload_now(method, run, 0, run.count, result);
     }
   }
 
@@ -1138,6 +1175,13 @@ struct Experiment {
     std::vector<iovec> iovs;
     ops.reserve(work.size());
     const bool single = c.dmabuf() || c.descriptor_reads == "single";
+    const bool pipelined = dest->uploads() && c.pipelined();
+    // Pipelined order: copy what a read brought as soon as it completes.
+    auto copy_now = [&](const Op &op) {
+      if (!pipelined) return;
+      const Run &run = work[op.run];
+      upload_now(method, run, op.part_first, op.part_count ? op.part_count : run.count, result);
+    };
     if (method == 0) {
       for (size_t r = 0; r < work.size(); ++r) {
         const Run &run = work[r];
@@ -1159,12 +1203,13 @@ struct Experiment {
           while (j + n < run.count && slots[run.first + j + n] == slots[run.first + j] + n) ++n;
           ops.push_back({region + (run.first + j) * c.fragment,
                          dest->io_pool + slots[run.first + j] * c.fragment,
-                         static_cast<uint32_t>(n * c.fragment), 0, 0, static_cast<uint32_t>(r)});
+                         static_cast<uint32_t>(n * c.fragment), 0, 0, static_cast<uint32_t>(r),
+                         static_cast<uint32_t>(j), static_cast<uint32_t>(n)});
           ++result.descriptors;
           j += n;
         }
       }
-      ring->run(fd, ops, iovs, c.queue_depth, result, [](const Op &) {});
+      ring->run(fd, ops, iovs, c.queue_depth, result, copy_now);
     } else if (method == 1) {
       // Each source run is read into the staging area in selection order.
       std::vector<size_t> packed(work.size());
@@ -1195,6 +1240,7 @@ struct Experiment {
             ++result.memcpy_calls;
             result.memcpy_bytes += c.fragment;
           }
+          copy_now(op);
         });
       }
     } else {
@@ -1202,7 +1248,7 @@ struct Experiment {
         ops.push_back({region + work[r].first * c.fragment, dest->io_pool + work[r].first * c.fragment,
                        static_cast<uint32_t>(work[r].count * c.fragment), 0, 0,
                        static_cast<uint32_t>(r)});
-      ring->run(fd, ops, iovs, c.queue_depth, result, [](const Op &) {});
+      ring->run(fd, ops, iovs, c.queue_depth, result, copy_now);
     }
   }
 #else
@@ -1245,7 +1291,8 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
     std::cout << "  \"gpu_provider\": \"" << GpuMemory::provider() << "\",\n  \"gpu_scatter\": \""
               << c.gpu_scatter << "\",\n";
   else if (via_host)
-    std::cout << "  \"gpu_provider\": \"" << GpuMemory::provider() << "\",\n";
+    std::cout << "  \"gpu_provider\": \"" << GpuMemory::provider() << "\",\n  \"upload_order\": \""
+              << c.upload_order << "\",\n";
 #endif
 #ifdef DPB_URING
   if (e.ring && e.ring->fixed) {
@@ -1275,7 +1322,9 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
             << "  \"selected_fragments\": " << e.count << ",\n"
             << "  \"useful_bytes\": " << e.count * c.fragment << ",\n"
             << "  \"notes\": [\"" << (gpu ? "Reads land in GPU memory through a registered DMA-BUF; the staged path scatters on the GPU"
-                                  : via_host ? "Reads land in pinned host memory; driver copies move them to GPU memory after the last read, inside timing"
+                                  : via_host ? (c.pipelined()
+                                                    ? "Reads land in pinned host memory; a driver copy moves each read unit to GPU memory when its read completes, inside timing"
+                                                    : "Reads land in pinned host memory; driver copies move them to GPU memory after the last read, inside timing")
                                            : "CPU/POSIX analogues, not engine or CUDA timings")
             << "\", \"" << (c.io == "uring" ? "io_uring keeps queue_depth reads in flight; submissions count reads, syscalls count io_uring_enter calls"
                                             : "One synchronous request at a time; syscall counts are not NVMe command counts")
@@ -1323,7 +1372,8 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
                 << ", \"kernel_launches\": " << s.kernel_launches;
       if (via_host)
         std::cout << ", \"upload_calls\": " << s.upload_calls << ", \"upload_bytes\": "
-                  << s.upload_bytes << ", \"upload_ms\": " << s.upload_ms;
+                  << s.upload_bytes << ", \"upload_ms\": " << s.upload_ms
+                  << ", \"upload_wait_ms\": " << s.upload_wait_ms;
       if (s.device_reads >= 0)
         std::cout << ", \"device_reads\": " << s.device_reads
                   << ", \"device_bytes\": " << s.device_bytes;
@@ -1360,7 +1410,7 @@ int run_paced(const Config &c, Experiment &e) {
   const double useful = double(e.count * c.fragment);
   const double interval = useful / (c.pace_gib_s * 1073741824.0);
   const double window = double(c.pace_seconds);
-  std::vector<double> latency, waited, service, uploads;
+  std::vector<double> latency, waited, service, uploads, upload_waits;
   // A stop signal ends the stream after the restore in progress.
   std::signal(SIGTERM, request_stop);
   std::signal(SIGINT, request_stop);
@@ -1395,6 +1445,7 @@ int run_paced(const Config &c, Experiment &e) {
     waited.push_back((begin - at) * 1e3);
     service.push_back(s.wall_ms);
     uploads.push_back(s.upload_ms);
+    upload_waits.push_back(s.upload_wait_ms);
     read_bytes += s.read_bytes;
     submissions += s.submissions;
   }
@@ -1411,8 +1462,9 @@ int run_paced(const Config &c, Experiment &e) {
             << "  \"gpu_measured\": " << (e.dest->gpu() || e.dest->uploads() ? "true" : "false") << ",\n"
             << "  \"cache_mode\": \"" << (c.direct ? "direct" : "buffered_warm") << "\",\n"
             << "  \"io\": \"" << c.io << "\",\n  \"queue_depth\": " << c.queue_depth << ",\n"
-            << "  \"destination\": \"" << c.dest << "\",\n  \"path\": \"" << names[method] << "\",\n"
-            << "  \"correctness\": \"first_and_last_restore_verified\",\n"
+            << "  \"destination\": \"" << c.dest << "\",\n  \"path\": \"" << names[method] << "\",\n";
+  if (e.dest->uploads()) std::cout << "  \"upload_order\": \"" << c.upload_order << "\",\n";
+  std::cout << "  \"correctness\": \"first_and_last_restore_verified\",\n"
             << "  \"config\": {\"bytes\": " << c.bytes << ", \"fragment_bytes\": " << c.fragment
             << ", \"block_bytes\": " << c.block << ", \"active_fraction\": " << c.active_fraction
             << ", \"selection\": \"" << c.selection << "\", \"seed\": " << c.seed
@@ -1438,7 +1490,10 @@ int run_paced(const Config &c, Experiment &e) {
               << ", \"p90\": " << quantile(service, 0.9) << ", \"max\": " << quantile(service, 1.0) << "}";
     if (e.dest->uploads())
       std::cout << ", \"upload_ms\": {\"p50\": " << quantile(uploads, 0.5)
-                << ", \"p90\": " << quantile(uploads, 0.9) << ", \"max\": " << quantile(uploads, 1.0) << "}";
+                << ", \"p90\": " << quantile(uploads, 0.9) << ", \"max\": " << quantile(uploads, 1.0) << "}"
+                << ", \"upload_wait_ms\": {\"p50\": " << quantile(upload_waits, 0.5)
+                << ", \"p90\": " << quantile(upload_waits, 0.9) << ", \"max\": "
+                << quantile(upload_waits, 1.0) << "}";
   }
   std::cout << "},\n  \"restores\": [";
   for (size_t i = 0; i < served; ++i)

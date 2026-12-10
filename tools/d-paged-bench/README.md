@@ -228,6 +228,23 @@ memory provider and no DMA-BUF support in the kernel.
     --queue-depth 16 --dest gpu-via-host > /tmp/dpaged-gpu-staged.json
 ```
 
+That order, all reads and then all copies, is `--upload-order after`
+and the default. `--upload-order pipelined` starts the copy of each
+read unit when its read completes, so the copies run beside the reads
+that are still in flight, and one wait for the driver ends the run. It
+is the form of this route that an engine could use to hide the copy
+time behind the reads; the tested engines do not do it. In this order
+`upload_ms` is the time inside the copy calls plus that last wait, and
+`upload_wait_ms` is the last wait alone. With `--upload-order after`,
+`upload_wait_ms` is the part of `upload_ms` after the last copy call.
+
+```sh
+/tmp/d-paged-gpu --directory /mnt/test-volume --bytes 16777216 \
+    --active-fraction 1 --iterations 20 --direct --io uring \
+    --queue-depth 16 --dest gpu-via-host --upload-order pipelined \
+    > /tmp/dpaged-gpu-pipelined.json
+```
+
 ## What each path does
 
 | Strategy | Native CPU/file replay | Projection model |
