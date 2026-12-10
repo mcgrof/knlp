@@ -32,6 +32,11 @@ count from its measured start to its measured end. For each window:
   use         median GPU utilization and GPU memory utilization, the
               same per process where the driver gives it, CPU cores
               per process tree, and counters of the engines
+  host        CPU cores that were busy on the whole host, the part of
+              them that the named process trees do not explain, and
+              the memory in use. More than 0.5 cores by other
+              processes gets the mark OTHER LOAD: a workload that is
+              not part of the test ran in that window
 
 A count stands beside every median. A 90th percentile is given only
 for 30 samples or more. Failed and wrong restores are counted, never
@@ -86,6 +91,9 @@ COUNTERS = (
 )
 MIN_FOR_P90 = 30
 GIB = 2**30
+# CPU cores that processes outside the named trees may use in a window
+# before the table marks it. The trees are the engine and the harness.
+OTHER_CORES_BOUND = 0.5
 
 
 def read_jsonl(path):
@@ -457,6 +465,7 @@ def window_table(win, restores, background, spans, samples, side_path):
     if samples:
         first, last = {}, {}
         cpu_first, cpu_last = {}, {}
+        host_first, host_last, host_mem = None, None, []
         proc = {}
         util, mem_util = [], []
         for s in samples:
@@ -476,6 +485,13 @@ def window_table(win, restores, background, spans, samples, side_path):
                     cpu_first[s["name"]] = s["cpu_s"]
                 if t <= w1:
                     cpu_last[s["name"]] = s["cpu_s"]
+            elif src == "host" and "busy_s" in s:
+                if t <= w0:
+                    host_first = s
+                if t <= w1:
+                    host_last = s
+                if w0 <= t <= w1:
+                    host_mem.append(s["mem_used_gib"])
             elif "values" in s:
                 values = {}
                 for name, value in s["values"].items():
@@ -507,6 +523,18 @@ def window_table(win, restores, background, spans, samples, side_path):
                 if name in cpu_first
             },
         }
+        if host_first and host_last and host_last is not host_first:
+            # The whole host: cores that were busy, the part of them that
+            # the named process trees do not explain, and memory in use.
+            busy = (host_last["busy_s"] - host_first["busy_s"]) / span_s
+            named = sum(row["use"]["process_cpu_cores"].values())
+            row["use"]["host_cpu_cores"] = busy
+            row["use"]["host_other_cores"] = busy - named
+            row["use"]["host_iowait_cores"] = (
+                host_last["iowait_s"] - host_first["iowait_s"]
+            ) / span_s
+            row["use"]["host_mem_used_gib"] = median(host_mem)
+            row["use"]["host_cpus"] = host_last.get("cpus")
         tier = sum(
             row["counters"].get(name, 0)
             for name in (
@@ -592,6 +620,15 @@ def text_row(row):
             line += f"; {name} sm {f(v['sm_median'], 0)}% mem {f(v['mem_median'], 0)}%"
         for name, cores in use["process_cpu_cores"].items():
             line += f"; {name} {f(cores, 2)} cores"
+    if use.get("host_cpu_cores") is not None:
+        other = use["host_other_cores"]
+        line += (
+            f"\n    host: {f(use['host_cpu_cores'], 2)} cores busy, "
+            f"{f(other, 2)} by other processes; "
+            f"memory in use {f(use['host_mem_used_gib'], 1)} GiB"
+        )
+        if other > OTHER_CORES_BOUND:
+            line += "; OTHER LOAD on the host"
     if row["counters"]:
         line += "\n    counters " + " ".join(
             f"{k.split(':')[-1]}={v:g}" for k, v in row["counters"].items() if v

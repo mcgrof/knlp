@@ -65,6 +65,84 @@ class TabTests(unittest.TestCase):
         self.assertEqual([r["met"] for r in reqs], [True, False])
         self.assertEqual([r["tokens"] for r in reqs], [100, 0])
 
+    def host_row(self, other_cores):
+        """A window of 20 s on a host with a set load outside the test."""
+        second = 10**9
+        win = {
+            "label": "w",
+            "load": "decode",
+            "level": 4,
+            "window_s": 20.0,
+            "t_window": 10 * second,
+            "t_window_end": 30 * second,
+            "ttft_target_s": 1.0,
+            "itl_target_s": 0.1,
+            "intervals": [],
+            "restores_per_s": 0.0,
+        }
+        samples = []
+        for t in (10, 30):
+            # The engine uses 1.2 cores, the harness 0.3 cores.
+            for name, cores in (("engine", 1.2), ("harness", 0.3)):
+                samples.append(
+                    {
+                        "mono_ns": t * second,
+                        "src": "cpu",
+                        "name": name,
+                        "cpu_s": 100.0 + cores * t,
+                    }
+                )
+            samples.append(
+                {
+                    "mono_ns": t * second,
+                    "src": "host",
+                    "busy_s": 5000.0 + (1.5 + other_cores) * t,
+                    "iowait_s": 7.0,
+                    "mem_used_gib": 17.5,
+                    "cpus": 32,
+                }
+            )
+            # One GPU sample, so that the use line is printed.
+            samples.append(
+                {"mono_ns": 20 * second, "src": "gpu", "util": 99, "mem_util": 50}
+            )
+        return overlap_tab.window_table(win, [], [], [], samples, None)
+
+    def test_a_quiet_host_gets_no_mark(self):
+        row = self.host_row(0.05)
+        use = row["use"]
+        self.assertAlmostEqual(use["host_cpu_cores"], 1.55, places=6)
+        self.assertAlmostEqual(use["host_other_cores"], 0.05, places=6)
+        self.assertEqual(use["host_mem_used_gib"], 17.5)
+        text = overlap_tab.text_row(row)
+        self.assertIn("host: 1.55 cores busy, 0.05 by other processes", text)
+        self.assertNotIn("OTHER LOAD", text)
+
+    def test_a_workload_outside_the_test_marks_the_window(self):
+        row = self.host_row(2.0)
+        self.assertAlmostEqual(row["use"]["host_other_cores"], 2.0, places=6)
+        self.assertIn("OTHER LOAD on the host", overlap_tab.text_row(row))
+
+    def test_samples_without_host_lines_still_make_a_table(self):
+        row = self.host_row(0.0)
+        second = 10**9
+        win = {
+            "label": "w",
+            "load": "decode",
+            "level": 4,
+            "window_s": 20.0,
+            "t_window": 10 * second,
+            "t_window_end": 30 * second,
+            "ttft_target_s": 1.0,
+            "itl_target_s": 0.1,
+            "intervals": [],
+            "restores_per_s": 0.0,
+        }
+        old = [{"mono_ns": 20 * second, "src": "gpu", "util": 99, "mem_util": 50}]
+        row = overlap_tab.window_table(win, [], [], [], old, None)
+        self.assertNotIn("host_cpu_cores", row["use"])
+        self.assertNotIn("host:", overlap_tab.text_row(row))
+
 
 class SideNativeTests(unittest.TestCase):
     def test_paced_result_becomes_restore_lines_and_a_summary(self):
@@ -326,6 +404,13 @@ class WorkloadTests(unittest.TestCase):
         tokens = int(status.split("restore_tokens=")[1].split()[0])
         self.assertLess(tokens, 4000)
         self.assertIn("mock-host-decode-prime", rows)
+        # The sampler records the whole host, and the harness is a named
+        # process tree, so that other processes show in every window.
+        use = cell["use"]
+        self.assertIn("harness", use["process_cpu_cores"])
+        self.assertGreater(use["host_cpu_cores"], 0)
+        self.assertGreater(use["host_mem_used_gib"], 0)
+        self.assertIn("host:", (bench.dir / "overlap.txt").read_text())
 
 
 if __name__ == "__main__":

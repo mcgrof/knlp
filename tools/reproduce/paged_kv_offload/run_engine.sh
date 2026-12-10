@@ -273,6 +273,15 @@ esac
   done
   nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
   free -g | sed -n 2p
+  # What the host does before the engine starts: CPU cores that are busy
+  # over one second, and the load average. A workload that is not part
+  # of the test shows here.
+  python3 -c 'import os, time
+def busy():
+    f = [int(x) for x in open("/proc/stat").readline().split()[1:]] + [0] * 8
+    return (f[0] + f[1] + f[2] + f[5] + f[6] + f[7]) / os.sysconf("SC_CLK_TCK")
+a = busy(); time.sleep(1); b = busy()
+print("host_before_start: busy_cores=%.2f load1=%s" % (b - a, open("/proc/loadavg").read().split()[0]))'
 } > "$OUT/meta.txt" 2>&1
 
 NV=; SC=

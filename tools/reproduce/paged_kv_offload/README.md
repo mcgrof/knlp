@@ -424,6 +424,19 @@ rate, the load level with the largest goodput among the levels where
 offered rate, with one panel for each load and tier. A window with no
 inference load is the idle copy calibration and stays off the plot.
 
+The test reserves a GPU; it cannot reserve the CPU, the memory or the
+drive of the host. Another workload on the host changes the result: on
+the test host one made the serialized control of one engine come out
+3 to 7% lower, with nothing wrong in the run's own records. So the
+sampler writes the CPU time of all processes of the host and the
+memory in use, and each row of the table has a `host` line: the cores
+that were busy, the part that the engine and the harness do not
+explain, and the memory in use. A window in which other processes
+used more than half a core carries the mark `OTHER LOAD`. `meta.txt`
+has the busy cores and the load average from just before the engine
+started. Compare a method only with a control from the same run, and
+repeat a window that has the mark.
+
 A return is also a request: after its restore it computes its last
 tokens and decodes its answer over the whole conversation, in the same
 batches as the other requests. To see that cost by itself, `OVL_TIER=gpu`

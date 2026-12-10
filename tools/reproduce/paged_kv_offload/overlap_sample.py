@@ -18,7 +18,10 @@ and at least every 0.25 s. Each --pid names a process; twice a second
 the sampler writes the CPU time of that process and its children, and,
 where the driver gives it, the GPU utilization and GPU memory
 utilization of each process on the GPU, under the name of the tree it
-belongs to. The sampler stops on SIGTERM or SIGINT.
+belongs to. Twice a second it also writes the CPU time that all
+processes of the host have used and the memory in use, so that a
+window shows a workload that is not part of the test. The sampler
+stops on SIGTERM or SIGINT.
 """
 
 import argparse
@@ -116,7 +119,10 @@ def process_trees(roots):
         except OSError:
             continue
         parent[int(entry)] = int(fields[1])
-        cpu[int(entry)] = (int(fields[11]) + int(fields[12])) / ticks
+        # Its own time and the time of children that ended and that it
+        # waited for, so that a short-lived child stays in the total of
+        # its tree.
+        cpu[int(entry)] = sum(int(x) for x in fields[11:15]) / ticks
     owner = {}
     for pid in parent:
         seen, cur = set(), pid
@@ -150,6 +156,52 @@ def poll_processes(roots, write, state):
                     "procs": count,
                 }
             )
+        stop.wait(0.5)
+
+
+def host_use():
+    """CPU seconds of all processes since boot, and memory in use."""
+    ticks = os.sysconf("SC_CLK_TCK")
+    with open("/proc/stat") as f:
+        fields = [int(x) for x in f.readline().split()[1:]]
+    # user, nice, system, idle, iowait, irq, softirq, steal
+    fields += [0] * (8 - len(fields))
+    busy = fields[0] + fields[1] + fields[2] + fields[5] + fields[6] + fields[7]
+    mem = {}
+    with open("/proc/meminfo") as f:
+        for line in f:
+            name, _, rest = line.partition(":")
+            if name in ("MemTotal", "MemAvailable"):
+                mem[name] = int(rest.split()[0])
+    used = (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) / 1048576
+    return busy / ticks, fields[4] / ticks, used
+
+
+def poll_host(write):
+    """CPU time and memory use of the whole host, twice a second."""
+    cpus = os.cpu_count() or 0
+    while not stop.is_set():
+        try:
+            busy, iowait, used = host_use()
+        except (OSError, ValueError, IndexError) as error:
+            write(
+                {
+                    "mono_ns": time.monotonic_ns(),
+                    "src": "host",
+                    "error": repr(error)[:120],
+                }
+            )
+            return
+        write(
+            {
+                "mono_ns": time.monotonic_ns(),
+                "src": "host",
+                "busy_s": busy,
+                "iowait_s": iowait,
+                "mem_used_gib": round(used, 3),
+                "cpus": cpus,
+            }
+        )
         stop.wait(0.5)
 
 
@@ -256,6 +308,7 @@ def main():
     ap.add_argument("--pid", action="append", default=[], metavar="NAME=PID")
     ap.add_argument("--keep", default=KEEP)
     ap.add_argument("--no-gpu", action="store_true")
+    ap.add_argument("--no-host", action="store_true")
     a = ap.parse_args()
     keep = re.compile(a.keep)
     lock = threading.Lock()
@@ -289,6 +342,8 @@ def main():
         threads.append(
             threading.Thread(target=poll_url, args=(name, url, a.hz, keep, write))
         )
+    if not a.no_host:
+        threads.append(threading.Thread(target=poll_host, args=(write,)))
     if not a.no_gpu:
         threads.append(threading.Thread(target=poll_gpu, args=(a.gpu_hz, write, state)))
     for th in threads:

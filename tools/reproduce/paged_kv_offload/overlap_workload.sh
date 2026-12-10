@@ -64,6 +64,10 @@ client() {  # client LABEL [client options and workload]
 # utilization, and CPU time of the engine's processes.
 PIDS=(--pid "engine=$PKV_SERVER_PID")
 [ -n "${PKV_FRONT_PID:-}" ] && PIDS+=(--pid "front=$PKV_FRONT_PID")
+# The clients, the sampler and a side load are children of this script.
+# With them as one named tree, the CPU time of the host that no tree
+# explains belongs to processes outside the test.
+PIDS+=(--pid "harness=$$")
 URLS=()
 for u in $PKV_METRICS_URLS; do URLS+=(--url "$u"); done
 "$PY" "$H/overlap_sample.py" --out "$OUT/samples.jsonl" --hz 10 "${URLS[@]}" "${PIDS[@]}" &
