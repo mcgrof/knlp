@@ -80,15 +80,16 @@ throughput depended strongly on bytes outstanding. Large contiguous GPU
 blocks reduced request count, at the cost of more unused space in the
 last block. A GPU staging buffer retained small pages and added a local
 copy: 3 to 5 ms to gather, 4 to 12 ms to scatter, plus the buffer's
-memory. The host stage that the engines use today cost more: a driver
-copy of 55 ms after a 100 ms read of one 1.37 GiB conversation, with one
-CPU core busy for the time of the copy
+memory. A host stage that copies after the last read cost more: a
+driver copy of 55 ms after a 100 ms read of one 1.37 GiB conversation,
+with one CPU core busy for the time of the copy
 (<a href="fragmented-paged-attention-gpu-direct.html#host-stage-cost">measured without an engine</a>).
 Beside a decode load it took the same throughput from the engine as
 reads straight into GPU memory. That cost is in the order of the
 copies: with the copy of each block started when its read completes,
-the host stage took the same 100 ms as the reads in place. An engine
-can make that change without kernel support.
+as in MAX, the host stage took the same 100 ms as the reads in place.
+An engine that reads everything first can make that change without
+kernel support.
 These were synthetic I/O tests, not direct-I/O integrations of
 the four engines.</p>
 <p>The measurements favor separating GPU allocation granularity from storage
