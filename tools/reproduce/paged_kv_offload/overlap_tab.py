@@ -19,6 +19,14 @@ count from its measured start to its measured end. For each window:
               gaps its largest gap is used. The requests that missed
               are counted by cause: first token late, and a gap above
               the target. A request can miss both.
+  first-token goodput
+              the same tokens per second with the first-token target
+              alone. An engine that computes a long prompt in one
+              batch holds every answer that it is decoding for the
+              length of that batch. When that is longer than ITL, two
+              prompts that overlap break the gap target with no
+              restore at all. The two goodputs keep that effect apart
+              from requests that wait in the queue.
   new prompts under the prefill load, the share of the prompt tokens
               that the engine took from its cache. A new prompt must be
               computed, so the share must be near zero. More than 5%
@@ -209,6 +217,7 @@ def inference_requests(win, background):
                 "met": met,
                 "ttft_ok": ttft_ok,
                 "itl_ok": itl_ok,
+                "error": bool(rec.get("error")),
                 "ttft": ttft if w0 <= start <= w1 else None,
                 "itl95": itl if gaps else None,
                 "gaps": len(gaps),
@@ -290,6 +299,9 @@ def window_table(win, restores, background, spans, samples, side_path):
     row["inference_slow_gap"] = sum(1 for r in reqs if not r["itl_ok"])
     row["inference_tok_s"] = sum(r["tokens"] for r in reqs) / span_s
     row["goodput_tok_s"] = sum(r["tokens"] for r in reqs if r["met"]) / span_s
+    first_ok = [r for r in reqs if r["ttft_ok"] and not r["error"]]
+    row["first_token_met"] = len(first_ok)
+    row["first_token_goodput_tok_s"] = sum(r["tokens"] for r in first_ok) / span_s
     ttfts = [r["ttft"] for r in reqs if r["ttft"] is not None]
     itls = [r["itl95"] for r in reqs if r["itl95"] is not None]
     row["inference_ttft_median_s"] = median(ttfts)
@@ -610,7 +622,8 @@ def text_row(row):
         f"goodput {f(row['goodput_tok_s'], 1)} of {f(row['inference_tok_s'], 1)} tok/s, "
         f"met {row['inference_met']}/{row['inference_requests']} "
         f"(first token late {row['inference_late_first_token']}, "
-        f"gap above target {row['inference_slow_gap']}); "
+        f"gap above target {row['inference_slow_gap']}), "
+        f"first-token goodput {f(row['first_token_goodput_tok_s'], 1)}; "
         f"restore GiB/s offered {f(row['restore_offered_gib_s'], 2)} "
         f"done {f(row['restore_achieved_gib_s'], 2)} "
         f"on time {f(row['restore_on_time_gib_s'], 2)}; "

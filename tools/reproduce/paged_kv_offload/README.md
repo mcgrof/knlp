@@ -364,7 +364,12 @@ new prompts that came from the cache, and it marks a window above 5%
 with REUSED PROMPTS. The load of such a window is lighter than its
 level says. The table also counts the requests that missed a target by
 cause, a late first token or a gap above the target, because the two
-point to different limits of the engine.
+point to different limits of the engine. It gives a second goodput
+with the first-token target alone. An engine that computes a prompt of
+2,000 words in one batch holds the answers that it is decoding for
+the length of that batch, 0.14 s on our GPU. That is longer than the
+gap target of 0.1 s, so two prompts that overlap break the gap target
+with no restore at all.
 
 The new prompts go into the cache tier of the engine as well. At a
 high prompt rate they push the returning conversations out of a host

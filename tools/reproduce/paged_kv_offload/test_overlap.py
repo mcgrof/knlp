@@ -340,6 +340,11 @@ class ClientTests(unittest.TestCase):
         missed = more["inference_requests"] - more["inference_met"]
         self.assertEqual(more["inference_slow_gap"], missed)
         self.assertEqual(more["inference_late_first_token"], 0)
+        # With the first-token target alone every request counts.
+        self.assertEqual(more["first_token_met"], more["inference_requests"])
+        self.assertAlmostEqual(
+            more["first_token_goodput_tok_s"], more["inference_tok_s"], places=6
+        )
 
     def test_side_load_fills_the_restore_columns(self):
         b = Bench(self, "overlap")
