@@ -327,7 +327,8 @@ def main():
             defines.append("-DDPB_URING")
             libraries.append("-luring")
         if args.gpu == "hip":
-            defines.append("-DDPB_GPU_HIP")
+            # The keepalive option runs a second thread.
+            defines += ["-DDPB_GPU_HIP", "-pthread"]
             libraries += ["-lamdhip64", "-lhsa-runtime64", "-lhiprtc"]
         subprocess.run(
             [

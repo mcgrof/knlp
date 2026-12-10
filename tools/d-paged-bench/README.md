@@ -210,6 +210,19 @@ python3 d_paged_bench.py build-native --gpu hip --output /tmp/d-paged-gpu
     --queue-depth 16 --dest dmabuf-gpu > /tmp/dpaged-gpu-dense.json
 ```
 
+A GPU can take longer for the first read or the first kernel after a
+time without work. The replay fills the destination before each timed
+run and then reads the unrelated blocks into host memory, so a GPU
+destination has had no work for some milliseconds when the run starts.
+`--spoil-bytes 0` drops that read, so that the run starts right after
+the fill, and `--idle-ms` then sets the time without work.
+`--gpu-keepalive-us N` runs a second thread that fills 4 KiB of GPU
+memory every N microseconds for the whole cell, with any destination,
+so that the GPU is never without work for much longer than N. The
+result reports the fills and the longest time between two of them as
+`gpu_keepalive`. The CPU times of such a cell include that thread. Only
+the build with the AMD provider has this option.
+
 ### The route through host staging
 
 `--dest gpu-via-host` is the route of the tested engines, which stage

@@ -354,6 +354,8 @@ class NativeReplayTests(unittest.TestCase):
             ["--direct", "--fragment-bytes", "64"],
             ["--bytes", "2147483649"],
             ["--fragment-bytes", "4096", "--max-read-bytes", "1024"],
+            # This build has no GPU memory provider.
+            ["--gpu-keepalive-us", "200"],
         ]:
             with self.subTest(args=args):
                 result = subprocess.run(
@@ -383,6 +385,7 @@ class HostStagedGpuTests(unittest.TestCase):
                     "-Wextra",
                     "-Werror",
                     f'-DDPB_GPU_PROVIDER="{provider}"',
+                    "-pthread",
                     *extra,
                     str(here / "native.cpp"),
                     "-o",
@@ -544,6 +547,45 @@ class HostStagedGpuTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         self.assertIn("gpu-via-host", result.stderr)
+
+    def test_a_keepalive_thread_runs_beside_the_cell(self):
+        data = self.run_cell(self.binaries["sync"], "--gpu-keepalive-us", "200")
+        self.check_uploads(data, 256)
+        alive = data["gpu_keepalive"]
+        self.assertEqual(alive["period_us"], 200)
+        # The first fill ends before the first run; more follow at the period.
+        self.assertGreaterEqual(alive["fills"], 2)
+        self.assertGreater(alive["longest_gap_ms"], 0)
+        self.assertGreater(alive["seconds"], 0)
+        self.assertTrue(any("keepalive" in note for note in data["notes"]))
+        # A cell without the option reports no keepalive.
+        self.assertNotIn("gpu_keepalive", self.run_cell(self.binaries["sync"]))
+
+    def test_the_keepalive_period_has_limits(self):
+        for args in (
+            ["--gpu-keepalive-us", "10"],
+            ["--gpu-keepalive-us", "2000000"],
+            [
+                "--gpu-keepalive-us",
+                "200",
+                "--pace-gib-s",
+                "0.02",
+                "--pace-seconds",
+                "1",
+            ],
+        ):
+            with self.subTest(args=args):
+                with tempfile.TemporaryDirectory(
+                    prefix="d-paged-data-test-"
+                ) as directory:
+                    result = subprocess.run(
+                        [str(self.binaries["sync"]), "--directory", directory, *args],
+                        text=True,
+                        capture_output=True,
+                    )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("keepalive", result.stderr)
 
     def test_a_paced_stream_reports_the_upload_time(self):
         data = self.run_cell(

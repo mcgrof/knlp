@@ -33,4 +33,11 @@ struct GpuMemory {
     return 0;
   }
 };
+
+// The stand-in for one small GPU fill of the keepalive thread.
+#define DPB_GPU_PULSE 1
+struct GpuPulse {
+  unsigned char memory[4096];
+  void fire() { std::memset(memory, 0x5a, sizeof(memory)); }
+};
 } // namespace

@@ -3,12 +3,13 @@
 // io_uring queue depth and DMA-BUF destinations, including GPU memory.
 // Build: g++ -O2 -std=c++17 -Wall -Wextra -Werror native.cpp -o native
 //   -DDPB_URING -luring                    --io uring, --dest dmabuf-heap
-//   -DDPB_GPU_HIP -lamdhip64 -lhsa-runtime64 -lhiprtc
-//                                          --dest dmabuf-gpu on AMD (needs DPB_URING)
-//                                          and --dest gpu-via-host
+//   -DDPB_GPU_HIP -lamdhip64 -lhsa-runtime64 -lhiprtc -pthread
+//                                          --dest dmabuf-gpu on AMD (needs DPB_URING),
+//                                          --dest gpu-via-host, --gpu-keepalive-us
 //   -DDPB_GPU_PROVIDER='"file.h"'          another GPU memory provider
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -29,6 +30,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/uio.h>
+#include <thread>
 #ifdef __linux__
 #include <sys/vfs.h>
 #endif
@@ -46,7 +48,9 @@
 // GPU memory providers. A provider defines struct GpuMemory: it allocates
 // GPU memory, exports it as one DMA-BUF, and can fill it, copy it to the
 // host and scatter fragments inside it. It can also pin host memory and
-// queue driver copies from it, for the route through host staging.
+// queue driver copies from it, for the route through host staging. A
+// provider that defines DPB_GPU_PULSE and struct GpuPulse (one small GPU
+// fill with its wait) gives the build --gpu-keepalive-us.
 #if defined(DPB_GPU_PROVIDER)
 // The header defines struct GpuMemory with the interface of the built-in one.
 #include DPB_GPU_PROVIDER
@@ -182,6 +186,30 @@ struct GpuMemory {
     return launches;
   }
 };
+
+// One small GPU fill with its wait, on a stream of its own, for the
+// keepalive thread. The thread that creates it is the thread that uses it.
+#define DPB_GPU_PULSE 1
+struct GpuPulse {
+  void *memory = nullptr;
+  hipStream_t stream = nullptr;
+  GpuPulse() {
+    GpuMemory::check(hipInit(0), "init");
+    GpuMemory::check(hipSetDevice(0), "select device 0");
+    GpuMemory::check(hipMalloc(&memory, 4096), "allocate");
+    GpuMemory::check(hipStreamCreate(&stream), "create a stream");
+  }
+  ~GpuPulse() {
+    if (stream) (void)hipStreamDestroy(stream);
+    if (memory) (void)hipFree(memory);
+  }
+  GpuPulse(const GpuPulse &) = delete;
+  GpuPulse &operator=(const GpuPulse &) = delete;
+  void fire() {
+    GpuMemory::check(hipMemsetAsync(memory, 0x5a, 4096, stream), "fill");
+    GpuMemory::check(hipStreamSynchronize(stream), "wait for the fill");
+  }
+};
 } // namespace
 #endif
 
@@ -216,6 +244,8 @@ struct Config {
   bool reuse_blocks = false;
   size_t spoil = 32 * 1024 * 1024;
   size_t idle_ms = 0;
+  // Period of a small GPU fill that runs beside the whole cell; 0 is none.
+  size_t keepalive_us = 0;
   // A block device statistics file, to count the requests of each run.
   std::string stat_path;
   // A source file that stays after the run, so that a later run can read it.
@@ -343,7 +373,7 @@ Config parse(int argc, char **argv) {
                    "  [--io sync|uring] [--queue-depth N]\n"
                    "  [--dest host|dmabuf-heap|dmabuf-gpu|gpu-via-host]\n"
                    "  [--descriptor-reads vector|single] [--gpu-scatter kernel|memcpy]\n"
-                   "  [--upload-order after|pipelined]\n"
+                   "  [--upload-order after|pipelined] [--gpu-keepalive-us N]\n"
                    "Defaults: 16 MiB, 4096-byte fragments, 65536-byte blocks,\n"
                    "all fragments, random selection, 3 iterations, seed 1.\n"
                    "Buffered mode measures a warm page-cache replay. --direct fails\n"
@@ -373,6 +403,11 @@ Config parse(int argc, char **argv) {
                    "complete, as an engine that reads everything first. pipelined\n"
                    "starts the copy of each read unit when its read completes, beside\n"
                    "the later reads.\n"
+                   "--gpu-keepalive-us fills 4 KiB of GPU memory every N microseconds\n"
+                   "in a second thread for the whole cell, with any destination, so\n"
+                   "that the GPU is never without work for long. Some GPUs take longer\n"
+                   "for the first read or kernel after a time without work. The CPU\n"
+                   "times of such a cell include that thread. It needs the AMD build.\n"
                    "The dataset is limited to 2 GiB; output contains no device identity.\n";
       std::exit(0);
     }
@@ -391,6 +426,7 @@ Config parse(int argc, char **argv) {
     else if (key == "--queue-depth") c.queue_depth = parse_uint(value);
     else if (key == "--spoil-bytes") c.spoil = parse_uint(value);
     else if (key == "--idle-ms") c.idle_ms = parse_uint(value);
+    else if (key == "--gpu-keepalive-us") c.keepalive_us = parse_uint(value);
     else if (key == "--pace-seconds") c.pace_seconds = parse_uint(value);
     else if (key == "--pace-regions") c.pace_regions = parse_uint(value);
     else if (key == "--pace-path") c.pace_path = value;
@@ -481,6 +517,12 @@ Config parse(int argc, char **argv) {
 #ifndef DPB_URING
   if (c.io == "uring")
     throw std::runtime_error("this build has no io_uring support; rebuild with -DDPB_URING -luring");
+#endif
+  if (c.keepalive_us && (c.keepalive_us < 50 || c.keepalive_us > 1000000 || c.paced()))
+    throw std::runtime_error("the GPU keepalive period is 50 to 1000000 microseconds, and it does not apply to paced mode");
+#ifndef DPB_GPU_PULSE
+  if (c.keepalive_us)
+    throw std::runtime_error("this build has no GPU keepalive; rebuild with -DDPB_GPU_HIP");
 #endif
   return c;
 }
@@ -1271,8 +1313,80 @@ struct Control {
   std::vector<double> repeat_ms;
 };
 
+// What the GPU keepalive thread did during the cell.
+struct Keepalive {
+  bool present = false;
+  uint64_t fills = 0;
+  double seconds = 0;
+  double longest_gap_ms = 0;
+};
+
+#ifdef DPB_GPU_PULSE
+// A thread that runs one small GPU fill at a fixed period. A GPU with this
+// work is never without a kernel for much longer than the period, as a GPU
+// that serves requests. It counts the fills that it completed and keeps
+// the longest time between the ends of two of them.
+struct KeepaliveThread {
+  std::chrono::microseconds period;
+  std::atomic<bool> stop{false};
+  std::atomic<bool> ready{false};
+  std::atomic<bool> failed{false};
+  Keepalive done;
+  std::string error;
+  std::thread thread;
+  explicit KeepaliveThread(size_t period_us) : period(period_us) {
+    thread = std::thread([this] { run(); });
+    // The first fill is complete before any run is timed.
+    while (!ready.load()) std::this_thread::sleep_for(std::chrono::microseconds(100));
+    if (failed.load()) {
+      thread.join();
+      throw std::runtime_error("GPU keepalive: " + error);
+    }
+  }
+  ~KeepaliveThread() {
+    stop.store(true);
+    if (thread.joinable()) thread.join();
+  }
+  KeepaliveThread(const KeepaliveThread &) = delete;
+  KeepaliveThread &operator=(const KeepaliveThread &) = delete;
+  // Stop the thread and return what it did.
+  Keepalive finish() {
+    stop.store(true);
+    if (thread.joinable()) thread.join();
+    if (failed.load()) throw std::runtime_error("GPU keepalive: " + error);
+    return done;
+  }
+  void run() {
+    try {
+      GpuPulse pulse;
+      auto begin = std::chrono::steady_clock::now();
+      auto last = begin, due = begin;
+      while (!stop.load()) {
+        pulse.fire();
+        auto now = std::chrono::steady_clock::now();
+        if (done.fills)
+          done.longest_gap_ms =
+              std::max(done.longest_gap_ms, std::chrono::duration<double, std::milli>(now - last).count());
+        last = now;
+        if (!done.fills++) ready.store(true);
+        due += period;
+        // A late fill does not shorten the periods that follow.
+        if (due < now) due = now;
+        std::this_thread::sleep_until(due);
+      }
+      done.present = true;
+      done.seconds = std::chrono::duration<double>(last - begin).count();
+    } catch (const std::exception &e) {
+      error = e.what();
+      failed.store(true);
+    }
+    ready.store(true);
+  }
+};
+#endif
+
 void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sample>, 3> &results,
-          bool memory_backed_file, const Control &control) {
+          bool memory_backed_file, const Control &control, const Keepalive &alive) {
   const bool gpu = e.dest->gpu();
   const bool via_host = e.dest->uploads();
   std::cout << std::setprecision(12);
@@ -1295,6 +1409,10 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
     std::cout << "  \"gpu_provider\": \"" << GpuMemory::provider() << "\",\n  \"upload_order\": \""
               << c.upload_order << "\",\n";
 #endif
+  if (alive.present)
+    std::cout << "  \"gpu_keepalive\": {\"period_us\": " << c.keepalive_us << ", \"fills\": " << alive.fills
+              << ", \"seconds\": " << alive.seconds << ", \"longest_gap_ms\": " << alive.longest_gap_ms
+              << "},\n";
 #ifdef DPB_URING
   if (e.ring && e.ring->fixed) {
     std::cout << "  \"dmabuf_register_ms\": " << e.ring->register_ms << ",\n";
@@ -1338,6 +1456,9 @@ void emit(const Config &c, const Experiment &e, const std::array<std::vector<Sam
                  "and unrelated blocks are read before each timed run\"";
   else if (c.direct)
     std::cout << ", \"All paths and repetitions read the same blocks; a drive can answer repeated reads faster\"";
+  if (alive.present)
+    std::cout << ", \"A second thread fills 4 KiB of GPU memory at the keepalive period for the whole cell; "
+                 "the CPU times include that thread\"";
   std::cout << "],\n  \"results\": [\n";
   const std::array<const char *, 3> names = {"descriptor_batch", "staged_scatter", "block_contiguous"};
   for (size_t method = 0; method < 3; ++method) {
@@ -1518,6 +1639,11 @@ int main(int argc, char **argv) {
     }
     Experiment e(c, file ? file->fd : -1);
     if (c.paced()) return run_paced(c, e);
+    Keepalive alive;
+#ifdef DPB_GPU_PULSE
+    std::unique_ptr<KeepaliveThread> keepalive;
+    if (c.keepalive_us) keepalive = std::make_unique<KeepaliveThread>(c.keepalive_us);
+#endif
     std::array<std::vector<Sample>, 3> results;
     std::mt19937_64 order_rng(c.seed ^ UINT64_C(0x6a09e667f3bcc909));
     // With fresh blocks, repetition r selects from its own seed. Otherwise
@@ -1575,7 +1701,10 @@ int main(int argc, char **argv) {
       for (int i = 0; i < 3; ++i) control.repeat_ms.push_back(e.execute(0, p, false).wall_ms);
       verify(c, e.dest->readable(), p.selected, e.slots, false);
     }
-    emit(c, e, results, file && file->memory_backed, control);
+#ifdef DPB_GPU_PULSE
+    if (keepalive) alive = keepalive->finish();
+#endif
+    emit(c, e, results, file && file->memory_backed, control, alive);
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "d-paged-bench native: " << e.what() << '\n';
