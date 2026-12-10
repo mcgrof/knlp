@@ -366,6 +366,14 @@ level says. The table also counts the requests that missed a target by
 cause, a late first token or a gap above the target, because the two
 point to different limits of the engine.
 
+The new prompts go into the cache tier of the engine as well. At a
+high prompt rate they push the returning conversations out of a host
+tier between two cells. `OVL_PRIME=cell` lets every conversation
+return once before each cell with returns, in a window that is not
+measured, so that each cell starts with the conversations in the tier.
+A cell whose returns still take less than 95% of their tokens from the
+cache did not keep them there, and its returns were computed again.
+
 ```sh
 export PKV_ROOT=/mnt/drive-under-test/pkv PKV_CLIENT_PY=python3
 export PKV_ENV_SGLANG=$HOME/envs/sglang PKV_ENV_LMCACHE=$HOME/envs/lmcache

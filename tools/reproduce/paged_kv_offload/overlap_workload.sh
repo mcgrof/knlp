@@ -35,7 +35,12 @@
 #   OVL_PRIME           1 (default): before the first window with
 #                       returns of each load, every conversation
 #                       returns once with no inference load, in a
-#                       window that is tagged prime and not measured
+#                       window that is tagged prime and not measured.
+#                       cell: the same before every cell with returns.
+#                       New prompts of the prefill load go into the
+#                       cache tier too, and at a high prompt rate they
+#                       push the conversations out before the next
+#                       cell starts
 set -u
 OUT=$1
 H=$(cd "$(dirname "$0")" && pwd)
@@ -111,8 +116,8 @@ RC=0
 # background streams, and that can push the conversations out. Their
 # first measured returns would then be computed again in part. So every
 # conversation returns once before the first measured returns of a load.
-prime() {  # prime LOAD
-  local secs label=$METHOD-$TIER-$1-prime rate=2
+prime() {  # prime LOAD [CELL]
+  local secs label=$METHOD-$TIER-$1${2:+-$2}-prime rate=2
   secs=$("$PY" -c "import math; print(max(4, math.ceil($SESSIONS * $RT * 147456 / 2**30 / $rate) + 1))")
   client "$label" --load decode --level 0 --bg-tokens 1024 run \
     --restore-gib-s "$rate" --restore-tokens "$RT" --first-index "$NEXT" \
@@ -144,6 +149,9 @@ for load in $LOADS; do
     # The idle copy calibration: restores with no inference load.
     [ "${OVL_IDLE:-1}" = 1 ] && [ "$load" = "$first_load" ] && [ "$rate" != 0 ] && cells="0 $levels"
     for level in $cells; do
+      if [ "$rate" != 0 ] && [ -z "${OVL_SIDE_CMD:-}" ] && [ "${OVL_PRIME:-1}" = cell ]; then
+        prime "$load" "l$level-r$rate"
+      fi
       for w in $(seq 0 $((WINDOWS - 1))); do
         if [ -n "${OVL_STOP_FILE:-}" ] && [ -e "$OVL_STOP_FILE" ]; then
           echo "stopped before $load level $level rate $rate" >> "$OUT/workload-status.txt"

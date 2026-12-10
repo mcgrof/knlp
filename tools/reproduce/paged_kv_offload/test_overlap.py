@@ -415,6 +415,7 @@ class PromptTests(unittest.TestCase):
             OVL_LOADS="prefill",
             OVL_LEVELS_PREFILL="2 4",
             OVL_RATES="0 0.2",
+            OVL_PRIME="cell",
             OVL_WINDOWS="2",
             OVL_WINDOW_S="2",
             OVL_LEAD_S="1",
@@ -431,11 +432,14 @@ class PromptTests(unittest.TestCase):
         )
         status = (bench.dir / "workload-status.txt").read_text()
         self.assertEqual(done.returncode, 0, done.stderr + status)
-        rows = [
-            r
-            for r in json.loads((bench.dir / "overlap.json").read_text())
-            if r["load"] == "prefill" and r["level"]
-        ]
+        table = json.loads((bench.dir / "overlap.json").read_text())
+        # One prime window before each of the two cells with returns.
+        primes = [r["label"] for r in table if r["tags"].get("prime") == "1"]
+        self.assertEqual(
+            primes,
+            ["mock-host-prefill-l2-r0.2-prime", "mock-host-prefill-l4-r0.2-prime"],
+        )
+        rows = [r for r in table if r["load"] == "prefill" and r["level"]]
         self.assertEqual(len(rows), 8)
         epochs = [r["prompt_epoch"] for r in rows]
         self.assertEqual(len(set(epochs)), 8, epochs)
