@@ -101,6 +101,12 @@ length. With --generate G each arm also writes G tokens of its own
 by greedy decode, and its written answer is the choice that shares
 the most first tokens with this text.
 
+--drift G is a free generation test and stops: the unchanged model
+and each arm with a changed routing write G tokens by greedy decode
+from the same prompts. The run reports where each text first leaves
+the text of the unchanged model, and the loss per token that the
+unchanged model gives to each text.
+
 The run prints the GPU memory at each stage: in tensors, held by the
 PyTorch allocator, and in use on the device. --compact moves the model
 through host memory once after the load, so that its weights sit in
@@ -440,6 +446,16 @@ def main():
         help="with --answers 0: also let each arm write G tokens of its "
         "own (greedy), and take as its answer the choice that this "
         "text starts with",
+    )
+    ap.add_argument(
+        "--drift",
+        type=int,
+        default=0,
+        metavar="G",
+        help="free generation test: each arm with a changed routing "
+        "writes G tokens by greedy decode, and the run compares its "
+        "text with the text of the unchanged model and scores both "
+        "texts with the unchanged model",
     )
     ap.add_argument(
         "--prompt-max",
@@ -851,6 +867,146 @@ def main():
             route_of[name + " two"] = (rule, k0)
     twins = {route_of[a] for a in tiers if a in route_of}
     arms = ["plain", "resident"] + list(routes) + list(tiers)
+    if args.drift:
+        G = args.drift
+        eos = tok.eos_token_id
+        rank = {
+            d: sorted(
+                range(args.requests), key=lambda i: len(ids_of(items[d][i]["context"]))
+            )
+            for d in doms
+        }
+        if args.mix:
+            flat = [(d, rank[d][j]) for j in range(args.requests) for d in doms]
+        else:
+            flat = [(d, i) for d in doms for i in rank[d]]
+        # A store arm stands for its routing; a rule that reads the
+        # slots has no arm on the full weights.
+        st = [x for x in tiers if x in route_of]
+        if args.second_dir:
+            st = [x for x in st if x.endswith(" two")]
+        das = [a for a in routes if routes[a][0] != "res"] + st
+
+        @torch.no_grad()
+        def write(prompts, a, dom):
+            """Greedy text of G tokens per request and the fetches per
+            step, with the arm's routing in the decode steps."""
+            tier = tiers.get(a) if a in st else None
+            use_full()
+            live.update(mode=None, tier=None, route=None)
+            o = model(input_ids=torch.tensor(prompts, device="cuda"), use_cache=True)
+            x = o.logits[:, -1].argmax(-1)
+            past, toks, fe = o.past_key_values, [x], []
+            del o
+            if tier is not None:
+                tier.seed(order[dom])
+                use_slots(tier)
+            live.update(
+                mode=None if a == "plain" else a, tier=tier, route=route_of.get(a)
+            )
+            for t in range(G - 1):
+                live["t"], live["n"] = t, 0
+                if tier is not None:
+                    tier.h = tier.d = tier.n = tier.ph = tier.pd = tier.used = 0
+                    tier.drive_s, tier.splits = 0.0, 0
+                o = model(input_ids=x[:, None], past_key_values=past, use_cache=True)
+                past, x = o.past_key_values, o.logits[:, -1].argmax(-1)
+                toks.append(x)
+                if tier is not None:
+                    fe.append(tier.h + tier.d)
+            live.update(mode=None, tier=None, route=None)
+            torch.cuda.synchronize()
+            if tier is not None:
+                tier.drain()
+                torch.cuda.synchronize()
+                verify(tier)
+            use_full()
+            return torch.stack(toks, 1).tolist(), fe
+
+        rows, kept, fetch = [], [], {a: [] for a in st}
+        for g0 in range(0, len(flat) - B + 1, B):
+            members = flat[g0 : g0 + B]
+            ctx = [ids_of(items[d][i]["context"]) for d, i in members]
+            short = min(len(x) for x in ctx)
+            short = min(short, args.prompt_max or short)
+            kept.append(short * B / sum(len(x) for x in ctx))
+            prompts = [x[-short:] for x in ctx]
+            dom = members[0][0]
+            text, score = {}, {}
+            for a in ["plain"] + das:
+                text[a], fe = write(prompts, a, dom)
+                if a in fetch:
+                    fetch[a] += fe
+                # The unchanged model scores every text.
+                lg = decode(prompts, text[a], None, None, dom)[0]
+                score[a] = nll(lg, text[a]).T.tolist()
+                del lg
+            for b, (d, i) in enumerate(members):
+                r = {"domain": d, "id": items[d][i]["id"], "batch": g0 // B}
+                p0 = text["plain"][b]
+                r["arms"] = {}
+                for a in text:
+                    g = text[a][b]
+                    # Compare up to the first end-of-text token of
+                    # either text.
+                    n = G
+                    for seq in (p0, g):
+                        if eos in seq:
+                            n = min(n, seq.index(eos) + 1)
+                    same = next((k_ for k_ in range(n) if g[k_] != p0[k_]), n)
+                    r["arms"][a] = {
+                        "text": g,
+                        "length": n,
+                        "first_diff": same,
+                        "agree": sum(x == y for x, y in zip(g[:n], p0[:n])) / n,
+                        "nll": statistics.mean(score[a][b][:n]),
+                    }
+                rows.append(r)
+            print(f"batch {g0 // B + 1} of {len(flat) // B} done", flush=True)
+        summary = {}
+        nb = len(rows) // B
+        for a in das:
+            v = [r["arms"][a] for r in rows]
+            d = [x["nll"] - r["arms"]["plain"]["nll"] for x, r in zip(v, rows)]
+            db = [statistics.mean(d[i * B : (i + 1) * B]) for i in range(nb)]
+            w = summary[a] = {
+                "same_text": sum(x["first_diff"] == x["length"] for x in v),
+                "items": len(v),
+                "first_diff_median": statistics.median(x["first_diff"] for x in v),
+                "first_diff_mean": statistics.mean(x["first_diff"] for x in v),
+                "length_mean": statistics.mean(x["length"] for x in v),
+                "agree_mean": statistics.mean(x["agree"] for x in v),
+                "nll_mean": statistics.mean(x["nll"] for x in v),
+                "nll_diff": statistics.mean(d),
+                "nll_diff_per_request": d,
+                "ci_items": half_width(d),
+                "ci_batches": half_width(db, t=True),
+            }
+            if a in fetch:
+                w["fetches_per_step"] = statistics.mean(fetch[a])
+            print(
+                f"{a}: same text {w['same_text']}/{w['items']}; first "
+                f"different token median {w['first_diff_median']:.0f}, mean "
+                f"{w['first_diff_mean']:.1f} of {w['length_mean']:.1f}; same "
+                f"token at the same place {100 * w['agree_mean']:.1f}%; loss "
+                f"of the text under the unchanged model {w['nll_mean']:.4f}, "
+                f"against its own text {w['nll_diff']:+.4f} +- "
+                f"{w['ci_items'] or 0:.4f} (items) +- "
+                f"{w['ci_batches'] or 0:.4f} (batches)"
+                + (
+                    f"; fetches per step {w['fetches_per_step']:.2f}"
+                    if a in fetch
+                    else ""
+                ),
+                flush=True,
+            )
+        res.update(batch=B, mixed=args.mix, drift=G, summary=summary, rows=rows)
+        res["prompt_tokens_kept"] = statistics.mean(kept)
+        store.close()
+        out = os.path.join(args.out_dir, "tier-drift.json")
+        write_json(out, res)
+        print(f"wrote {out}", flush=True)
+        return
     if args.answers is not None:
         Q = args.answers
         # Batches of prompts of like length: a batch keeps as many
