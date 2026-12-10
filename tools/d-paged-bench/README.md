@@ -210,8 +210,9 @@ python3 d_paged_bench.py build-native --gpu hip --output /tmp/d-paged-gpu
 
 ### The route through host staging
 
-`--dest gpu-via-host` is the route that the tested engines use today,
-for comparison with the reads straight into GPU memory. It reads into
+`--dest gpu-via-host` is the route of the tested engines, which stage
+storage reads in host memory, for comparison with the reads straight
+into GPU memory. It reads into
 host memory exactly as `--dest host` does, with any `--io` and cache
 mode, and pins that memory. When the reads of a run are complete, the
 driver copies the bytes to the same offsets in GPU memory: one copy
@@ -232,8 +233,9 @@ That order, all reads and then all copies, is `--upload-order after`
 and the default. `--upload-order pipelined` starts the copy of each
 read unit when its read completes, so the copies run beside the reads
 that are still in flight, and one wait for the driver ends the run. It
-is the form of this route that an engine could use to hide the copy
-time behind the reads; the tested engines do not do it. In this order
+is the form of this route that hides the copy time behind the reads.
+Of the engines in the offload study, MAX copies each block as its read
+completes, and vLLM reads everything first. In this order
 `upload_ms` is the time inside the copy calls plus that last wait, and
 `upload_wait_ms` is the last wait alone. With `--upload-order after`,
 `upload_wait_ms` is the part of `upload_ms` after the last copy call.

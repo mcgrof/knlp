@@ -370,8 +370,9 @@ Config parse(int argc, char **argv) {
                    "does and then copies to GPU memory with one driver copy for each\n"
                    "read unit; it needs a build with a GPU memory provider.\n"
                    "--upload-order after starts those copies when the last read is\n"
-                   "complete, as the engines do today. pipelined starts the copy of\n"
-                   "each read unit when its read completes, beside the later reads.\n"
+                   "complete, as an engine that reads everything first. pipelined\n"
+                   "starts the copy of each read unit when its read completes, beside\n"
+                   "the later reads.\n"
                    "The dataset is limited to 2 GiB; output contains no device identity.\n";
       std::exit(0);
     }
