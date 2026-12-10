@@ -554,6 +554,47 @@ throughput than the other SGLang cells at 8 GiB/s and 32 streams.
 LMCache MP equals SGLang at 32 streams and keeps far more at 4 and 16
 streams: it loses 25 to 26% at 8 GiB/s where SGLang's kernel cells lose
 41 to 44%.</p>
+<h3 id="small-returns">Small returning conversations</h3>
+<p>The conversations above have about 10,000 tokens. The decode test ran
+again with 80 conversations of about 2,000 tokens, a fifth of the KV
+(0.28 GiB each), for LMCache MP and for SGLang's default cell. They
+return from host memory at the same returns each second as the large
+ones (<code>OVL_SIZE=small</code>). Every return was answered right, none
+was late, and each window took at least 95% of the returning tokens from
+the cache.</p>
+<div class="scroll"><table>
+<caption>Returns of about 2,000 tokens against returns of about 10,000 tokens, 16 decode streams, from host memory: small / large</caption>
+<thead>
+<tr>
+<th scope="col">Returns each second</th>
+<th scope="col">LMCache MP: throughput lost</th>
+<th scope="col">LMCache MP: streams stop for a return</th>
+<th scope="col">SGLang kernel: throughput lost</th>
+<th scope="col">SGLang kernel: streams stop for a return</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>0.7</td><td>2% / 2%</td><td>17 / 29 ms</td><td>3% / 5%</td><td>28 / 68 ms</td></tr>
+<tr><td>1.4</td><td>3% / 5%</td><td>17 / 28 ms</td><td>5% / 11%</td><td>27 / 68 ms</td></tr>
+<tr><td>2.8 to 2.9</td><td>5% / 13%</td><td>17 / 29 ms</td><td>7% / 22%</td><td>27 / 68 ms</td></tr>
+<tr><td>5.7 to 5.8</td><td>8% / 26%</td><td>17 / 30 ms</td><td>14% / 44%</td><td>27 / 68 ms</td></tr>
+</tbody>
+</table></div>
+<p><em>Throughput lost</em> is the loss of the streams' tokens per second
+within both targets against the window without returns. <em>Streams stop
+for a return</em> is the median time around one return in which the
+streams produce no token. Each cell is one window of 20 s.</p>
+<p>A return with a fifth of the KV stopped the streams for 40 to 59% of
+the time, not for a fifth: 27 ms against 68 ms in SGLang and 17 ms
+against 29 ms with LMCache MP. So most of the stall of a small return is
+a cost of the returning request that does not shrink with its KV: the
+prefill batch of its new question and its place in the batches. The loss
+fell about 3 times, to 14% and 8% at 5.7 returns each second. It fell
+more than the stall because the answer of a small return decodes over a
+context of 2,000 tokens, not 10,000. A small return reached its first
+token after 0.04 s in SGLang and 0.11 to 0.12 s with LMCache MP, against 0.09 s
+and 0.18 to 0.21 s for a large one. No control without a restore ran for
+small returns, so the restore part of these losses is not separated.</p>
 <h3>Under a prefill load</h3>
 <p>The same test ran with a prefill-heavy load in place of the streams:
 1, 2 or 4 new prompts of 2,250 tokens arrive each second and get a
@@ -678,7 +719,8 @@ from the drive has not been measured in this test.</p>
 <p>Limits of this test: one host, one GPU, one model, one page size for
 each engine (16 tokens in vLLM, 64 in SGLang) and one window for each
 cell. Both loads are synthetic. The answer of a return has 24
-tokens; the cost of a longer answer was not measured. The control has
+tokens; the cost of a longer answer was not measured. Returns of 2,000
+tokens were measured for two methods and from host memory only. The control has
 two conversations, so two returns of one conversation can be in a batch
 together. In three control cells of SGLang at 32 streams
 the decode streams pushed a part of a conversation off the GPU, and 2 to
