@@ -178,14 +178,16 @@ must support these reads (XFS and ext4 on NVMe were used).
 usually needs root. `dmabuf-gpu` takes GPU memory. The built-in
 provider is for AMD GPUs (`build-native --gpu hip`, with the ROCm HIP,
 HSA and hiprtc libraries) and exports the memory with
-`hsa_amd_portable_export_dmabuf`. It is experimental: it builds, and
-its first run on a GPU is not yet on the
-[result page](https://knlp.io/d-paged-bench.html). Another exporter can
-be added as a header that defines `GpuMemory`; build with
-`-DDPB_GPU_PROVIDER='"header.h"'`. The GPU memory results on the result
-page come from an NVIDIA GPU through such a header, which is not part
-of this repository. The pool and the staging area share one DMA-BUF of
-less than 4094 MiB.
+`hsa_amd_portable_export_dmabuf`. It ran on one 48 GiB AMD GPU, with
+every selected byte checked in 82 cells; the
+[result page](https://knlp.io/d-paged-bench.html) gives those cells as
+the second host. With this provider `--dest gpu-via-host` builds and
+has not yet run on a GPU. Another exporter can be added as a header
+that defines `GpuMemory`; build with
+`-DDPB_GPU_PROVIDER='"header.h"'`. The GPU memory results of the
+serving host on the result page come from an NVIDIA GPU through such a
+header, which is not part of this repository. The pool and the staging
+area share one DMA-BUF of less than 4094 MiB.
 
 The three paths keep their meaning, but their costs change:
 
