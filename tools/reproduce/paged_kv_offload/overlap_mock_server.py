@@ -139,6 +139,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 self._chunk({"choices": [{"delta": {}, "finish_reason": "stop"}]})
             else:
+                # A prompt that the server has seen is in its cache, as
+                # in an engine that keeps the KV of earlier requests.
+                with st.lock:
+                    cached = prompt_tokens if text in st.seen else 0
+                    st.seen.add(text)
                 for i in range(limit):
                     time.sleep(1.0 / a.rate)
                     if a.mode == "serialized":
@@ -151,6 +156,7 @@ class Handler(BaseHTTPRequestHandler):
                             "usage": {
                                 "prompt_tokens": prompt_tokens,
                                 "completion_tokens": i + 1,
+                                "prompt_tokens_details": {"cached_tokens": cached},
                             },
                         }
                     )

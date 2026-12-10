@@ -15,8 +15,12 @@ Inference loads (--load):
            a stream starts again when its answer ends. Memory traffic
            dominates this load.
   prefill  new prompts of --prefill-words words at --level requests
-           per second, each with a short answer. No prompt repeats, so
-           each one is computed in full. Compute dominates this load.
+           per second, each with a short answer. No prompt repeats in
+           a window. --prompt-epoch keeps the prompts of one window
+           apart from those of every other window of a run: give each
+           window its own number, or an engine with a cache tier
+           serves the prompts of an earlier window from that tier and
+           does not compute them. Compute dominates this load.
 
 Restore traffic: returning conversations at --restores-per-s, or at
 --restore-gib-s of useful KV with --restore-tokens tokens each. A
@@ -78,8 +82,8 @@ def background_prompt(slot: int) -> str:
 
 
 def fresh_prompt(a, number: int) -> str:
-    """A prompt that no earlier request shares a prefix with."""
-    rng = random.Random(a.seed * 7919 + a.window_index * 104729 + number)
+    """A prompt that no request of another prompt epoch shares a prefix with."""
+    rng = random.Random(a.seed * 7919 + a.prompt_epoch * 104729 + number)
     tag = "".join(rng.choice("ABCDEFGHJKLMNPQRSTUVWXYZ") for _ in range(10))
     body = " ".join(rng.choice(WORDS) for _ in range(a.prefill_words))
     return (
@@ -437,6 +441,7 @@ def run(a):
             "prefill_scheduled": sum(1 for e in events if e[1] == "prefill"),
             "window_s": a.window,
             "window_index": a.window_index,
+            "prompt_epoch": a.prompt_epoch,
             "ttft_target_s": a.ttft_target,
             "itl_target_s": a.itl_target,
             "t_begin": t_begin,
@@ -523,6 +528,13 @@ def main() -> None:
     )
     p.add_argument("--window-index", type=int, default=0)
     p.add_argument(
+        "--prompt-epoch",
+        type=int,
+        default=None,
+        help="number that no other window of the run has; the new prompts "
+        "of the prefill load are drawn from it (default: --window-index)",
+    )
+    p.add_argument(
         "--tag",
         action="append",
         default=[],
@@ -551,6 +563,8 @@ def main() -> None:
     a = ap.parse_args()
     if a.workload == "run" and a.restore_gib_s and not a.restore_tokens:
         ap.error("--restore-gib-s needs --restore-tokens")
+    if a.workload == "run" and a.prompt_epoch is None:
+        a.prompt_epoch = a.window_index
     raise SystemExit(a.func(a))
 
 

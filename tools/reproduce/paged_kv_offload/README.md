@@ -353,6 +353,19 @@ traffic. The prefill load sends new 2,000-word prompts at a set rate,
 which is compute. A load level is the number of streams, or the
 prompts per second.
 
+A new prompt must be computed, so no prompt may repeat in a run. An
+engine with a cache tier keeps the KV of every prompt that it has
+seen, and it serves a repeated prompt from that tier much faster than
+it computes one (0.03 s against 0.14 s to the first token in our
+runs). The workload script gives every window its own prompt number
+(`--prompt-epoch` of the client) for that reason. The table checks it
+with the engine's own count: it gives the share of the tokens of the
+new prompts that came from the cache, and it marks a window above 5%
+with REUSED PROMPTS. The load of such a window is lighter than its
+level says. The table also counts the requests that missed a target by
+cause, a late first token or a gap above the target, because the two
+point to different limits of the engine.
+
 ```sh
 export PKV_ROOT=/mnt/drive-under-test/pkv PKV_CLIENT_PY=python3
 export PKV_ENV_SGLANG=$HOME/envs/sglang PKV_ENV_LMCACHE=$HOME/envs/lmcache

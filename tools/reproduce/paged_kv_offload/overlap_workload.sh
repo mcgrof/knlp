@@ -126,6 +126,10 @@ prime() {  # prime LOAD
   sleep 2
 }
 PRIMED=
+# Every measured window gets its own number for its new prompts. Without
+# it the windows share their prompts, and an engine with a cache tier
+# serves the prompts of an earlier window from that tier.
+EPOCH=0
 for load in $LOADS; do
   levels=${OVL_LEVELS_DECODE:-4 16 32}
   [ "$load" = prefill ] && levels=${OVL_LEVELS_PREFILL:-1 2 4}
@@ -148,6 +152,7 @@ for load in $LOADS; do
         label="$METHOD-$TIER-$load-l$level-r$rate-w$w"
         [ "$TRACED" = 1 ] && label="$label-traced"
         [ "$CONTROL" = normal ] || label="$label-$CONTROL"
+        EPOCH=$((EPOCH + 1))
         bgt=1024
         [ "$load" = decode ] && [ "$level" != 0 ] && [ $((16000 / level)) -lt 1024 ] && bgt=$((16000 / level))
         engine_rate=$rate
@@ -165,6 +170,7 @@ for load in $LOADS; do
         client "$label" --load "$load" --level "$level" --bg-tokens "$bgt" run \
           --restore-gib-s "$engine_rate" --restore-tokens "$RT" --first-index "$NEXT" \
           --size "$SIZE" --window "$WINDOW_S" --lead-in "$LEAD" --window-index "$w" \
+          --prompt-epoch "$EPOCH" \
           --ttft-target "$TTFT" --itl-target "$ITL" \
           --tag "method=$METHOD" --tag "tier=$TIER" --tag "offered=$rate" \
           --tag "traced=$TRACED" --tag "control=$CONTROL" \

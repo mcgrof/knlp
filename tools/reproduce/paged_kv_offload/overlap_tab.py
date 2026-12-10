@@ -16,7 +16,15 @@ count from its measured start to its measured end. For each window:
               stream) or of its scheduled arrival (new prompt). It
               meets the inter-token target when the 95th percentile of
               its gaps in the window is at most ITL; with fewer than 20
-              gaps its largest gap is used.
+              gaps its largest gap is used. The requests that missed
+              are counted by cause: first token late, and a gap above
+              the target. A request can miss both.
+  new prompts under the prefill load, the share of the prompt tokens
+              that the engine took from its cache. A new prompt must be
+              computed, so the share must be near zero. More than 5%
+              gets the mark REUSED PROMPTS: the window repeated prompts
+              of an earlier window, and its load was lighter than its
+              level says
   restores    useful KV per second that was offered, that completed,
               and that completed within TTFT of its scheduled arrival;
               and the returns that were late, still open at the end,
@@ -94,6 +102,10 @@ GIB = 2**30
 # CPU cores that processes outside the named trees may use in a window
 # before the table marks it. The trees are the engine and the harness.
 OTHER_CORES_BOUND = 0.5
+# Share of the tokens of the new prompts that the engine may take from
+# its cache before the table marks the window. Prompts that differ
+# share only the few tokens of the chat template.
+PROMPT_CACHED_BOUND = 0.05
 
 
 def read_jsonl(path):
@@ -189,11 +201,14 @@ def inference_requests(win, background):
         ttft_ok = True
         if w0 <= start <= w1:
             ttft_ok = ttft is not None and ttft <= ttft_target
-        met = ttft_ok and itl <= itl_target and not rec.get("error")
+        itl_ok = itl <= itl_target
+        met = ttft_ok and itl_ok and not rec.get("error")
         out.append(
             {
                 "tokens": tokens,
                 "met": met,
+                "ttft_ok": ttft_ok,
+                "itl_ok": itl_ok,
                 "ttft": ttft if w0 <= start <= w1 else None,
                 "itl95": itl if gaps else None,
                 "gaps": len(gaps),
@@ -257,6 +272,7 @@ def window_table(win, restores, background, spans, samples, side_path):
         "load": win["load"],
         "level": win["level"],
         "window_index": win.get("window_index"),
+        "prompt_epoch": win.get("prompt_epoch"),
         "window_s": win["window_s"],
         "ttft_target_s": win["ttft_target_s"],
         "itl_target_s": win["itl_target_s"],
@@ -270,6 +286,8 @@ def window_table(win, restores, background, spans, samples, side_path):
     row["inference_requests"] = len(reqs)
     row["inference_met"] = sum(1 for r in reqs if r["met"])
     row["attainment"] = row["inference_met"] / len(reqs) if reqs else None
+    row["inference_late_first_token"] = sum(1 for r in reqs if not r["ttft_ok"])
+    row["inference_slow_gap"] = sum(1 for r in reqs if not r["itl_ok"])
     row["inference_tok_s"] = sum(r["tokens"] for r in reqs) / span_s
     row["goodput_tok_s"] = sum(r["tokens"] for r in reqs if r["met"]) / span_s
     ttfts = [r["ttft"] for r in reqs if r["ttft"] is not None]
@@ -280,6 +298,16 @@ def window_table(win, restores, background, spans, samples, side_path):
     row["inference_itl95_median_s"] = median(itls)
     row["inference_itl95_n"] = len(itls)
     row["inference_errors"] = sum(1 for r in background if r.get("error"))
+    # New prompts must be computed. An engine that reports cached
+    # tokens for them served prompts of an earlier window again.
+    fresh = [r for r in background if r.get("load") == "prefill"]
+    fresh_tokens = sum(r.get("prompt_tokens") or 0 for r in fresh)
+    fresh_cached = [r.get("cached_tokens") for r in fresh]
+    row["prefill_cached_share"] = (
+        sum(c for c in fresh_cached if c is not None) / fresh_tokens
+        if fresh_tokens and any(c is not None for c in fresh_cached)
+        else None
+    )
 
     # Restores through the engine.
     kv = win.get("kv_bytes") or 0
@@ -580,7 +608,9 @@ def text_row(row):
     line = (
         f"{row['label']:30s} {row['load']} level {row['level']:g}: "
         f"goodput {f(row['goodput_tok_s'], 1)} of {f(row['inference_tok_s'], 1)} tok/s, "
-        f"met {row['inference_met']}/{row['inference_requests']}; "
+        f"met {row['inference_met']}/{row['inference_requests']} "
+        f"(first token late {row['inference_late_first_token']}, "
+        f"gap above target {row['inference_slow_gap']}); "
         f"restore GiB/s offered {f(row['restore_offered_gib_s'], 2)} "
         f"done {f(row['restore_achieved_gib_s'], 2)} "
         f"on time {f(row['restore_on_time_gib_s'], 2)}; "
@@ -588,6 +618,11 @@ def text_row(row):
         f"late {row['restores_late']} open {row['restores_unfinished']} "
         f"rejected {row['restores_rejected']} failed {row['restores_failed']}"
     )
+    share = row.get("prefill_cached_share")
+    if share is not None:
+        line += f"\n    new prompts: {f(share, 2)} of their tokens from the cache"
+        if share > PROMPT_CACHED_BOUND:
+            line += "; REUSED PROMPTS"
     if row.get("ttft_n"):
         line += (
             f"\n    return first token {f(row['ttft_median_s'])} s (n {row['ttft_n']}) "

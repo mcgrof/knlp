@@ -335,6 +335,11 @@ class ClientTests(unittest.TestCase):
         self.assertLessEqual(more["attainment"], 0.34)
         self.assertGreater(more["inference_tok_s"], 0.0)
         self.assertLess(more["goodput_tok_s"], 0.5 * more["inference_tok_s"])
+        # The table names the cause: the holds are shorter than the
+        # first-token target, so every miss is a gap above its target.
+        missed = more["inference_requests"] - more["inference_met"]
+        self.assertEqual(more["inference_slow_gap"], missed)
+        self.assertEqual(more["inference_late_first_token"], 0)
 
     def test_side_load_fills_the_restore_columns(self):
         b = Bench(self, "overlap")
@@ -361,6 +366,83 @@ class ClientTests(unittest.TestCase):
         self.assertGreater(row["restores_unfinished"], 0)
         self.assertIn("side.restore", row["spans"])
         self.assertEqual(row["attainment"], 1.0)
+
+
+class PromptTests(unittest.TestCase):
+    """New prompts of the prefill load must not repeat in a run."""
+
+    def test_windows_with_their_own_number_share_no_prompt(self):
+        bench = Bench(self, "overlap")
+        for epoch in ("1", "2"):
+            done = bench.client(
+                f"own-{epoch}", *RUN, "--prompt-epoch", epoch, level="4", load="prefill"
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+        done, rows, _ = bench.table()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for label in ("own-1", "own-2"):
+            self.assertGreater(rows[label]["inference_requests"], 0)
+            self.assertEqual(rows[label]["prefill_cached_share"], 0)
+        self.assertNotIn("REUSED PROMPTS", done.stdout)
+
+    def test_a_window_that_repeats_prompts_gets_the_mark(self):
+        bench = Bench(self, "overlap")
+        for label in ("first", "again"):
+            done = bench.client(
+                label, *RUN, "--prompt-epoch", "7", level="4", load="prefill"
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+        done, rows, _ = bench.table()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(rows["first"]["prefill_cached_share"], 0)
+        self.assertEqual(rows["again"]["prefill_cached_share"], 1)
+        self.assertEqual(done.stdout.count("REUSED PROMPTS"), 1)
+
+    def test_the_workload_script_gives_each_window_new_prompts(self):
+        # Two levels and two rates: the window of the higher level
+        # follows the one of the lower level, whose prompts the server
+        # still holds. With shared prompt numbers half of its prompts
+        # would come from the cache.
+        bench = Bench(self, "overlap")
+        env = dict(
+            os.environ,
+            PKV_CLIENT_PY=sys.executable,
+            PKV_BASE=bench.base,
+            PKV_MODEL_NAME="mock",
+            PKV_SERVER_PID=str(os.getpid()),
+            PKV_METRICS_URLS="",
+            OVL_METHOD="mock",
+            OVL_LOADS="prefill",
+            OVL_LEVELS_PREFILL="2 4",
+            OVL_RATES="0 0.2",
+            OVL_WINDOWS="2",
+            OVL_WINDOW_S="2",
+            OVL_LEAD_S="1",
+            OVL_SESSIONS="5",
+            OVL_SIZE="small",
+            OVL_IDLE="0",
+        )
+        done = subprocess.run(
+            ["bash", str(HERE / "overlap_workload.sh"), str(bench.dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        status = (bench.dir / "workload-status.txt").read_text()
+        self.assertEqual(done.returncode, 0, done.stderr + status)
+        rows = [
+            r
+            for r in json.loads((bench.dir / "overlap.json").read_text())
+            if r["load"] == "prefill" and r["level"]
+        ]
+        self.assertEqual(len(rows), 8)
+        epochs = [r["prompt_epoch"] for r in rows]
+        self.assertEqual(len(set(epochs)), 8, epochs)
+        for r in rows:
+            self.assertGreater(r["inference_requests"], 0, r["label"])
+            self.assertEqual(r["prefill_cached_share"], 0, r["label"])
+        self.assertNotIn("REUSED PROMPTS", (bench.dir / "overlap.txt").read_text())
 
 
 class WorkloadTests(unittest.TestCase):
