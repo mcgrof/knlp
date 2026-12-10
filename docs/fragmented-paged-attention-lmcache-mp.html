@@ -615,7 +615,8 @@ engine with time to spare serves the returns in that time. The decode
 streams above have no such time.</p>
 <p>At 4 prompts each second every method held 8,992 to 9,000 tokens/s
 without returns, with every prompt within the targets, in three windows.
-With returns at 8 GiB/s no method sustained that load:</p>
+With returns at 8 GiB/s no method kept that load within both targets,
+and one method kept every first token in time:</p>
 <div class="scroll"><table>
 <caption>4 new prompts each second while conversations return from host memory at 8 GiB/s (5.8 returns each second); three windows of 20 s for each method</caption>
 <thead>
@@ -638,13 +639,15 @@ With returns at 8 GiB/s no method sustained that load:</p>
 <p>A first token is late after 1.0 s. A prompt is also outside the
 targets when one gap between two tokens of its answer is longer than
 0.1 s. The three ranges do not overlap, so the order holds for this
-cell: LMCache MP kept most and SGLang's direct backend least. The
-methods fail in different ways. With LMCache MP no first token was
-late. Its 23 to 26 missed prompts each had a gap in the answer above
-the target; the largest gap of such a prompt was 0.12 s at the median.
-With SGLang the prompts and the returns waited in the queue. More than
-half of the missed prompts had a late first token with the kernel
-backend, and more than four fifths with the direct backend.</p>
+cell: LMCache MP kept most and SGLang's direct backend least.</p>
+<p>The methods fail in different ways. With LMCache MP no first token
+was late. By the first-token target alone it sustained this load: all
+80 prompts of each window had their first token in time, 8,879 to 8,886
+tokens/s, and every return was on time. Its 23 to 26 missed prompts
+each had a gap in the answer above the target; the largest gap of such
+a prompt was 0.12 s at the median. With SGLang the prompts and the
+returns waited in the queue. The kernel backend had 47 to 54 of 80
+first tokens in time, and the direct backend 15 to 23 of 76.</p>
 <p>In these windows 3 requests ran at a time, at the median, in each
 engine. The median use of the GPU KV pool was 79% in vLLM and 82 to 87%
 in SGLang. SGLang's queue grew to the end of each window, to 12 or 13
