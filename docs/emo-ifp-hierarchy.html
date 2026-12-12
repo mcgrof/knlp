@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two-GPU hierarchical routing for EMO | knlp</title>
+<meta name="description" content="Compare routed weights and prompt load when two GPUs specialize in five domains. Explore the architecture and proposed vLLM serving tests.">
+<link rel="canonical" href="https://knlp.io/emo-ifp-hierarchy.html">
+<link rel="stylesheet" href="assets/knlp.css">
+<link rel="stylesheet" href="assets/emo-ifp.css">
+<script src="assets/emo-ifp.js" defer></script>
+<link rel="stylesheet" href="assets/emo-hierarchy.css">
+<script src="assets/emo-hierarchy.js" defer></script>
+</head>
+<body class="site-page emo-page placement" data-emo-page="hierarchy">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav"><a class="site-brand" href="index.html" aria-label="knlp home">knlp</a><nav class="site-nav-links" aria-label="Main navigation"><a href="index.html#research">AI R&amp;D</a><a href="emo-ifp.html">EMO–IFP</a><a href="emo-ifp-reproduce.html#sources">Sources</a></nav></header>
+<main id="main" class="site-wrap">
+<header class="emo-hero">
+  <div class="emo-kicker">EMO–IFP / Next experiment · Offline replay</div>
+  <h1>Five domains, two GPUs.</h1>
+  <p class="emo-lede">Specializing two workers could cut routed weight memory by <strong>32.7%</strong> compared with two replicas. The risk is a longer queue on one GPU while the other sits idle. We still need to measure that tradeoff.</p>
+</header>
+<nav class="emo-route" aria-label="EMO–IFP studies"><a href="emo-ifp.html">Overview</a><a href="emo-ifp-pools.html">Pool quality</a><a href="emo-ifp-storage.html">NVMe storage</a><a href="emo-ifp-arrivals.html">Arrival latency</a><a href="emo-ifp-batching.html">Batching</a><a href="emo-ifp-per-prompt.html">Per-prompt sets</a><a href="emo-ifp-mixed-batches.html">Mixed-batch routing</a><a href="emo-ifp-hierarchy.html" aria-current="page">Two GPUs</a><a href="emo-ifp-reproduce.html">Reproduce</a></nav>
+<section class="emo-section" id="architecture">
+  <figure class="route-map" aria-labelledby="diagram-heading">
+    <header>
+      <h2 id="diagram-heading">Follow one request</h2>
+      <div class="switch" role="group" aria-label="Compare resident weights" hidden>
+        <button type="button" data-mode="split" aria-pressed="true">Specialize</button>
+        <button type="button" data-mode="mirror" aria-pressed="false">Replicate</button>
+      </div>
+    </header>
+    <div class="node"><b>1 · Pick a worker before prefill</b>
+      <small>Predict the domain from the prompt. Send the whole request to its assigned GPU.</small></div>
+    <svg class="branch" viewBox="0 0 1000 38" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M500 0V14H245Q245 14 245 22V34 M500 14H755V34" fill="none" stroke="#7391aa" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      <path d="M237 28H253L245 38Z" fill="#65dfc8"/><path d="M747 28H763L755 38Z" fill="#9fbaff"/>
+    </svg>
+    <div class="pair">
+      <div class="worker" data-experts="851">
+        <b>GPU A</b><small class="domains">ARC science, health, psychology</small>
+        <div class="weights" aria-hidden="true"><span style="--amount:73.36%"></span></div>
+        <strong>10.71 GB</strong><small class="count">851 routed experts</small>
+        <ol><li>2 · Choose 24 + 8 per layer</li><li>3 · Run 7 + 1 per token</li><li>Keep KV on A</li></ol>
+      </div>
+      <div class="worker" data-experts="711">
+        <b>GPU B</b><small class="domains">History, politics</small>
+        <div class="weights" aria-hidden="true"><span style="--amount:61.29%"></span></div>
+        <strong>8.95 GB</strong><small class="count">711 routed experts</small>
+        <ol><li>2 · Choose 24 + 8 per layer</li><li>3 · Run 7 + 1 per token</li><li>Keep KV on B</li></ol>
+      </div>
+    </div>
+    <p class="summary" aria-live="polite">19.65 GB across both GPUs · 32.7% fewer routed weight bytes</p>
+    <figcaption>In this control the requests stay put. Only the weights in memory change. Two replicas each hold 14.60 GB of routed weights. The bars share that scale. Totals use unrounded bytes and exclude shared layers, the key/value (KV) cache and workspace.</figcaption>
+  </figure>
+  <h3>Three decisions at different times</h3>
+  <p><strong>Request.</strong> An embedding classifier predicts a pool. The worker stores the union of its pools, so an expert used by two domains occupies one slot on that GPU.</p>
+  <p><strong>Prompt.</strong> Start with 32 fixed candidates per layer. Then test keeping the domain’s 24 highest-ranked experts and adding eight from that worker’s group using the unpadded prompt. Freeze the resulting set through generation.</p>
+  <p><strong>Token.</strong> EMO’s gate selects seven of the 32 candidates. One separate shared expert always runs. The 24 resident candidates do not all run. The request and its KV cache stay on the same worker.</p>
+</section>
+<section class="emo-section" id="traffic">
+  <div class="emo-kicker">Offline replay · 640 requests</div>
+  <h2>GPU B gets fewer requests but more text</h2>
+  <p>Long history prompts reverse the balance. Counting requests alone can hide prefill work. The two bars describe demand before batching. They cannot predict service time.</p>
+  <figure class="figure compare" aria-label="Request and input token load by worker">
+    <div class="load-head"><strong>Requests</strong><span>640 total</span></div>
+    <div class="bar"><span style="width:57.5%">A · 368</span><span>B · 272</span></div>
+    <div class="load-head"><strong>Prompt tokens</strong><span>264,049 total</span></div>
+    <div class="bar"><span style="width:38.38%">A · 101,338</span><span>B · 162,711</span></div>
+    <figcaption>The classifier matched the labeled pool 505 times. In 576 cases the predicted and labeled pools lived on the same worker. The second number counts 71 within-worker mistakes as matches. Neither count measures answer quality.</figcaption>
+  </figure>
+  <details class="emo-evidence"><summary>How we chose the split</summary>
+    <div class="emo-evidence-body"><p>We enumerated all 15 ways to divide five pools into two nonempty groups. Each pool provides 32 routed expert IDs in each of 16 layers. Count each distinct pair of layer and expert ID once per GPU. Minimize the larger count, then the total. A and B need at most 57 and 48 routed experts in any layer.</p>
+    <p>Each BF16 expert has three 2,048 × 1,024 matrices, or 12 MiB. The two workers hold 1,562 copies between them. Replicating the 1,160 distinct pairs twice takes 2,320 copies. Five separate domain workers would take 2,560. A different traffic mix or different worker speeds could favor another split.</p></div>
+  </details>
+</section>
+<section class="emo-section" id="tests">
+  <div class="emo-kicker">Planned tests · No two-GPU timing yet</div>
+  <h2>Can placement beat a good scheduler?</h2>
+  <p>The strongest <a href="emo-ifp-batching.html#batching-length-match">single-GPU baseline</a> grouped prompts by length. It served 10.1–11.1 requests per second at saturation with 16 output tokens. That advantage shrank for longer answers.</p>
+  <ol class="checks">
+    <li><strong>Check the outputs.</strong> Compare both weight layouts on the same worker with the same complete prompts, batches and masks. Stop on missing requests or changed token IDs.</li>
+    <li><strong>Measure the queue.</strong> Compare two replicas with length matching, then domain grouping, then specialized workers. Swap the assignments and repeat with uneven traffic and sudden topic changes.</li>
+    <li><strong>Check selection.</strong> Compare labeled, predicted and prompt-adapted pools on new questions. Score long answers independently. Charge the selector and all retries to the request.</li>
+    <li><strong>Test serving.</strong> Compare direct dispatch with vLLM Semantic Router. Verify the worker, expert mask and cache identity through prefill, reordering, cancellation and retries. Disable prefix reuse until isolation passes.</li>
+  </ol>
+  <div class="emo-callout"><p><strong>Decision metric</strong> · Count correct requests per GPU-second at the same 99th-percentile latency limit. Report accuracy, time to first token, peak memory and weight transfers separately. A smaller weight set alone says nothing about throughput.</p></div>
+  <h3>Why these tests</h3>
+  <p><a href="https://allenai.org/papers/emo">EMO</a> describes domain specialization in sections 5.3 and 6. <a href="https://machinelearning.apple.com/research/introducing-third-generation-of-apple-foundation-models">Apple’s AFM 3</a> motivates longer-lived routing decisions. Our design keeps EMO’s token gate and tests whether domain placement adds value.</p>
+  <p><a href="https://github.com/mcgrof/knlp/blob/main/scripts/emo_ifp/HIERARCHY.md">Run the planner, worker replay and routing checks</a></p>
+</section>
+<nav class="emo-next" aria-label="Continue reading"><a href="emo-ifp-mixed-batches.html">Mixed-batch routing</a><a href="emo-ifp-reproduce.html">Reproduce the studies</a></nav>
+</main>
+<footer class="site-wrap emo-footer"><p>knlp · EMO–IFP research · December 12, 2026 · Offline placement and proposed experiments</p></footer>
+</body>
+</html>
