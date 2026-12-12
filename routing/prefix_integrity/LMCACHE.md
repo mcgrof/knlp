@@ -223,3 +223,11 @@ The replay compares every layer's disjoint GPU pages with a packed
 gather, then compares selected KV, continuation KV and all suffix logits
 with fresh selection by KVPress. The script owns its pages and does
 not enable a serving policy.
+
+## Live dense restore with a private K-norm selection
+
+The [worker experiment](https://github.com/mcgrof/LMCache/pull/1) uses a dedicated dense producer, an isolated MP service and a read-only vLLM consumer. With a shared 256-token prefix and two distinct 254-token suffixes, the consumer kept 136 positions per head. A worker acknowledgment after the CUDA fence publishes the disjoint destination pages only when the original request generation still owns its source allocation.
+
+On an RTX 4090, both engines used Qwen2.5-0.5B-Instruct at revision `7ae557604adf67be50417f59c2c2f167def9a775`, batch-invariant BF16, eager FlashAttention 2, synchronous scheduling and 256-token prefill steps. Four warm and four L1-evicted comparisons matched fresh selection for every selected layer, continuation KV, both full next-token logit vectors and generated tokens. The filesystem-backed trials each retrieved 256 tokens and produced a process-accounted 3 MiB storage read. The provider's underlying device remained opaque.
+
+The whole-prompt fresh control gave a different suffix KV in 23 layers despite a byte-exact dense prefix. Preserve prefill partitioning when reproducing this result. The fixed-fixture worker route and the [policy PR](https://github.com/LMCache/LMCache/pull/7419) have separate review scopes.
