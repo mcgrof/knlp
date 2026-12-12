@@ -195,3 +195,31 @@ whole server. A second client or a delayed completion can change the
 attribution. Require positive dense controls to establish counter
 coverage. Absent series contribute zero and cannot establish isolation
 on their own.
+
+## Reproduce the Qwen CUDA page-copy comparison
+
+Use a separate CUDA environment with Transformers 5.2.0, KVPress revision
+`0c911702741198df6f5120efe9b4302b6969d849`, and the common native extension
+built for the LMCache fork at `695b684f9aff1abcaeaf47ee0554fcad79bccf44`.
+The RTX 4090 replay used Python 3.11 and Torch 2.8.0.dev20250319+cu128.
+Set `MODEL` to the local Qwen2.5-0.5B-Instruct snapshot directory for
+revision `7ae557604adf67be50417f59c2c2f167def9a775`. The weight file
+`model.safetensors` has SHA-256
+`fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe`.
+
+Run from a neutral directory with absolute paths to both checkouts.
+The script loads local weights, uses a temporary dense snapshot and
+prints JSON when every comparison passes.
+
+```sh
+for dtype in float32 bfloat16; do
+    PYTHONPATH="$LMCACHE" HF_HUB_OFFLINE=1 python \
+        "$KNLP/routing/prefix_integrity/knorm_cuda_replay.py" \
+        "$MODEL" --dtype "$dtype" > "knorm-$dtype.json" || exit 1
+done
+```
+
+The replay compares every layer's disjoint GPU pages with a packed
+gather, then compares selected KV, continuation KV and all suffix logits
+with fresh selection by KVPress. The script owns its pages and does
+not enable a serving policy.
