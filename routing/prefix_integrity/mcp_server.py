@@ -149,6 +149,15 @@ def create_server(service):
         """Read a saved run, its provenance, limits, and artifact references."""
         return service.get_evidence(run_id)
 
+    @server.tool(annotations=read, structured_output=True)
+    async def get_lmcache_policy(model: str, run_ids: list[str]) -> dict[str, Any]:
+        """Return a JSON selector report for 1-32 completed integrity tests.
+
+        Model names the target deployment. This tool does not certify the
+        model, write files, approve restoration, or change the running engine.
+        """
+        return await evaluator.run(service.lmcache_policy, model, run_ids)
+
     @server.resource("pia://runs/{run_id}/{name}")
     def read_artifact(run_id: str, name: str) -> str:
         """Read a registered run artifact after checking its recorded digest."""

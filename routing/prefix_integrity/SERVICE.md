@@ -85,6 +85,7 @@ separate deployment work and validation.
 | `test_prefix_integrity` | Replay queries and repetitions through the independent evaluator. |
 | `compare_algorithms` | Evaluate methods using one fixture and explicit budgets. |
 | `get_evidence` | Retrieve saved metadata and artifact references after restart. |
+| `get_lmcache_policy` | Return a read-only JSON report for a target model and 1–32 selector test IDs. |
 
 Artifact references use `pia://runs/{run_id}/{name}`. MCP resource readers
 check saved digests before returning JSON. Large per-query and block details
@@ -92,7 +93,10 @@ stay in artifacts rather than every tool response. Input snapshots are also
 available at `pia://runs/{run_id}/fixture/{name}`.
 
 The JSON CLI has `list`, `describe`, `list-fixtures`, `run`, `test`, `compare`
-and `evidence` subcommands. A completed scientific FAIL returns exit code
+and `evidence` subcommands. Use
+[`export-lmcache`](LMCACHE.md) for the same policy export as MCP. The
+model name identifies the target deployment. Export never installs the
+report or enables sharing. A completed scientific FAIL returns exit code
 zero; inspect the result's `status` and `classification`. Execution errors and
 timeouts return nonzero. UNSUPPORTED is distinct from a passing evaluation.
 

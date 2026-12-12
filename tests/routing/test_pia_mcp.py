@@ -96,6 +96,7 @@ def test_stdio_tools_and_restart_readback(tmp_path):
                     "test_prefix_integrity",
                     "compare_algorithms",
                     "get_evidence",
+                    "get_lmcache_policy",
                 }
                 assert {tool.name for tool in listing.tools} == expected
                 for tool in listing.tools:
@@ -131,6 +132,15 @@ def test_stdio_tools_and_restart_readback(tmp_path):
                 report = tested.structuredContent
                 assert report["execution_status"] == "COMPLETED"
                 assert report["result"]["status"] == "PASS"
+                exported = await session.call_tool(
+                    "get_lmcache_policy",
+                    {"model": "test-model", "run_ids": [report["run_id"]]},
+                )
+                assert not exported.isError
+                policy = exported.structuredContent
+                assert policy["schema"] == "lmcache.pia.v1"
+                assert policy["rules"][0]["algorithm"] == "extension_full"
+                assert policy["rules"][0]["run_id"] == report["run_id"]
                 compared = await session.call_tool(
                     "compare_algorithms",
                     {

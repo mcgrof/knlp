@@ -38,6 +38,11 @@ def main(argv=None) -> int:
     )
     compare.add_argument("--configs-json", default="{}")
     compare.add_argument("--repeats", type=int, default=3)
+    export = sub.add_parser("export-lmcache", help="print a local PIA selector policy")
+    export.add_argument("--model", required=True, help="target deployment model ID")
+    export.add_argument(
+        "--run-id", required=True, action="append", help="repeat for each rule"
+    )
     evidence = sub.add_parser("evidence")
     evidence.add_argument("--run-id", required=True)
     args = parser.parse_args(argv)
@@ -60,6 +65,8 @@ def main(argv=None) -> int:
                 result = {"fixtures": service.list_fixtures()}
             elif args.command == "describe":
                 result = service.describe_algorithm(args.algorithm)
+            elif args.command == "export-lmcache":
+                result = service.lmcache_policy(args.model, args.run_id)
             elif args.command == "evidence":
                 result = service.get_evidence(args.run_id)
             elif args.command == "compare":

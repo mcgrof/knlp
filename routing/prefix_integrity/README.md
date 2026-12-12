@@ -28,6 +28,12 @@ distinguish synthetic controls, design emulations and actual implementations.
 The service does not turn the existing emulations into paper reproductions or
 launch model-quality evaluations.
 
+## Private branches for LMCache
+
+[Reproduce a two-request failure](LMCACHE.md) using real CPU KV tensors,
+then export a versioned selector report through the CLI or MCP service.
+The reference replay also runs without LMCache.
+
 ## What it measures
 
 The harness runs a candidate algorithm against a cartridge in one of three

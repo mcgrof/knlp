@@ -550,6 +550,83 @@ class PIAService:
             self._artifact_bytes(path, artifact)
         return record
 
+    def lmcache_policy(self, model: str, run_ids: list[str]) -> dict:
+        """Export reviewed selector observations. This never grants writes or deploys.
+
+        The model is a deployment target supplied by the caller. The CPU
+        fixture may be synthetic and does not qualify that model.
+        """
+        if not isinstance(model, str) or not model.strip() or len(model) > 512:
+            raise ValueError("expected a model identifier (1-512 characters)")
+        if not isinstance(run_ids, list) or not 1 <= len(run_ids) <= 32:
+            raise ValueError("supply 1-32 completed integrity run IDs")
+        rules = {}
+        for run_id in run_ids:
+            evidence = self.get_evidence(run_id)
+            if (
+                evidence["operation"] != "test_prefix_integrity"
+                or evidence["execution_status"] != "COMPLETED"
+                or evidence["repeats"] < 2
+            ):
+                raise ValueError("expected a completed, repeated integrity test")
+            entry = evidence["algorithm"]
+            name = entry["id"]
+            if (
+                entry["mode"] != "selector"
+                or entry["object_role"] == "continuation_state"
+            ):
+                raise ValueError(
+                    "only prefix and working-set selector tests are supported"
+                )
+            if (
+                entry != self.registry.describe(name)
+                or digest(entry) != evidence["algorithm_registration_sha256"]
+                or entry["source_file_sha256"] != evidence["factory_source_sha256"]
+            ):
+                raise ValueError(
+                    "adapter registration differs from the evaluated source"
+                )
+            config = self.registry.configuration(name, evidence["config"])
+            if digest(config) != evidence["config_sha256"] or "budget_k" in config:
+                raise ValueError("invalid config identity or reserved budget_k field")
+            result = self.read_artifact(run_id, "result.json")
+            budget = evidence["budget_k"]
+            if result["metrics"]["budget_k"] != budget or type(budget) is not int:
+                raise ValueError("saved result and evidence budget disagree")
+            if any(
+                result[k] != evidence["result"][k] for k in ("status", "classification")
+            ):
+                raise ValueError("saved result and evidence verdict disagree")
+            config_hash = digest({**config, "budget_k": budget})
+            key = name, config_hash
+            if key in rules:
+                raise ValueError("duplicate algorithm and request configuration")
+            rules[key] = {
+                "algorithm": name,
+                "adapter_version": entry["version"],
+                "registration_sha256": digest(entry),
+                "config_sha256": config_hash,
+                "budget_k": budget,
+                "run_id": run_id,
+                "result_sha256": next(
+                    a["sha256"]
+                    for a in evidence["artifacts"]
+                    if a["name"] == "result.json"
+                ),
+                "evidence_kind": entry["evidence_kind"],
+                "status": result["status"],
+                "classification": result["classification"],
+                "repeatable": (
+                    result["observation_granularity"] == "token_positions"
+                    and result["metrics"]["same_query_artifact_count"] == 1
+                ),
+            }
+        return {
+            "schema": "lmcache.pia.v1",
+            "model": model,
+            "rules": [rules[key] for key in sorted(rules)],
+        }
+
     def _artifact_bytes(self, run_path, artifact):
         name = artifact["name"]
         if (
