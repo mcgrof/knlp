@@ -177,3 +177,21 @@ via `--settle` is only a scheduling aid. A miss, a skipped plugin and a
 successful restore can all produce identical outputs. The probe therefore
 always reports `cache_hit_verified: false`. Record worker execution, full
 logits, continuation KV and physical device reads separately.
+
+For a dense-hit control, add `--warm-control`. Each order adds a dense
+seed and a dense recheck in a separate namespace. With two endpoints,
+both dense writers run on the primary and both dense hits run on the
+alternate. The probe compares fresh with fresh and warm with warm at
+zero tolerance. It also reports the fresh-to-warm difference. On a CPU
+Qwen2.5-0.5B-Instruct run, dense reuse changed chosen-token log
+probabilities by up to 4.77e-6 with the guard enabled and disabled.
+Verify completed transfers separately for both warm requests.
+
+Use `--mp-metrics-port PORT` with the HTTP port of a dedicated local MP
+server and the prometheus-client parser installed. Run one probe at a
+time. Each response includes changes in lookup, completed store and
+completed retrieve counters across that request. The counters cover the
+whole server. A second client or a delayed completion can change the
+attribution. Require positive dense controls to establish counter
+coverage. Absent series contribute zero and cannot establish isolation
+on their own.
