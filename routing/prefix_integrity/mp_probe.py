@@ -40,12 +40,20 @@ def _jobs(args):
     for first, second in ("AB", "BA"):
         shared = uuid.uuid4().hex
         cold = uuid.uuid4().hex
+        warm_controls = []
+        if args.warm_control:
+            control = uuid.uuid4().hex
+            warm_controls = [
+                ("dense_seed", "D", control, primary),
+                ("dense_warm", "D", control, secondary),
+            ]
         for role, query, namespace, port in (
+            *warm_controls,
             ("fresh", second, cold, secondary),
             ("producer", "D", shared, primary),
             ("first", first, shared, primary),
             ("second", second, shared, secondary),
-            ("dense_recheck", "D", shared, primary),
+            ("dense_recheck", "D", shared, secondary if args.warm_control else primary),
         ):
             tags = {"lmcache.tag.pia_trial": namespace}
             if query != "D":
@@ -69,7 +77,11 @@ def _jobs(args):
                 "request_id": payload["request_id"],
                 "port": port,
                 "query": query,
-                "namespace": "cold" if namespace == cold else "shared",
+                "namespace": {
+                    "dense_seed": "control",
+                    "dense_warm": "control",
+                    "fresh": "cold",
+                }.get(role, "shared"),
                 "prefix_tokens": len(prefix),
                 "prompt_sha256": _digest(payload["prompt"]),
             }
@@ -108,6 +120,34 @@ def _complete(port, payload):
         "tokens_sha256": _digest(ids),
         "token_logprobs": scores,
     }
+
+
+def _mp_counts(port):
+    """Sum completed operations across labels without retaining their values."""
+    from prometheus_client.parser import text_string_to_metric_families
+
+    names = {
+        "lmcache_mp_lookups_requests_total",
+        "lmcache_mp_num_finished_retrieves_total",
+        "lmcache_mp_num_finished_stores_total",
+    }
+    counts = dict.fromkeys(sorted(names), 0)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request("GET", "/metrics")
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError("MP metrics unavailable")
+        raw = response.read(8 * 1024 * 1024 + 1)
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("MP metrics exceed size limit")
+        for family in text_string_to_metric_families(raw.decode()):
+            for sample in family.samples:
+                if sample.name in names:
+                    counts[sample.name] += sample.value
+    finally:
+        connection.close()
+    return counts
 
 
 def _compare(reference, after):
@@ -152,9 +192,20 @@ def main(argv=None):
     parser.add_argument(
         "--execute", action="store_true", help="POST to local lab server(s)"
     )
+    parser.add_argument(
+        "--warm-control",
+        action="store_true",
+        help="Compare dense hits against a separate dense hit and report fresh-to-warm drift",
+    )
+    parser.add_argument(
+        "--mp-metrics-port",
+        type=int,
+        help="Record counter changes on a dedicated local MP service",
+    )
     args = parser.parse_args(argv)
     if any(
-        p is not None and not 1 <= p <= 65535 for p in (args.port, args.alternate_port)
+        p is not None and not 1 <= p <= 65535
+        for p in (args.port, args.alternate_port, args.mp_metrics_port)
     ):
         parser.error("invalid port")
     if not 1 <= args.chunk_size <= 16384 or not 0 <= args.settle <= 300:
@@ -170,12 +221,25 @@ def main(argv=None):
         "requests": requests,
         "comparisons": comparisons,
     }
+    if args.warm_control:
+        controls["dense_recheck"] = "dense_warm"
+        controls["producer"] = "dense_seed"
+        report["fresh_to_warm"] = []
     for record, payload in _jobs(args):
         requests.append(record)
         if not args.execute:
             continue
         try:
+            if args.mp_metrics_port:
+                before = _mp_counts(args.mp_metrics_port)
             record.update(_complete(record["port"], payload))
+            if args.mp_metrics_port:
+                after = _mp_counts(args.mp_metrics_port)
+                record["mp_delta"] = {
+                    name: after[name] - value for name, value in before.items()
+                }
+                if any(value < 0 for value in record["mp_delta"].values()):
+                    raise ValueError("MP counter reset during probe")
         except (
             OSError,
             http.client.HTTPException,
@@ -186,10 +250,12 @@ def main(argv=None):
             report.update(status="ERROR", error_type=type(exc).__name__)
             print(json.dumps(report, indent=2))
             return 2
-        if record["role"] == "producer":
+        if record["role"] in ("producer", "dense_seed"):
             time.sleep(args.settle)
         role = record["role"]
         observed[role] = record
+        if args.warm_control and role == "dense_warm":
+            report["fresh_to_warm"].append(_compare(observed["dense_seed"], record))
         if role in controls:
             comparisons.append(_compare(observed[controls[role]], record))
     if args.execute:
