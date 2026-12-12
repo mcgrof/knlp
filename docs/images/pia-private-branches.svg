@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 478" width="680" height="478" role="img" aria-labelledby="title desc">
+<title id="title">One dense prefix, two private selections</title>
+<desc id="desc">Sixteen shared blocks feed two branches. A keeps blocks 2 and 11, B instead keeps 1 and 4. Six other blocks overlap. Neither branch writes back.</desc>
+<defs>
+  <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#223b34"/><stop offset="1" stop-color="#12201e"/></linearGradient>
+  <pattern id="dot" width="19" height="19" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#89ba9a" opacity=".13"/></pattern>
+  <marker id="tip" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#97baaa" stroke-width="1.3"/></marker>
+  <style>text{font:500 18px system-ui,sans-serif;fill:#e9f3ec}.label{font:600 14px monospace;letter-spacing:1.7px;fill:#b6c9c0}.big{font-size:24px;font-weight:620}.num{font:bold 15px monospace;fill:#14241d}.a{fill:#c3f3bd}.b{fill:#98d9ee}</style>
+</defs>
+<rect width="680" height="478" rx="22" fill="url(#bg)"/>
+<rect width="680" height="478" rx="22" fill="url(#dot)"/>
+<rect x="24" y="24" width="632" height="148" rx="15" fill="#13241f" stroke="#557968"/>
+<g fill="none" stroke="#bdd7ca" stroke-width="2" transform="translate(48 47)">
+ <rect y="9" width="19" height="15" rx="3"/><path d="M4 9V6a5.5 5.5 0 0 1 11 0v3"/>
+</g>
+<text class="big" x="81" y="68">Dense prefix</text>
+<text class="label" x="630" y="65" text-anchor="end">64 TOKENS</text>
+<rect x="48" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="62.5" y="115">0</text>
+<rect x="85" y="91" width="29" height="37" rx="5" fill="#98d9ee"/><text class="num" text-anchor="middle" x="99.5" y="115">1</text>
+<rect x="122" y="91" width="29" height="37" rx="5" fill="#c3f3bd"/><text class="num" text-anchor="middle" x="136.5" y="115">2</text>
+<rect x="159" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="173.5" y="115">3</text>
+<rect x="196" y="91" width="29" height="37" rx="5" fill="#98d9ee"/><text class="num" text-anchor="middle" x="210.5" y="115">4</text>
+<rect x="233" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="247.5" y="115">5</text>
+<rect x="270" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="284.5" y="115">6</text>
+<rect x="307" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="321.5" y="115">7</text>
+<rect x="344" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="358.5" y="115">8</text>
+<rect x="381" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="395.5" y="115">9</text>
+<rect x="418" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="432.5" y="115">10</text>
+<rect x="455" y="91" width="29" height="37" rx="5" fill="#c3f3bd"/><text class="num" text-anchor="middle" x="469.5" y="115">11</text>
+<rect x="492" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="506.5" y="115">12</text>
+<rect x="529" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="543.5" y="115">13</text>
+<rect x="566" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="580.5" y="115">14</text>
+<rect x="603" y="91" width="29" height="37" rx="5" fill="#b5c9be"/><text class="num" text-anchor="middle" x="617.5" y="115">15</text>
+<text x="340" y="154" text-anchor="middle" style="font-size:16px;fill:#b4cbc0">16 blocks · 4 tokens each</text>
+<g stroke="#97baaa" fill="none" stroke-width="2.2">
+<path d="M340 173V205H176Q166 205 166 215V240" marker-end="url(#tip)"/>
+<path d="M340 205H504Q514 205 514 215V240" marker-end="url(#tip)"/>
+</g>
+<rect x="255" y="188" width="170" height="34" rx="17" fill="#355445"/>
+<text x="340" y="210" text-anchor="middle" style="font-size:16px">Read only</text>
+<g transform="translate(24 250)">
+<rect width="306" height="151" rx="15" stroke="#54885e" fill="#12221f"/>
+<text class="label a" x="21" y="33">REQUEST A</text>
+<text class="big" x="21" y="67">Private KV</text>
+<rect x="21" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="34" text-anchor="middle" y="112">0</text>
+<rect x="55" y="89" width="26" height="36" rx="4" fill="#c3f3bd"/><text class="num" x="68" text-anchor="middle" y="112">2</text>
+<rect x="89" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="102" text-anchor="middle" y="112">6</text>
+<rect x="123" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="136" text-anchor="middle" y="112">8</text>
+<rect x="157" y="89" width="26" height="36" rx="4" fill="#c3f3bd"/><text class="num" x="170" text-anchor="middle" y="112">11</text>
+<rect x="191" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="204" text-anchor="middle" y="112">12</text>
+<rect x="225" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="238" text-anchor="middle" y="112">14</text>
+<rect x="259" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="272" text-anchor="middle" y="112">15</text>
+</g>
+<g transform="translate(350 250)">
+<rect width="306" height="151" rx="15" stroke="#49819b" fill="#12221f"/>
+<text class="label b" x="21" y="33">REQUEST B</text>
+<text class="big" x="21" y="67">Private KV</text>
+<rect x="21" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="34" text-anchor="middle" y="112">0</text>
+<rect x="55" y="89" width="26" height="36" rx="4" fill="#98d9ee"/><text class="num" x="68" text-anchor="middle" y="112">1</text>
+<rect x="89" y="89" width="26" height="36" rx="4" fill="#98d9ee"/><text class="num" x="102" text-anchor="middle" y="112">4</text>
+<rect x="123" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="136" text-anchor="middle" y="112">6</text>
+<rect x="157" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="170" text-anchor="middle" y="112">8</text>
+<rect x="191" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="204" text-anchor="middle" y="112">12</text>
+<rect x="225" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="238" text-anchor="middle" y="112">14</text>
+<rect x="259" y="89" width="26" height="36" rx="4" fill="#b5c9be"/><text class="num" x="272" text-anchor="middle" y="112">15</text>
+</g>
+<text x="340" y="445" text-anchor="middle" font-weight="550">Each branch keeps its own continuation.</text>
+</svg>

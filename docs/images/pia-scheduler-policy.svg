@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 568" width="680" height="568" role="img" aria-labelledby="title desc">
+<title id="title">How the MP scheduler uses a PIA report</title>
+<desc id="desc">The offline evaluator exports JSON. The operator reviews it. At runtime the connector routes dense requests to normal reads and writes, exact approved matches to dense reads only, and other selectors to private recomputation.</desc>
+<defs>
+  <marker id="tip" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6" fill="none" stroke="#9bb8ad" stroke-width="1.3"/></marker>
+  <style>text{fill:#e6f0eb;font:500 19px system-ui,sans-serif}.cap{font:bold 14px monospace;fill:#abc6b8;letter-spacing:1.3px}.arrow{stroke:#9bb8ad;stroke-width:2.2;fill:none;marker-end:url(#tip)}.box{fill:#1e332c;stroke:#587868}.body{fill:#b4c9bd;font-size:17px}.val{font-size:20px;font-weight:650}</style>
+</defs>
+<rect width="680" height="568" rx="22" fill="#12201e"/>
+<text class="cap" x="30" y="38">OFFLINE  /  KNLP</text>
+<g text-anchor="middle">
+<rect class="box" x="26" y="59" width="260" height="100" rx="12"/>
+<text class="val" x="156" y="100">CPU integrity test</text>
+<text class="body" x="156" y="132">CLI or MCP</text>
+<path class="arrow" d="M286 109H391"/>
+<text x="340" y="97" class="cap">JSON</text>
+<rect class="box" x="398" y="59" width="255" height="100" rx="12"/>
+<text class="val" x="525" y="100">Operator review</text>
+<text x="525" y="132" class="body">Optional digest pin</text>
+</g>
+<path stroke="#627c71" stroke-dasharray="5 6" d="M27 199H652"/>
+<rect x="440" y="178" width="170" height="40" rx="18" fill="#253b34"/>
+<text x="525" y="204" class="cap" text-anchor="middle">LOCAL FILE</text>
+<path class="arrow" d="M525 159V177M525 218V258"/>
+<text class="cap" x="30" y="235">SERVING  /  LMCACHE</text>
+<rect x="27" y="265" width="625" height="90" rx="12" fill="#273f36" stroke="#8ab49f"/>
+<g text-anchor="middle">
+<text x="340" y="302" class="val">MP scheduler checks the request</text>
+<text class="body" x="340" y="332">Algorithm · configuration · budget</text>
+<path class="arrow" d="M340 355V389H124V420"/>
+<path class="arrow" d="M340 355V420"/>
+<path class="arrow" d="M340 389H556V420"/>
+<g transform="translate(124 427)">
+<rect x="-99" width="198" height="115" rx="12" fill="#182d27" stroke="#c3f3bd" stroke-opacity=".65"/>
+<text y="30" class="cap" style="fill:#c3f3bd">DENSE</text>
+<text y="65" class="val">Read + store</text>
+<text y="93" class="body">Full history</text>
+</g>
+<g transform="translate(340 427)">
+<rect x="-99" width="198" height="115" rx="12" fill="#182d27" stroke="#98d9ee" stroke-opacity=".65"/>
+<text y="30" class="cap" style="fill:#98d9ee">PINNED MATCH</text>
+<text y="65" class="val">Read only</text>
+<text y="93" class="body">Private output</text>
+</g>
+<g transform="translate(556 427)">
+<rect x="-99" width="198" height="115" rx="12" fill="#182d27" stroke="#f4c194" stroke-opacity=".65"/>
+<text y="30" class="cap" style="fill:#f4c194">OTHER SELECTOR</text>
+<text y="65" class="val">Recompute</text>
+<text y="93" class="body">No shared I/O</text>
+</g>
+</g></svg>

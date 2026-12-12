@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111a18">
+<title>LMCache prefix integrity · One shared prefix, private selections | knlp</title>
+<meta name="description" content="See why each request needs its own KV selection. Compare two measured CPU replays and inspect the experimental knlp and LMCache integration.">
+<link rel="canonical" href="https://knlp.io/lmcache-prefix-integrity.html">
+<style>
+:root{color-scheme:dark;--bg:#101917;--panel:#16231f;--ink:#f0f5ed;--muted:#b5c6bc;--line:#344a40;--mint:#c3f3bd;--blue:#98d9ee;--peach:#ffbc9c;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.66 system-ui,-apple-system,sans-serif}
+a{color:var(--mint);text-underline-offset:4px;text-decoration-thickness:1px}a:hover{color:white}button,a{touch-action:manipulation}:focus-visible{outline:3px solid #fff3ac;outline-offset:5px}
+.skip{position:absolute;top:-100px;left:12px}.skip:focus{top:8px;padding:10px;background:var(--panel)}
+.wrap{width:min(1160px,calc(100% - 88px));margin:auto}
+header{border-bottom:1px solid var(--line)}header .wrap,nav,.brand,.links,.toggle,.rowtitle,footer{display:flex;align-items:center;gap:20px}header .wrap,footer,.rowtitle{justify-content:space-between}header .wrap{min-height:74px}.brand{gap:9px;font-size:24px;letter-spacing:-1px;font-weight:800;color:var(--ink)}nav{font-size:14px;gap:26px}nav a,.brand,.links a{text-decoration:none}nav a{color:var(--muted)}
+h1,h2,h3,p,figure{margin:0}h1,h2,h3{line-height:1.09;letter-spacing:-.05em;font-weight:630}h1{font-size:clamp(48px,5vw,70px);margin:23px 0}h2{font-size:clamp(32px,3.45vw,46px);margin:13px 0 20px}h3{font-size:21px;letter-spacing:-.025em}p{color:var(--muted)}p+p{margin-top:16px}strong{color:var(--ink);font-weight:620}.mint{color:var(--mint)}.blue{color:var(--blue)}.caps{font:600 12px/1.5 var(--mono);letter-spacing:.115em;text-transform:uppercase;color:var(--mint)}
+section,.hero{padding:64px 0;border-bottom:1px solid var(--line)}
+.hero,.split,.lab,.summary{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:58px}
+.hero{padding:80px 0 67px;grid-template-columns:1fr 1.04fr}.lead{font-size:18px;max-width:51ch}.links{flex-wrap:wrap;gap:20px;margin-top:28px;font-size:14px;font-weight:600}.button{display:inline-flex;align-items:center;justify-content:space-between;gap:24px;padding:12px 17px;color:#12251c;background:var(--mint);border-radius:7px}.button:hover{background:#e0ffdc;color:black}
+figure img{width:100%;height:auto;display:block;border-radius:19px}figcaption,.fine{font-size:13px;color:var(--muted);line-height:1.6}figcaption{margin-top:12px;text-align:center}
+.summary{align-items:end;grid-template-columns:1fr .9fr;margin-bottom:32px}.summary h2{margin-bottom:0}
+.lab{gap:0;grid-template-columns:1.75fr 1fr;border:1px solid #3d584d;align-items:stretch;border-radius:16px;overflow:hidden;background:var(--panel)}
+.board,.meter{padding:32px}.board{display:flex;flex-direction:column;justify-content:center}.meter{background:#1e302a;border-left:1px solid var(--line)}.toggle,.switches{flex-wrap:wrap;gap:6px}.switches{display:flex;justify-content:space-between;align-items:center;margin:0 0 25px;gap:10px}button{background:#13201c;color:var(--muted);border:1px solid #476054;border-radius:6px;padding:10px 14px;cursor:pointer;font:600 14px/1.35 system-ui,sans-serif}button[aria-pressed=true]{background:var(--mint);border-color:var(--mint);color:#0d2016}button#stale[aria-pressed=true]{background:var(--peach);border-color:var(--peach)}button:hover{border-color:white}
+.rowtitle{font-size:14px;margin:12px 0 7px;gap:10px}.rowtitle span+span{color:var(--muted);font-size:13px}.cells{display:grid;grid-template-columns:repeat(16,1fr);gap:4px}.cell{display:grid;place-content:center;border-radius:4px;aspect-ratio:1/1.07;border:1px solid #30483c;color:#90a39a;background:#12201b;font:600 clamp(11px,1.1vw,14px)/1 var(--mono)}.cell.on{background:var(--mint);color:#16251e;border-color:transparent}.cell.dense{background:#a6bfb2}.cell.lost{border:2px dashed var(--peach);color:var(--peach)}.cell.extra{color:#34190d;background:var(--peach)}.cell.other{background:var(--blue)}
+.value{font:560 clamp(36px,4.4vw,58px)/1.1 var(--mono);letter-spacing:-.06em;color:var(--mint);margin:18px 0 8px}.unsafe .value,.unsafe .meter .caps{color:var(--peach)}.meter p{font-size:15px}.meter .outcome{margin:25px 0 12px}.meter small{font:14px/1.5 var(--mono);color:var(--muted)}.lab+.fine{margin:15px 0 0}
+.table{overflow:auto;margin:26px 0 18px}table{border-collapse:collapse;width:100%;font-size:15px;text-align:left;font-variant-numeric:tabular-nums}th,td{padding:14px 16px;border-bottom:1px solid var(--line);vertical-align:top}th:first-child,td:first-child{padding-left:0}th{font-weight:600}thead{color:var(--muted)}td{color:var(--muted)}.num th:not(:first-child),.num td:not(:first-child){text-align:right}.num td:nth-child(2){color:var(--mint)}.num td:nth-child(3){color:var(--peach)}
+.explain{padding:22px 25px;background:#192b25;border-left:3px solid var(--mint);border-radius:0 10px 10px 0;margin-top:24px}
+.step{padding:18px 0 0;border-top:1px solid var(--line);margin-top:20px;display:grid;grid-template-columns:28px 1fr;gap:14px}.step p{margin-top:7px;font-size:15px}.step .caps{padding-top:3px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:28px}.pair p{margin-top:12px}.pair article{border-top:1px solid var(--line);padding-top:24px}
+pre,code{font: .9em/1.7 var(--mono)}code{overflow-wrap:anywhere;color:#d5e9db}pre{overflow:auto;background:#0b1211;border:1px solid var(--line);border-radius:10px;padding:22px;color:#cef5da;margin:18px 0}pre code{font-size:14px}footer{flex-wrap:wrap;gap:13px;font-size:14px;padding:28px 0 44px}
+@media(max-width:960px){.wrap{width:calc(100% - 56px)}.hero,.split,.summary{gap:30px}.lab{grid-template-columns:1fr}.meter{border-left:0;border-top:1px solid var(--line)}.value{font-size:45px}.cell{max-height:42px;width:100%}.hero h1{font-size:clamp(39px,5vw,54px)}.hero{padding:54px 0}.lead{font-size:17px}}
+@media(max-width:760px){.wrap{width:min(580px,calc(100% - 36px))}nav{gap:14px;font-size:13px}nav a:first-child{display:none}.hero,.split,.summary,.pair{grid-template-columns:1fr;gap:26px}.hero h1{font-size:clamp(40px,9.6vw,56px)}.hero,section{padding:42px 0}header .wrap{min-height:62px;gap:8px}.board,.meter{padding:20px}.summary{gap:14px;margin-bottom:23px}.cells{grid-template-columns:repeat(8,1fr)}.cell{font-size:13px;aspect-ratio:1.3}.rowtitle{font-size:13px}.rowtitle span+span{font-size:12px}.num{font-size:13px}.num th,.num td{padding:10px 5px}.num th:first-child{padding-left:0}.links{gap:14px}.button{gap:13px}button{font-size:13px;padding:10px}.table{margin-top:16px}th,td{padding:11px 6px}table{font-size:14px}.brand{font-size:21px}.brand img{width:27px;height:27px}.caps{font-size:11px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+<noscript><style>#lab,#lab+noscript+.fine{display:none}</style></noscript>
+</head>
+<body>
+<a href="#main" class="skip">Skip to content</a>
+<header><div class="wrap"><a class="brand" href="index.html"><img src="images/knlp-logo.png" width="32" height="32" alt="">knlp</a>
+<nav aria-label="Page navigation"><a href="prefix-integrity-analysis.html">Prefix integrity</a><a href="#replay">Replay</a><a href="#policy">Policy</a><a href="#run">Run it</a></nav></div></header>
+<main id="main" class="wrap">
+<div class="hero">
+  <div><p class="caps">LMCache &nbsp;/&nbsp; Experimental integration</p>
+    <h1>Share the prefix.<br><span class="mint">Keep selections<br>private.</span></h1>
+    <p class="lead">One person asks when a meeting starts, then asks about its budget. The second question may need the very tokens the first one discarded.</p>
+    <p>Save the full key and value (KV) tensors once. Give each request its own view before it drops any rows. The same rule protects two requests on a single vLLM instance.</p>
+    <div class="links"><a class="button" href="#replay">Try the replay <span>↓</span></a><a href="https://github.com/mcgrof/LMCache/tree/experimental/pia-prefix-integrity">LMCache branch <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 12 12 2M2 2H12V12" stroke="currentColor" stroke-width="1.7" fill="none"/></svg></a></div>
+  </div>
+  <figure><a href="images/pia-private-branches.svg"><img src="images/pia-private-branches.svg" width="680" height="478" alt="One 64-token base feeds two private branches. Six blocks overlap and two differ in each selection."></a>
+  <figcaption>Block IDs from the CPU replay. The meeting is an illustration.</figcaption></figure>
+</div>
+<section id="replay" aria-labelledby="compare">
+  <div class="summary"><div><p class="caps">01 &nbsp;/&nbsp; Recorded CPU experiment</p><h2 id="compare">What survives the<br>second request?</h2></div>
+    <p>Each request keeps eight of sixteen blocks. <strong>Two of those eight change.</strong> Switch the second request to the first request’s selection and check the change in model scores.</p>
+  </div>
+  <div id="lab" class="lab">
+    <div class="board">
+      <div class="switches">
+        <div class="toggle" role="group" aria-label="Selection for second request">
+          <button type="button" id="fresh" aria-pressed="true">Fresh selection</button>
+          <button type="button" id="stale" aria-pressed="false">Reuse first</button>
+        </div>
+        <button type="button" id="order" aria-label="Reverse the request order">A → B &nbsp; ⇄</button>
+      </div>
+      <div class="rowtitle"><span>Full prefix</span><span>16 blocks</span></div>
+      <div id="base" class="cells"></div>
+      <div class="rowtitle"><span id="target">B would select</span><span>8 blocks</span></div>
+      <div id="wanted" class="cells"></div>
+      <div class="rowtitle"><span id="actual">B receives</span><span id="missing">0 missing</span></div>
+      <div id="received" class="cells"></div>
+    </div>
+    <div class="meter" aria-live="polite" aria-atomic="true">
+      <p class="caps" id="mode">Private selection</p>
+      <div class="value" id="delta">0.0000</div>
+      <small>Maximum absolute logit difference</small>
+      <h3 class="outcome" id="outcome">Exact match</h3>
+      <p id="why">The second request gets the same scores as an independent prefill followed by its own selection.</p>
+    </div>
+  </div>
+  <noscript><p>The table below contains the results in both orders.</p></noscript>
+  <p class="fine">Each numbered block contains four tokens. A dashed outline marks a missing block. A peach fill marks an unwanted block. Controls switch between recorded results.</p>
+  <div class="table"><table class="num">
+    <thead><tr><th scope="col">Order</th><th scope="col">Private<br>selection</th><th scope="col">Reuse<br>first</th><th scope="col">Full<br>prefix</th></tr></thead>
+    <tbody><tr><th scope="row">A → B</th><td>0.0000</td><td>0.0795</td><td>0.1270</td></tr>
+    <tr><th scope="row">B → A</th><td>0.0000</td><td>0.0931</td><td>0.1342</td></tr></tbody>
+  </table></div>
+  <p>Logits are model scores before probability normalization. Each number is the largest absolute score difference from a <strong>fresh prefill with the second request’s own selection</strong>. The full-prefix column isolates the effect of dropping tokens. It uses all 64 tokens.</p>
+  <div class="explain"><p><strong>The private copy preserved the second request’s result in both orders.</strong> Its continuation KV also matched exactly. Using the first selection changed the continuation KV by up to 0.0671 and 0.0743 respectively. Those later blocks must stay private too.</p></div>
+  <p class="fine">Two-layer Llama with random weights · seed 17 · CPU float32 · synthetic token IDs and query labels · two fixed suffix tokens. Both the independent PyTorch reference and the fork produced the same values. This checks isolation. It cannot establish language quality or I/O performance. <a href="data/pia-private-replay.json">Recorded values and source revisions</a></p>
+</section>
+<section id="policy" aria-labelledby="policy-title">
+  <div class="split">
+    <div>
+      <p class="caps">02 &nbsp;/&nbsp; Architecture</p>
+      <h2 id="policy-title">Who can write<br>the shared prefix?</h2>
+      <p>Only the ordinary dense path can publish KV in this experiment. Prefix Integrity Analysis (PIA) helps decide when a selector may read that base.</p>
+      <div class="step"><span class="caps">01</span><div><h3>Test before serving</h3><p>knlp replays a selector across queries on the CPU. A script or Model Context Protocol (MCP) client exports a small JSON report. No model weights are needed for this step.</p></div></div>
+      <div class="step"><span class="caps">02</span><div><h3>Review the exact file</h3><p>The operator can pin its SHA-256 digest after checking the plugin, model and loader. A pin permits a trial with dense input. A failed test of sharing A’s selection can still justify testing a fresh selection for B.</p></div></div>
+      <div class="step"><span class="caps">03</span><div><h3>Check every request</h3><p>The multiprocess (MP) connector checks the declared method, configuration and budget before lookup. Unknown selectors recompute in private. No MCP or language model call sits in the serving path.</p></div></div>
+    </div>
+    <figure><a href="images/pia-scheduler-policy.svg"><img src="images/pia-scheduler-policy.svg" alt="The knlp evaluator exports a report. The operator can approve dense input. At request admission the MP scheduler permits dense access, read-only restore or private recomputation." width="680" height="568"></a><figcaption>Both selector paths block publication through decode.</figcaption></figure>
+  </div>
+  <div class="table"><table>
+    <thead><tr><th scope="col">Request</th><th scope="col">Dense lookup</th><th scope="col">Shared write</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Ordinary dense producer</th><td>Allowed by role</td><td>Allowed by role</td></tr>
+      <tr><th scope="row">Approved, repeatable match</th><td>Read only</td><td>Blocked</td></tr>
+      <tr><th scope="row">Other declared token dropping</th><td>Bypass</td><td>Blocked</td></tr>
+    </tbody>
+  </table></div>
+  <p>Use the guard on a dedicated MP connector with vLLM’s local automatic prefix cache and lazy offload disabled. A local hit could otherwise supply shared blocks before LMCache sees the request. Keep the normal tenant salt, model revision, adapter and KV format checks.</p>
+</section>
+<section id="ownership" aria-labelledby="ownership-title">
+  <p class="caps">03 &nbsp;/&nbsp; Copy-on-write</p>
+  <h2 id="ownership-title">What actually gets copied?</h2>
+  <div class="pair">
+    <article><h3 class="mint">File-backed CPU branches</h3>
+      <p>The reference stores a complete snapshot before any destructive operation. Each request maps the file privately. Under copy-on-write (CoW), a write changes only that mapping. The replay overwrites one branch, then verifies the other branch and the original file.</p>
+      <p>Each integrity check scans the file. There is no demonstrated saving in disk traffic.</p>
+    </article>
+    <article><h3 class="blue">Paged KV for a worker</h3>
+      <p>The fork can gather different rows per layer and KV head into caller-owned blocks. It rejects a destination that overlaps a source page. The next logical token is still at position 64 even when only 32 KV entries remain.</p>
+      <p>This is an explicit copy of selected rows. Live GPU allocation, transfer completion and page release still need validation.</p>
+    </article>
+  </div>
+  <div class="explain"><p><strong>Where the design stops.</strong> A selector that prunes during prefill may already have changed later tensors. A hit can also skip the attention scores it needs. In either case, recompute privately until the real algorithm can start from a verified dense prefix. The guard only covers declared token dropping.</p></div>
+</section>
+<section id="run" aria-labelledby="run-title">
+  <p class="caps">04 &nbsp;/&nbsp; Reproduce the comparison</p>
+  <h2 id="run-title">Start on one CPU.</h2>
+  <p>From the knlp root, use the <a href="https://github.com/mcgrof/knlp/blob/a1b69b59b73a893448cb0a38fe2f4468bdc28d8a/routing/prefix_integrity/LMCACHE.md">tested environment and commands</a>. The first command runs independently. The second requires the built LMCache branch.</p>
+  <pre><code>work=$(mktemp -d)
+python -m routing.prefix_integrity.branch_replay --directory "$work/reference"
+python -m routing.prefix_integrity.branch_replay --backend lmcache --directory "$work/fork"</code></pre>
+  <p>Inspect <code>replay.json</code> and <code>pia.json</code>. A <strong>FAIL</strong> on the prefix-only sharing test and a <strong>PASS</strong> on isolation are expected together. The selector changes with the question. Giving each question a fresh view prevents one selection from affecting the other.</p>
+  <p>The scheduler tests use simulated transport. The file replay exercises the fork’s private tensor operations. A full vLLM deployment still needs a live cold restore, concurrent requests and preemption tests with a real selector.</p>
+  <div class="links"><a class="button" href="https://github.com/mcgrof/LMCache/tree/experimental/pia-prefix-integrity">Browse the fork ↗</a><a href="https://github.com/mcgrof/LMCache/blob/27853ca13e8a8e610a393e550d648b1627be7023/docs/design/integration/vllm/experimental/prefix-integrity.md">Design</a><a href="https://github.com/mcgrof/knlp/tree/a1b69b59b73a893448cb0a38fe2f4468bdc28d8a/routing/prefix_integrity">knlp source</a><a href="auto-research.html">MCP primer</a></div>
+</section>
+<footer><a href="prefix-integrity-analysis.html">← Prefix Integrity Analysis</a><a href="lmcache-snapkv-prefix-integrity.html">LMCache + SnapKV case study →</a></footer>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const kept = {A:[0,2,6,8,11,12,14,15],B:[0,1,4,6,8,12,14,15]};
+let second = "B", stale = false;
+function cells(id, ids, expected, style) {
+  const row = byId(id);
+  row.replaceChildren();
+  for(let i=0;i<16;i++){
+    const active = ids.includes(i), needed = expected.includes(i);
+    const box = document.createElement("span");
+    box.className = "cell" + (active ? " on " + (needed ? style : "extra") : needed ? " lost" : "");
+    box.textContent = i;
+    box.setAttribute("aria-hidden","true");
+    row.appendChild(box);
+  }
+  row.setAttribute("role","img");
+  row.setAttribute("aria-label","Blocks " + ids.join(", "));
+}
+function render(){
+  const first = second === "B" ? "A" : "B";
+  const selected = stale ? first : second;
+  const wanted = kept[second], got = kept[selected];
+  const missing = wanted.filter(n=>!got.includes(n));
+  byId("fresh").setAttribute("aria-pressed",String(!stale));
+  byId("stale").setAttribute("aria-pressed",String(stale));
+  byId("order").textContent=first+" → "+second+"   ⇄";
+  byId("order").setAttribute("aria-label","Reverse order. Currently "+first+" then "+second);
+  byId("lab").classList.toggle("unsafe",stale);
+  byId("target").textContent=second+" would select";
+  byId("actual").textContent=second+" receives";
+  byId("missing").textContent=missing.length+" missing";
+  cells("wanted",wanted,wanted,second==="B"?"other":"");
+  cells("received",got,wanted,second==="B"?"other":"");
+  byId("mode").textContent=stale?"Stale selection":"Private selection";
+  byId("delta").textContent=stale?(second==="B"?"0.0795":"0.0931"):"0.0000";
+  byId("outcome").textContent=stale?"Two blocks are missing":"Exact match";
+  byId("why").textContent=stale?
+    second+" needed blocks "+missing.join(" and ")+". They were absent from "+first+"’s selection. This also changed the next two tokens’ KV.":
+    second+" gets the same scores and continuation KV as a fresh prefill followed by its own selection.";
+}
+byId("fresh").onclick=()=>{stale=false;render()};
+byId("stale").onclick=()=>{stale=true;render()};
+byId("order").onclick=()=>{second=second==="B"?"A":"B";render()};
+const all=Array.from({length:16},(_,i)=>i);
+cells("base",all,all,"dense");
+render();
+</script>
+</body>
+</html>

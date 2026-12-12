@@ -48,7 +48,7 @@
   <a class="skip" href="#main">Skip to content</a>
   <header class="masthead"><div class="wrap">
     <a class="brand" href="index.html" aria-label="knlp home"><img src="images/knlp-logo.png" alt="" width="32" height="32">knlp</a>
-    <nav class="nav" aria-label="Page navigation"><a href="#one-instance">The failure</a><a href="#reuse-results">The evidence</a><a href="#safe-reuse">The fix</a><a class="wide" href="https://github.com/mcgrof/knlp/tree/main/routing/prefix_integrity">Source <svg class="out-link-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M5 5h14v14"/></svg></a></nav>
+    <nav class="nav" aria-label="Page navigation"><a href="#one-instance">The failure</a><a href="#reuse-results">The evidence</a><a href="#safe-reuse">The fix</a><a class="wide" href="#lmcache">LMCache</a><a class="wide" href="https://github.com/mcgrof/knlp/tree/main/routing/prefix_integrity">Source <svg class="out-link-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 19 19 5M5 5h14v14"/></svg></a></nav>
   </div></header>
   <main id="main" class="wrap">
     <section class="hero" aria-labelledby="page-title">
@@ -231,8 +231,21 @@
       </div></details>
     </section>
 
+    <section id="lmcache" class="section" aria-labelledby="lmcache-title">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">07 / Experimental LMCache integration</p>
+          <h2 id="lmcache-title">One full prefix.<br>Two private selections.</h2>
+          <p style="margin-top:20px">A storage engineer can think of this as copy-on-write. Save a complete prefix, then give each request a private view. A request that drops tokens must also keep its continuation KV private.</p>
+          <p style="margin-top:14px">On a tiny random-weight CPU model, each private selection exactly matched a fresh selection. Reusing the other question’s selection changed the model scores in both orders. Live GPU serving remains unverified.</p>
+          <div class="actions"><a class="button primary" href="lmcache-prefix-integrity.html">Explore the architecture and replay <span aria-hidden="true">→</span></a></div>
+        </div>
+        <figure style="margin:0"><a href="lmcache-prefix-integrity.html#replay"><img src="images/pia-private-branches.svg" width="680" height="478" style="display:block;width:100%;height:auto" loading="lazy" alt="One shared prefix feeds two private selections. Compare both orders in the LMCache experiment."></a></figure>
+      </div>
+    </section>
+
     <section id="research-details" class="section" aria-labelledby="research-title">
-      <div class="section-head"><div><p class="eyebrow">07 / Evidence and reproduction</p><h2 id="research-title">The research details,<br>when you need them.</h2></div><p>Original numerical tables, method classifications and commands are retained below. Each experiment has a different scope; read its qualifications alongside the numbers.</p></div>
+      <div class="section-head"><div><p class="eyebrow">08 / Evidence and reproduction</p><h2 id="research-title">The research details,<br>when you need them.</h2></div><p>Original numerical tables, method classifications and commands are retained below. Each experiment has a different scope; read its qualifications alongside the numbers.</p></div>
       <details id="published-methods"><summary>Published methods: modeled selection and layout contracts</summary><div class="detail-body">
         <p>The adapters cover twelve methods, with separate rows for HiSparse’s complete backing history and its selected reads. These are <strong>design-based adapter verdicts</strong>, not a demonstration that each upstream implementation corrupts a live cache.</p>
         <p>CPU fixtures use 64 synthetic tokens, four-token blocks and 16 selection requests repeated three times. Partial-block percentages below belong to those fixtures; they are not universal properties or GPU benchmark results. An extended key can resolve query dependence while a compact per-head layout still needs a custom connector.</p>
