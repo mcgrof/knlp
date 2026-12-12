@@ -1,0 +1,59 @@
+# vLLM Semantic Router v0.5 loopback wiring test, using synthetic markers.
+# No domain quality claims. Both destinations are local echo servers.
+version: v0.5
+listeners:
+  - name: local-probe
+    address: 127.0.0.1
+    port: 8899
+    timeout: 30s
+providers:
+  defaults:
+    model: emo-a
+  models:
+    - name: emo-a
+      provider_model_id: emo-a
+      api_format: openai
+      backend_refs:
+        - name: worker-a
+          endpoint: 127.0.0.1:18081
+          protocol: http
+          provider: vllm
+    - name: emo-b
+      provider_model_id: emo-b
+      api_format: openai
+      backend_refs:
+        - name: worker-b
+          endpoint: 127.0.0.1:18082
+          protocol: http
+          provider: vllm
+recipes:
+  - name: default
+    strategy: priority
+    signals:
+      keywords:
+        - name: second_worker
+          operator: OR
+          method: regex
+          keywords: ['^fixture-(history|politics)$']
+          case_sensitive: true
+    decisions:
+      - name: second
+        priority: 100
+        rules:
+          operator: AND
+          conditions:
+            - type: keyword
+              name: second_worker
+        modelRefs:
+          - model: emo-b
+        algorithm:
+          type: static
+      - name: first
+        priority: 10
+        rules:
+          operator: AND
+          conditions: []
+        modelRefs:
+          - model: emo-a
+        algorithm:
+          type: static
