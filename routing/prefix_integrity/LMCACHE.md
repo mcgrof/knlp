@@ -122,3 +122,58 @@ actual algorithm, version, model, loader, deployment boundary and every
 rule before pinning. Keep serving binaries and files immutable. Codes
 that mutate KV without declaring token dropping are outside this guard.
 For rollback remove both options, restart and use a known clean namespace.
+
+## Preflight and probe one or two engines
+
+Use the [standalone reader](https://github.com/mcgrof/LMCache/blob/324ac9beeae7f09510052672354581256401b24a/docs/design/integration/vllm/experimental/prefix-integrity.md#preflight-before-model-loading)
+before launching a private lab engine. It requires only Python. From
+the fork root, set `MODEL` to the exact model used in the export and
+`REPORT` to its absolute path. The file must remain immutable. Use the
+same MP server for two engines. This example prints configuration only.
+
+```sh
+python -I -S lmcache/integration/vllm/experimental/prefix_integrity.py \
+  "$REPORT" --model "$MODEL" --port 5555
+```
+
+Start with no restore pin. Read the generated config and the fork's
+launch instructions. After review, an explicit `--restore-sha256` pin
+allows a separate read-only experiment. Use the same policy bytes, salt
+domain, model revision, dtype and worker implementation across engines.
+
+From knlp, plan ten synthetic requests without sending any. Supply the
+actual MP chunk size in tokens. Each prompt has two complete chunks and
+two suffix tokens. Use a model with vocabulary size at least 100 and room
+for that prompt plus two generated tokens.
+
+```sh
+python -m routing.prefix_integrity.mp_probe --model "$MODEL" --chunk-size 256
+```
+
+Use `--execute` only against a dedicated local lab. The primary port
+defaults to 8000. To send the fresh control and second request to another
+engine add `--alternate-port 8001`. The test uses the vLLM completions
+API on 127.0.0.1. It does not follow redirects or read proxy settings.
+
+```sh
+python -m routing.prefix_integrity.mp_probe --model "$MODEL" --chunk-size 256 \
+  --selector '{"algorithm":"query_aware","config":{"budget_k":8}}' \
+  --port 8000 --execute > probe.json
+```
+
+Each order starts with an independently salted second request, then a
+dense producer, two selections and a dense recheck. It checks the exact
+prompt IDs, greedy token IDs and chosen-token log probabilities. The
+selector envelope declares a route only. Replace it with the actual
+installed algorithm and its full evaluated configuration to test that
+algorithm. The budget is in fixture blocks, independent of MP chunk size.
+
+Exit 0 means a dry run or equal observed outputs. Exit 1 records a
+discrepancy. Exit 2 reports an invalid configuration, transport or response.
+Always correlate request and response IDs with the MP traces. Verify
+that saving finished before lookup, that the second request retrieved the
+expected dense chunks, and that neither selector stored any KV. A delay
+via `--settle` is only a scheduling aid. A miss, a skipped plugin and a
+successful restore can all produce identical outputs. The probe therefore
+always reports `cache_hit_verified: false`. Record worker execution, full
+logits, continuation KV and physical device reads separately.

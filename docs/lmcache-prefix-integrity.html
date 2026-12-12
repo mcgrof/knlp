@@ -128,13 +128,14 @@ pre,code{font: .9em/1.7 var(--mono)}code{overflow-wrap:anywhere;color:#d5e9db}pr
 <section id="run" aria-labelledby="run-title">
   <p class="caps">04 &nbsp;/&nbsp; Reproduce the comparison</p>
   <h2 id="run-title">Start on one CPU.</h2>
-  <p>From the knlp root, use the <a href="https://github.com/mcgrof/knlp/blob/a1b69b59b73a893448cb0a38fe2f4468bdc28d8a/routing/prefix_integrity/LMCACHE.md">tested environment and commands</a>. The first command runs independently. The second requires the built LMCache branch.</p>
+  <p>From the knlp root, use the <a href="https://github.com/mcgrof/knlp/blob/main/routing/prefix_integrity/LMCACHE.md">tested environment and commands</a>. The first command runs independently. The second requires the built LMCache branch.</p>
   <pre><code>work=$(mktemp -d)
 python -m routing.prefix_integrity.branch_replay --directory "$work/reference"
 python -m routing.prefix_integrity.branch_replay --backend lmcache --directory "$work/fork"</code></pre>
   <p>Inspect <code>replay.json</code> and <code>pia.json</code>. A <strong>FAIL</strong> on the prefix-only sharing test and a <strong>PASS</strong> on isolation are expected together. The selector changes with the question. Giving each question a fresh view prevents one selection from affecting the other.</p>
+  <p>The <a href="https://github.com/mcgrof/LMCache/blob/324ac9beeae7f09510052672354581256401b24a/docs/design/integration/vllm/experimental/prefix-integrity.md#preflight-before-model-loading">preflight command</a> checks the file before model loading. The <a href="https://github.com/mcgrof/knlp/blob/main/routing/prefix_integrity/LMCACHE.md#preflight-and-probe-one-or-two-engines">vLLM probe</a> prepares both request orders for one or two local servers. Matching outputs alone cannot prove a cache hit.</p>
   <p>The scheduler tests use simulated transport. The file replay exercises the fork’s private tensor operations. A full vLLM deployment still needs a live cold restore, concurrent requests and preemption tests with a real selector.</p>
-  <div class="links"><a class="button" href="https://github.com/mcgrof/LMCache/tree/experimental/pia-prefix-integrity">Browse the fork ↗</a><a href="https://github.com/mcgrof/LMCache/blob/27853ca13e8a8e610a393e550d648b1627be7023/docs/design/integration/vllm/experimental/prefix-integrity.md">Design</a><a href="https://github.com/mcgrof/knlp/tree/a1b69b59b73a893448cb0a38fe2f4468bdc28d8a/routing/prefix_integrity">knlp source</a><a href="auto-research.html">MCP primer</a></div>
+  <div class="links"><a class="button" href="https://github.com/mcgrof/LMCache/tree/experimental/pia-prefix-integrity">Browse the fork ↗</a><a href="https://github.com/mcgrof/LMCache/blob/324ac9beeae7f09510052672354581256401b24a/docs/design/integration/vllm/experimental/prefix-integrity.md">Design</a><a href="https://github.com/mcgrof/knlp/tree/a1b69b59b73a893448cb0a38fe2f4468bdc28d8a/routing/prefix_integrity">knlp source</a><a href="auto-research.html">MCP primer</a></div>
 </section>
 <footer><a href="prefix-integrity-analysis.html">← Prefix Integrity Analysis</a><a href="lmcache-snapkv-prefix-integrity.html">LMCache + SnapKV case study →</a></footer>
 </main>
