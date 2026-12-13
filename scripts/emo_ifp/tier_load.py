@@ -307,6 +307,27 @@ class Tier:
         es = torch.tensor([e for e, _ in pairs], device="cuda")
         self.sm[li][es] = torch.tensor([s for _, s in pairs], device="cuda")
 
+    def census(self, t, windows=(16, 64)):
+        """Slots in use at step t, summed over the layers.
+
+        Returns the slots whose expert ran in step t, the slots whose
+        expert did not run in the last w steps for each w in windows
+        (None before step w), and the slots whose expert did not run
+        since the start of the request. A slot gets a new expert only
+        when a token routes to it, so the last use of the expert in a
+        slot is the last use of the slot.
+        """
+        assert not self.A and not self.N
+        now, never, stale = 0, 0, [0] * len(windows)
+        for st in self.lay:
+            last = [st["last"][e] for e in st["slot"]]
+            now += sum(x == t for x in last)
+            never += sum(x < 0 for x in last)
+            for i, w in enumerate(windows):
+                stale[i] += sum(x <= t - w for x in last)
+        stale = [x if t >= w else None for x, w in zip(stale, windows)]
+        return now, stale, never
+
     def drain(self):
         """Collect every fetch that is still in flight."""
         for li in range(self.store.nl):
@@ -882,8 +903,12 @@ def main():
             flat = [(d, i) for d in doms for i in rank[d]]
         # A store arm stands for its routing; a rule that reads the
         # slots has no arm on the full weights.
-        st = [x for x in tiers if x in route_of]
-        if args.second_dir:
+        # The arms with the unchanged routing on the store come
+        # first: they write the text of the unchanged model, and
+        # the idle slots of the other arms are compared with theirs.
+        st = [x for x in tiers if x not in route_of]
+        st += [x for x in tiers if x in route_of]
+        if args.second_dir and any(x.endswith(" two") for x in st):
             st = [x for x in st if x.endswith(" two")]
         das = [a for a in routes if routes[a][0] != "res"] + st
 
@@ -896,7 +921,7 @@ def main():
             live.update(mode=None, tier=None, route=None)
             o = model(input_ids=torch.tensor(prompts, device="cuda"), use_cache=True)
             x = o.logits[:, -1].argmax(-1)
-            past, toks, fe = o.past_key_values, [x], []
+            past, toks, fe, cen = o.past_key_values, [x], [], []
             del o
             if tier is not None:
                 tier.seed(order[dom])
@@ -914,6 +939,7 @@ def main():
                 toks.append(x)
                 if tier is not None:
                     fe.append(tier.h + tier.d)
+                    cen.append(tier.census(t))
             live.update(mode=None, tier=None, route=None)
             torch.cuda.synchronize()
             if tier is not None:
@@ -921,9 +947,21 @@ def main():
                 torch.cuda.synchronize()
                 verify(tier)
             use_full()
-            return torch.stack(toks, 1).tolist(), fe
+            return torch.stack(toks, 1).tolist(), fe, cen
+
+        def idle_of(cen, tier):
+            """One batch: the share of the slots of the arm that idle."""
+            n = nl * (tier.S + tier.D)
+            v = {"now": 1 - statistics.mean(c[0] for c in cen) / n}
+            for i, w in enumerate((16, 64)):
+                late = [c[1][i] for c in cen if c[1][i] is not None]
+                if late:
+                    v[f"last_{w}"] = statistics.mean(late) / n
+            v["whole"] = cen[-1][2] / n
+            return v
 
         rows, kept, fetch = [], [], {a: [] for a in st}
+        idle = {a: [] for a in st}
         for g0 in range(0, len(flat) - B + 1, B):
             members = flat[g0 : g0 + B]
             ctx = [ids_of(items[d][i]["context"]) for d, i in members]
@@ -934,9 +972,10 @@ def main():
             dom = members[0][0]
             text, score = {}, {}
             for a in ["plain"] + das:
-                text[a], fe = write(prompts, a, dom)
+                text[a], fe, cen = write(prompts, a, dom)
                 if a in fetch:
                     fetch[a] += fe
+                    idle[a].append(idle_of(cen, tiers[a]))
                 # The unchanged model scores every text.
                 lg = decode(prompts, text[a], None, None, dom)[0]
                 score[a] = nll(lg, text[a]).T.tolist()
@@ -984,6 +1023,13 @@ def main():
             }
             if a in fetch:
                 w["fetches_per_step"] = statistics.mean(fetch[a])
+                # The share of the GPU slots that no token of the
+                # batch uses: in one step, in the last 16 and 64
+                # steps, and in the whole text. One value per batch.
+                w["idle_per_batch"] = idle[a]
+                w["idle"] = {
+                    key: statistics.mean(x[key] for x in idle[a]) for key in idle[a][0]
+                }
             print(
                 f"{a}: same text {w['same_text']}/{w['items']}; first "
                 f"different token median {w['first_diff_median']:.0f}, mean "
@@ -1000,6 +1046,22 @@ def main():
                 ),
                 flush=True,
             )
+        # Idle slots of each store arm against the first store arm,
+        # paired by batch.
+        for a in st:
+            w = summary[a]
+            line = f"{a}: idle slots"
+            for key, share in w["idle"].items():
+                d = [x[key] - y[key] for x, y in zip(idle[a], idle[st[0]])]
+                w.setdefault("idle_diff", {})[key] = {
+                    "mean": statistics.mean(d),
+                    "ci_batches": half_width(d, t=True),
+                }
+                line += (
+                    f"; {key} {100 * share:.1f}% ({100 * statistics.mean(d):+.1f}"
+                    f" +- {100 * (half_width(d, t=True) or 0):.1f})"
+                )
+            print(line, flush=True)
         res.update(batch=B, mixed=args.mix, drift=G, summary=summary, rows=rows)
         res["prompt_tokens_kept"] = statistics.mean(kept)
         store.close()
