@@ -1,6 +1,5 @@
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -35,21 +34,23 @@ def test_comparison_page_keeps_methods_and_results_separate() -> None:
     html = read_page("kv-cache-sharing.html")
 
     required = (
-        "NOT A HEAD-TO-HEAD BENCHMARK",
-        "What we learned",
-        "Cross-model cache reuse can work",
-        "LMCache can move a cache between servers",
+        "a larger score here does not make one method the winner",
+        "What survived the retests",
+        "DroidSpeak preserved quality",
+        "LMCache handles that storage and movement",
         "KV-Lingo used CoQA",
         "DroidSpeak used HotpotQA",
         "0 / 4",
         "4 / 32 layers",
         "+2.68 F1",
-        "Modified MoT: what the four-arm attribution isolated",
-        "FULL-KEY CONTROL",
-        "Could DroidSpeak improve KV-Lingo?",
-        "not as a drop-in patch",
-        "LMCache is transport, not representation repair",
-        "Reproduce the public modified-MoT path",
+        "Every item ran all four versions",
+        "Keeping every key was exact",
+        "Can native recomputation rescue a translated cache?",
+        "A middle-layer bridge is still a hypothesis",
+        "Representation repair",
+        "Try the modified-MoT implementation",
+        'href="kv-sharing-leaderboard.html"',
+        'href="kv-sharing-mcp.html"',
     )
     for text in required:
         assert text in html

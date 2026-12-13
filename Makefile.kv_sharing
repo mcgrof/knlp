@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+KV_SHARING_OUT ?= build/kv-sharing
+.PHONY: kv-sharing-build kv-sharing-test kv-sharing-mcp
+kv-sharing-build:
+	@$(PYTHON) -m research.kv_sharing.build --config "$(CONFIG_FILE)" --out "$(KV_SHARING_OUT)"
+
+kv-sharing-test:
+	@$(PYTHON) -m pytest -q tests/kv_sharing
+
+kv-sharing-mcp:
+	@cd "$(KV_SHARING_OUT)" && $(PYTHON) -m research.kv_sharing
+
+ifeq ($(CONFIG_KNLP_KV_SHARING),y)
+.DEFAULT_GOAL := kv-sharing-build
+endif

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>knlp transfer controls | knlp</title>
+  <meta name="description" content="Compare transfer maps, native layer substitutions, replay and query-aware corrections.">
+  <link rel="canonical" href="https://knlp.io/knlp-sharing-controls.html">
+  <link rel="stylesheet" href="assets/knlp.css">
+  <link rel="stylesheet" href="assets/kv-leaderboard.css">
+  <style>
+    .board pre {font-size:14px; line-height:1.7; padding:1.1rem; border-radius:12px; overflow:auto; color:#baf3e1; background:#091628}
+    .board :is(.protocol, .site-hero) > * {min-width:0}
+    .board :is(td, p) code {color:#a6e5f8; overflow-wrap:anywhere}
+    .board .method-list {display:grid;gap:.85em;margin:1em 0 0;padding:0;list-style:none}
+    .board .method-list li {padding:.85em 0 0;border-top:1px solid #46576d}
+    .board .method-list code {color:#75e7bb}
+  </style>
+</head>
+<body class="site-page board">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <a class="site-brand" href="index.html">knlp</a>
+  <nav class="site-nav-links" aria-label="Research">
+    <a href="kv-sharing-leaderboard.html">KV sharing</a>
+    <a href="prefix-integrity-leaderboard.html">Prefix integrity</a>
+    <a href="kv-sharing-mcp.html">Sharing MCP</a>
+    <a href="auto-research.html#kv-sharing">Automatic research</a>
+  </nav>
+</header>
+<main id="main" class="site-wrap">
+<header class="method-header">
+  <p class="site-eyebrow">knlp controls · transfer experiments</p>
+  <h1>Where does a <span>handoff fail?</span></h1>
+  <p class="site-lead">A receiver can lose the answer even when a fitted cache looks close to its own. These comparisons separate a broken transfer path, a weak map and a repair policy that spends too much receiver work.</p>
+  <div class="site-actions"><a class="site-button primary" href="https://github.com/mcgrof/knlp/blob/main/research/kv_sharing/CONTROLS.md">Run a control ↗</a><a class="site-button" href="kv-sharing-mcp.html">Server guide</a></div>
+</header>
+<section class="site-section"><h2>What changes in each experiment?</h2>
+<div class="scroll"><table><thead><tr><th>Catalog ID</th><th>One change to examine</th><th>Interpretation</th></tr></thead>
+<tbody>
+<tr><td><code>knlp_controls</code></td><td>Restore native keys and values, then deliberately scramble positions or use another prompt.</td><td>The negative control should be worse. Otherwise the task may ignore context.</td></tr>
+<tr><td><code>knlp_affine</code> · <code>knlp_weighted</code></td><td>Fit a structured linear map. Reweight training rows using attention mass at the same support size.</td><td>This weighting differs from CacheBridge’s attention repair.</td></tr>
+<tr><td><code>knlp_residual</code> · <code>knlp_foldable</code></td><td>Add a learned correction. Compare an extra nonlinear network with a linear update merged into the original map.</td><td>Check logits after folding and count any extra bytes at inference.</td></tr>
+<tr><td><code>knlp_probe</code></td><td>Train against a tensor target or the response to relevant and unrelated probes.</td><td>Look for a task gain on fresh documents.</td></tr>
+<tr><td><code>knlp_layer_repair</code></td><td>Substitute native layers one at a time or rebuild a lower interval.</td><td>An oracle locates damage. A practical method must pay to reconstruct those layers.</td></tr>
+<tr><td><code>knlp_recovery</code> · <code>knlp_sparse_repair</code></td><td>Replay selected positions. Compare uniform selection with content-based selection and a native donor.</td><td>Match rebuilt tokens and measure selection overhead. The donor provides an upper bound.</td></tr>
+<tr><td><code>knlp_query_ridge</code></td><td>Weight the key fit by the receiver’s queries and compare with a dense ridge map.</td><td>The external development sweep separates keys alone from joint transfer.</td></tr>
+<tr><td><code>knlp_byte_bridge</code></td><td>Align cache positions by byte endpoints when the two tokenizers split text differently.</td><td>The frozen external runner differs from the <a href="knlp-cache-maps.html">aligned-token controls</a>.</td></tr>
+</tbody></table></div>
+<aside>These names identify local experiments. Several expose controls or archived protocols. Only paired, held-out GPU measurements qualify for the <a href="kv-sharing-leaderboard.html">quality leaderboard</a>.</aside>
+</section>
+</main>
+<footer class="site-footer site-wrap"><a href="index.html#research">← Research</a><a href="kv-cache-sharing.html">Cross-model studies</a><a href="https://github.com/mcgrof/knlp/tree/main/research/kv_sharing">Source and installation ↗</a></footer>
+</body>
+</html>

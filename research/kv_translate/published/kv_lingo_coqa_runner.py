@@ -307,7 +307,8 @@ def native_alternating(tokenizer, models, story: dict, first: str, turns: int):
     return rows
 
 
-def main(argv=None):
+def main(argv=None, *, after_evaluation=None):
+    """Optionally check the still-resident pair after the timed evaluation."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--conversations", type=Path, required=True)
     parser.add_argument("--forward", type=Path, required=True)
@@ -394,6 +395,8 @@ def main(argv=None):
         "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
     }
     write_json(args.out / "RESULT.json", result)
+    if after_evaluation is not None:
+        after_evaluation(pair)
     return 0
 
 

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>knlp modified MoT | knlp</title>
+  <meta name="description" content="A GPT-2 replay test isolates how much translated keys and values help when the receiver uses at most 128 prior keys.">
+  <link rel="canonical" href="https://knlp.io/knlp-modified-mot.html">
+  <link rel="stylesheet" href="assets/knlp.css">
+  <link rel="stylesheet" href="assets/kv-leaderboard.css">
+</head>
+<body class="site-page board">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <a class="site-brand" href="index.html">knlp</a>
+  <nav class="site-nav-links" aria-label="Research">
+    <a href="kv-sharing-leaderboard.html">KV sharing</a>
+    <a href="prefix-integrity-leaderboard.html">Prefix integrity</a>
+    <a href="kv-sharing-mcp.html">Sharing MCP</a>
+    <a href="auto-research.html#kv-sharing">Automatic research</a>
+  </nav>
+</header>
+<main id="main" class="site-wrap">
+<header class="method-header">
+  <p class="site-eyebrow">knlp variant · Mixture-of-Translators</p>
+  <h1>Translation recovered <span>part of the gap.</span></h1>
+  <p class="site-lead">On NewsQA, translated keys and values added <strong>2.68 F1 points</strong> over the same replay without translation. The receiver still scored <strong>8.56 points below</strong> reading the full context itself.</p>
+  <div class="site-actions"><a class="site-button primary" href="kv-sharing-leaderboard.html#knlp_modified_mot">Back to the comparison</a><a class="site-button" href="kv-cache-sharing.html#mot">All five tasks</a></div>
+</header>
+<section class="site-section protocol">
+  <figure class="figure">
+    <h2>GPT-2 → GPT-2-medium</h2>
+    <p>NewsQA · 100 items · token F1 points</p>
+    <ol class="ranks">
+      <li style="--value:98.35%;--fill:var(--site-cyan)"><span>Native prefill</span><i aria-hidden="true"></i><b>19.67</b></li>
+      <li style="--value:55.55%;--fill:var(--mint)"><span>Translated replay</span><i aria-hidden="true"></i><b>11.11</b></li>
+      <li style="--value:44.5%;--fill:var(--site-amber)"><span>Native injection</span><i aria-hidden="true"></i><b>8.90</b></li>
+      <li style="--value:42.15%;--fill:var(--muted)"><span>Replay alone</span><i aria-hidden="true"></i><b>8.43</b></li>
+    </ol>
+    <figcaption>Bars run from 0 to 20 F1 points. For translation vs. replay alone, the paired 95% interval was +0.52 to +4.82 points, grouped by document. Native injection uses full-prefill KV inside a reduced replay and can also lose quality.</figcaption>
+  </figure>
+  <section><h2>What changed in knlp?</h2>
+    <p>The <a href="https://arxiv.org/abs/2607.28979v2">MoT method</a> routes keys and values through translators. The <code>knlp_modified_mot</code> test uses a <a href="https://github.com/mcgrof/MoT/tree/9fb5e6f2a63981a53da1769c72e000a840ac976b">pinned fork</a>. It preserves identical token IDs across this GPT-2 pair, including during channel profiling. It trains on frozen token rows.</p>
+    <p>Source attention picks at most 128 earlier keys. The modified code applies a dense causal mask for just those keys and checks it against an independent reference. The dense mask still uses quadratic working memory. A smaller set of keys does not imply faster attention here.</p>
+  </section>
+</section>
+<section class="site-section">
+  <h2>What the controls ruled out</h2>
+  <div class="protocol">
+    <section><p>The first two layers run exactly. The experiment injects KV at receiver layers 17, 19, 21 and 23. Layer 23 has no later prefix-cache layer to affect. All 189 contexts within the key budget reproduced the native tokens in the no-injection replay.</p></section>
+    <section><p>Every NewsQA context exceeded that budget. The four other tasks had intervals spanning zero for the translation effect. This specific recipe stopped short of its quality goal. Scoring a faster serving path would also require timing the sender, replay and cache installation.</p></section>
+  </div>
+  <aside>The modified fork retains its PolyForm Noncommercial License. The exact trained tensors, manifest and token records are unavailable publicly. New inputs can test the procedure.</aside>
+  <nav class="footlinks" aria-label="Reproduction"><a href="kv-cache-sharing.html#reproduce">Pinned setup</a><a href="https://github.com/mcgrof/knlp/blob/main/research/kv_translate/mot_author/README.md">Controls and runbook</a><a href="kv-sharing-mcp.html">Sharing MCP</a></nav>
+</section>
+</main>
+<footer class="site-footer site-wrap">
+  <a href="index.html#research">← knlp research</a>
+  <a href="kv-cache-sharing.html">Cross-model studies</a>
+  <a href="prefix-integrity-analysis.html">Prefix integrity experiments</a>
+</footer>
+</body>
+</html>

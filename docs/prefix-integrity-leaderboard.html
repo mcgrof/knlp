@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="kv-sharing-feed" content="">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prefix integrity leaderboard | knlp</title>
+  <meta name="description" content="Compare cross-question reuse, modeled cache contracts and measured output drift. See which cross-model methods still need an integrity check.">
+  <link rel="canonical" href="https://knlp.io/prefix-integrity-leaderboard.html">
+  <link rel="stylesheet" href="assets/knlp.css">
+  <link rel="stylesheet" href="assets/kv-leaderboard.css">
+  <script src="assets/kv-leaderboard.js" defer></script>
+</head>
+<body class="site-page board">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <a class="site-brand" href="index.html">knlp</a>
+  <nav class="site-nav-links" aria-label="Research">
+    <a href="kv-sharing-leaderboard.html">KV sharing</a>
+    <a href="prefix-integrity-leaderboard.html" aria-current="page">Prefix integrity</a>
+    <a href="kv-sharing-mcp.html">Sharing MCP</a>
+    <a href="auto-research.html#kv-sharing">Automatic research</a>
+  </nav>
+</header>
+<main id="main" class="site-wrap">
+<section class="site-hero">
+  <div>
+    <p class="site-eyebrow">Prefix Integrity Analysis · leaderboard</p>
+    <h1>Did reuse <span>change the answer?</span></h1>
+    <p class="site-lead">On a 16K prompt, selecting key/value entries for each question kept <strong>100%</strong> of previously correct answers. Reusing the first question’s selection kept <strong>33%</strong>. Both retained a quarter of the cache.</p>
+    <div class="site-actions">
+      <a class="site-button primary" href="#sharing">Cross-model checks ↓</a>
+      <a class="site-button" href="#contracts">Cache contracts ↓</a><a class="site-button" href="#runs">New runs ↓</a>
+    </div>
+  </div>
+  <figure class="figure">
+    <h2>Same budget, different questions</h2>
+    <p>Qwen2.5-7B-Instruct · 16,384 tokens · 25% retained</p>
+    <ol class="ranks">
+      <li style="--value:100%;--fill:var(--mint)"><span>Current question</span><i aria-hidden="true"></i><b>100%</b></li>
+      <li style="--value:33%;--fill:var(--rose)"><span>First selection</span><i aria-hidden="true"></i><b>33%</b></li>
+      <li style="--value:0%;--fill:var(--site-amber)"><span>Fixed window</span><i aria-hidden="true"></i><b>0%</b></li>
+    </ol>
+    <figcaption>Planted facts across six prefixes. Only facts the dense model answered correctly count. This adaptive selector mimics SnapKV. The fixed policy retains a sink and recent tokens. <a href="prefix-integrity-analysis.html#reuse-results">All budgets</a></figcaption>
+  </figure>
+</section>
+<section class="site-section" id="sharing">
+  <div class="site-section-head">
+    <div><span class="site-section-label">Cross-model coverage</span><h2>Which methods can we check?</h2></div>
+    <p>Six methods have a GPU check for reuse across questions. Earlier quality studies did not establish branch parity. A supported test earns no credit until it runs. <a href="#runs">See measured outcomes ↓</a></p>
+  </div>
+  <div class="scroll" tabindex="0" role="region" aria-label="Cross-model test support">
+    <table class="matrix">
+      <thead><tr><th scope="col">Method</th><th scope="col">Branch check</th><th scope="col">What to hold fixed or isolate</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">knlp rotation and ridge</th><td>Included</td><td>Token grid, rotary positions and fitted key and value maps.</td></tr>
+        <tr><th scope="row">Full-Head and CacheBridge</th><td>Optional</td><td>Layer selection, head mapping, calibration and repair weights.</td></tr>
+        <tr><th scope="row">DroidSpeak</th><td>Optional</td><td>Both checkpoints and the interval of rebuilt layers.</td></tr>
+        <tr><th scope="row">KV-Lingo</th><td>Optional · first 4B → 8B switch only</td><td>Cache ownership and the missing span. Later switches and the reverse direction remain outside this check.</td></tr>
+        <tr><th scope="row">Swarm Telepathy</th><td class="caution">Unavailable</td><td>Token span alignment, prompt embeddings and mapper weights.</td></tr>
+        <tr><th scope="row">RaReCache</th><td class="caution">Unavailable</td><td>Repair positions, selection inputs and the repair budget.</td></tr>
+        <tr><th scope="row">knlp modified MoT</th><td class="caution">Unavailable</td><td>Selection ledger, injection sites and original positions.</td></tr>
+        <tr><th scope="row">knlp hybrid</th><td class="caution">Unavailable</td><td>Rebuild depth and the maps on all remaining layers.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="small">For optional checks, supply a separate set of prefixes and follow-up questions using <code>prefix_bank</code> and <code>prefix_bank_sha256</code>. The <a href="knlp-cache-maps.html">knlp rotation and ridge</a> tests use the same prefixes as their quality evaluation. <a href="kv-sharing-mcp.html">Configure the server</a></p>
+  <aside><strong>Two references matter.</strong> The same algorithm run on a fresh copy isolates errors caused by sharing. A native receiver measures the quality cost of the algorithm itself. <a href="kv-sharing-leaderboard.html">Compare answer quality</a></aside>
+</section>
+<section id="runs" class="site-section" aria-labelledby="run-title">
+  <div class="site-section-head">
+    <div><span class="site-section-label">New GPU runs · shared server</span>
+    <h2 id="run-title">Prefix checks by run</h2></div>
+    <p>A pass requires unchanged shared tensors, identical rebuilt cache tensors and identical answer logits for each branch. A missing or smoke-only check stays unmeasured. Each run appears once per scope. KV-Lingo keeps the two starting orders separate.</p>
+  </div>
+<!-- kv-summary:start -->
+<!-- kv-summary:end -->
+  <div data-runs="integrity" aria-live="polite">
+    <p class="small" data-empty>No new GPU runs have been published here. The earlier studies above are independent of this server.</p>
+  </div>
+</section>
+<section class="site-section" id="contracts">
+  <div class="site-section-head">
+    <div><span class="site-section-label">CPU contract checks · 12 methods</span><h2>What can a prefix key identify?</h2></div>
+    <p>Synthetic manifests model 64 tokens in four-token blocks. Each contract describes a particular stored object. A method can have more than one kind of object, as HiSparse shows.</p>
+  </div>
+  <div class="controls" role="group" aria-label="Filter historical studies" hidden>
+    <button type="button" aria-pressed="true" data-filter="all">All contracts</button>
+    <button type="button" aria-pressed="false" data-filter="backing">Prefix reuse</button>
+    <button type="button" aria-pressed="false" data-filter="codec">Special loader</button>
+    <button type="button" aria-pressed="false" data-filter="routing">Read decisions</button>
+    <button type="button" aria-pressed="false" data-filter="risk">Unsafe reuse</button>
+  </div>
+  <div class="scroll" tabindex="0" role="region" aria-label="Prefix contract classifications">
+    <table class="matrix">
+      <thead><tr><th scope="col">Saved object</th><th scope="col">Modeled verdict</th><th scope="col">Integration consequence</th></tr></thead>
+      <tbody>
+        <tr data-group="backing"><th scope="row">StreamingLLM, HiSparse host history</th><td class="good">Prefix offload passes</td><td>Keep the declared layout. A fixed window can still lose older facts.</td></tr>
+        <tr data-group="codec"><th scope="row">KIVI, Knorm</th><td class="caution">Custom connector</td><td>Restore the codec or the per-head token positions.</td></tr>
+        <tr data-group="routing"><th scope="row">Quest, HiSparse selected reads</th><td class="caution">Routing only</td><td>Choose what to read for each query. Keep the backing history available.</td></tr>
+        <tr data-group="risk"><th scope="row">SnapKV, SnapStream, Expected Attention, TOVA, H2O, PyramidKV, Ada-KV</th><td class="loss">Unsafe under a prefix-only key</td><td>These modeled selections depend on the query. Keep the view private or key it by all relevant inputs and handle its layout.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="small">These classifications apply to the <a href="prefix-integrity-analysis.html#published-methods">modeled contracts</a>. A production loader still needs real tensor and position checks. <a href="prefix-integrity-analysis.html#pia-mcp">Run the contract tools</a></p>
+</section>
+<section id="drift" class="site-section">
+  <div class="site-section-head">
+    <div><span class="site-section-label">Separate GPU test · actual KVPress methods</span><h2>Which output changed least?</h2></div>
+    <p>Qwen2.5-7B-Instruct, 5,662 tokens, about 25% retained. Smaller KL divergence means a closer next-token distribution. The question came after compression, so this test cannot measure cross-query reuse.</p>
+  </div>
+  <div class="protocol">
+    <figure class="figure">
+      <h2>Next-token KL · lower is closer</h2>
+      <ol class="ranks">
+      <li style="--value:12.14%;--fill:var(--site-cyan)"><span>SnapKV</span><i aria-hidden="true"></i><b>0.425</b></li>
+      <li style="--value:20.46%;--fill:var(--site-cyan)"><span>TOVA</span><i aria-hidden="true"></i><b>0.716</b></li>
+      <li style="--value:24.57%;--fill:var(--site-cyan)"><span>Expected Attention</span><i aria-hidden="true"></i><b>0.860</b></li>
+      <li style="--value:56.37%;--fill:var(--site-cyan)"><span>H2O</span><i aria-hidden="true"></i><b>1.973</b></li>
+      <li style="--value:71.71%;--fill:var(--site-cyan)"><span>StreamingLLM</span><i aria-hidden="true"></i><b>2.510</b></li>
+      <li style="--value:99.6%;--fill:var(--site-cyan)"><span>Knorm</span><i aria-hidden="true"></i><b>3.486</b></li>
+    </ol>
+      <figcaption>Each bar starts at zero and spans a scale of 0 to 3.5. <a href="prefix-integrity-analysis.html#kvpress-drift">Measured KL and top-1 agreement</a></figcaption>
+    </figure>
+    <section><h3>Why SnapKV can finish first here</h3><p>The method changed the next-token distribution least in this test. A separate contract check asks whether another question can reuse the same selection. The two tests can give different answers.</p>
+    <p>There were only four probes. The dense model retrieved the planted fact on two of them. Low drift can preserve a wrong answer. PyramidKV and Ada-KV lacked valid measurements in this run.</p>
+    <nav class="footlinks" aria-label="Reproduction"><a href="prefix-integrity-analysis.html#run-it">Reproduce the tests</a><a href="lmcache-prefix-integrity.html">See private branches</a></nav></section>
+  </div>
+</section>
+</main>
+<footer class="site-footer site-wrap">
+  <a href="index.html#research">← knlp research</a>
+  <a href="kv-cache-sharing.html">Cross-model studies</a>
+  <a href="prefix-integrity-analysis.html">Prefix integrity experiments</a>
+</footer>
+</body>
+</html>

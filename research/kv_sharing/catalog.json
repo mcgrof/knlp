@@ -1,0 +1,504 @@
+{
+  "full_head_mapping": {
+    "algorithm_id": "full_head_mapping",
+    "name": "Full-Head Mapping",
+    "adapter": "mapping",
+    "paper_id": "2608.03893",
+    "scope": "Independent fit using all source heads. Use the same calibration rows as CacheBridge. Optional branching check needs a prefix bank.",
+    "tests": [
+      "quality",
+      "calibration",
+      "restoration",
+      "prefix_integrity"
+    ],
+    "reference": "kv-cache-sharing.html#transfer-comparison",
+    "entry": "published.run_pair",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "direct"
+    ]
+  },
+  "cache_bridge": {
+    "algorithm_id": "cache_bridge",
+    "name": "CacheBridge",
+    "adapter": "mapping",
+    "paper_id": "2609.00891",
+    "scope": "Independent head-local fit with attention repair. Excludes Fused-Fit build-time claims. Optional branching check needs a prefix bank.",
+    "tests": [
+      "quality",
+      "calibration",
+      "restoration",
+      "prefix_integrity"
+    ],
+    "reference": "kv-cache-sharing.html#transfer-comparison",
+    "entry": "published.run_pair",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "direct"
+    ]
+  },
+  "kv_lingo": {
+    "algorithm_id": "kv_lingo",
+    "name": "KV-Lingo",
+    "adapter": "lingo",
+    "paper_id": "2609.32610",
+    "scope": "Independent retained-cache translation. Requires both directed maps and both starting orders. Optional branching check needs a prefix bank. Branch coverage is limited to the first 4B to 8B switch.",
+    "tests": [
+      "quality",
+      "switching",
+      "restoration",
+      "prefix_integrity"
+    ],
+    "reference": "kv-lingo.html",
+    "entry": "published.kv_lingo_coqa_runner",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "same transcript",
+      "alternating native trajectory",
+      "both starting orders"
+    ]
+  },
+  "droidspeak": {
+    "algorithm_id": "droidspeak",
+    "name": "DroidSpeak",
+    "adapter": "droidspeak",
+    "paper_id": "2411.02820",
+    "scope": "Profile a layer interval on compatible models. Compare reuse and native on separate examples. Optional branching check needs a prefix bank.",
+    "tests": [
+      "quality",
+      "repair",
+      "latency",
+      "restoration",
+      "prefix_integrity"
+    ],
+    "reference": "droidspeak.html",
+    "entry": "research.droidspeak.run_baseline",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "direct reuse",
+      "sender prefill"
+    ]
+  },
+  "swat": {
+    "algorithm_id": "swat",
+    "name": "Swarm Telepathy (SwaT)",
+    "adapter": "swat",
+    "paper_id": "2610.15095",
+    "scope": "Pinned external release. Cross-tokenizer mapping with a reduced training budget.",
+    "tests": [
+      "quality",
+      "calibration",
+      "tokenizer"
+    ],
+    "reference": "kv-cache-sharing.html#swat",
+    "entry": "swat",
+    "gpus": 2,
+    "evidence_kind": "historical experiment",
+    "external_code": true,
+    "controls": [
+      "native"
+    ]
+  },
+  "mot": {
+    "algorithm_id": "mot",
+    "name": "Mixture-of-Translators",
+    "adapter": "mot",
+    "paper_id": "2607.28979",
+    "scope": "Pinned external author baseline. Keep author readiness and modified replay results separate.",
+    "tests": [
+      "replay",
+      "quality"
+    ],
+    "reference": "kv-cache-sharing.html#mot",
+    "entry": "mot_author.runner",
+    "gpus": 1,
+    "evidence_kind": "author baseline, separate from the measured modified implementation",
+    "external_code": true,
+    "controls": [
+      "native"
+    ]
+  },
+  "knlp_modified_mot": {
+    "algorithm_id": "knlp_modified_mot",
+    "name": "knlp modified MoT",
+    "adapter": "mot",
+    "paper_id": "2607.28979",
+    "scope": "Modified external replay, aligned tokenizer and channel controls. Separate from the author baseline.",
+    "tests": [
+      "replay",
+      "quality"
+    ],
+    "reference": "knlp-modified-mot.html",
+    "entry": "mot_author.runner",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": true,
+    "controls": [
+      "native",
+      "selected replay",
+      "translation",
+      "oracle injection"
+    ]
+  },
+  "rarecache": {
+    "algorithm_id": "rarecache",
+    "name": "RaReCache",
+    "adapter": "rarecache",
+    "paper_id": "2610.11358",
+    "scope": "Independent reconstruction. Needs archived implementation, mapper and matched controls. Fixed 50% screen.",
+    "tests": [
+      "quality",
+      "repair"
+    ],
+    "reference": "kv-cache-sharing.html#rarecache",
+    "entry": "",
+    "gpus": 1,
+    "evidence_kind": "archived external comparison",
+    "external_code": true,
+    "controls": [
+      "native",
+      "rank30",
+      "rank50",
+      "uniform50"
+    ]
+  },
+  "knlp_hybrid": {
+    "algorithm_id": "knlp_hybrid",
+    "name": "knlp native prefix layers + KV-Lingo",
+    "adapter": "hybrid",
+    "paper_id": null,
+    "scope": "Independent one-hop reconstruction with exact bottom layers. This oracle does not establish time savings.",
+    "tests": [
+      "quality",
+      "repair"
+    ],
+    "reference": "knlp-hybrid.html",
+    "entry": "published.kv_lingo_onehop_runner",
+    "gpus": 1,
+    "evidence_kind": "independent retest of a historical diagnostic",
+    "external_code": false,
+    "controls": [
+      "native",
+      "unrepaired translation",
+      "native bottom layers"
+    ]
+  },
+  "knlp_rotation": {
+    "algorithm_id": "knlp_rotation",
+    "name": "knlp scaled Procrustes",
+    "adapter": "maps",
+    "paper_id": null,
+    "scope": "Independent transfer retest. Matching tokenization, pre-rotary keys, separate key and value maps.",
+    "tests": [
+      "quality",
+      "distribution",
+      "restoration",
+      "shuffle",
+      "components",
+      "prefix_integrity",
+      "calibration"
+    ],
+    "reference": "knlp-cache-maps.html",
+    "entry": "",
+    "gpus": 1,
+    "evidence_kind": "independent retest of a historical baseline",
+    "external_code": false,
+    "controls": [
+      "native",
+      "K only",
+      "V only",
+      "shuffled fit"
+    ]
+  },
+  "knlp_ridge": {
+    "algorithm_id": "knlp_ridge",
+    "name": "knlp centered ridge",
+    "adapter": "maps",
+    "paper_id": null,
+    "scope": "Independent transfer retest. Matching tokenization, pre-rotary keys, separate key and value maps.",
+    "tests": [
+      "quality",
+      "distribution",
+      "restoration",
+      "shuffle",
+      "components",
+      "prefix_integrity",
+      "calibration"
+    ],
+    "reference": "knlp-cache-maps.html",
+    "entry": "",
+    "gpus": 1,
+    "evidence_kind": "independent retest of a historical baseline",
+    "external_code": false,
+    "controls": [
+      "native",
+      "K only",
+      "V only",
+      "shuffled fit"
+    ]
+  },
+  "knlp_controls": {
+    "algorithm_id": "knlp_controls",
+    "name": "knlp Cache controls",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Identity, no cache, wrong context, RoPE and permutation checks. Diagnostic only.",
+    "tests": [
+      "restoration",
+      "shuffle",
+      "distribution"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "run_a0",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "wrong prompt",
+      "permuted slots",
+      "scrambled positions",
+      "no cache"
+    ]
+  },
+  "knlp_affine": {
+    "algorithm_id": "knlp_affine",
+    "name": "knlp Structured affine",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Select layer and head support on development data. Includes wrong prompt and no-cache controls.",
+    "tests": [
+      "quality",
+      "distribution",
+      "shuffle",
+      "components",
+      "calibration"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "run_a1",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "no cache",
+      "wrong prompt",
+      "K only",
+      "V only"
+    ]
+  },
+  "knlp_weighted": {
+    "algorithm_id": "knlp_weighted",
+    "name": "knlp Attention-weighted affine",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Attention mass weighting with same-size unweighted fit.",
+    "tests": [
+      "quality",
+      "distribution",
+      "calibration"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "run_a2",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "no cache",
+      "unweighted"
+    ]
+  },
+  "knlp_residual": {
+    "algorithm_id": "knlp_residual",
+    "name": "knlp Residual MLP",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Tensor loss, behavioral loss and weighted initialization relative to affine.",
+    "tests": [
+      "quality",
+      "distribution",
+      "calibration"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "run_a3",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "affine",
+      "weighted_affine",
+      "mlp_kv",
+      "mlp_behaviour",
+      "weighted_behaviour"
+    ]
+  },
+  "knlp_layer_repair": {
+    "algorithm_id": "knlp_layer_repair",
+    "name": "knlp Layer repair oracle",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Layer and prefix replacements. Diagnostic upper bound only.",
+    "tests": [
+      "repair"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "run_a4",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "no cache",
+      "one layer",
+      "native prefix"
+    ]
+  },
+  "knlp_foldable": {
+    "algorithm_id": "knlp_foldable",
+    "name": "knlp Foldable correction",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Foldable linear and residual corrections. Read native runner diagnostics.",
+    "tests": [
+      "calibration",
+      "distribution"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "run_h1",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "linear",
+      "residual MLP"
+    ]
+  },
+  "knlp_probe": {
+    "algorithm_id": "knlp_probe",
+    "name": "knlp Probe distillation",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Tensor and relevant vs unrelated probe supervision. Requires a signal result.",
+    "tests": [
+      "calibration",
+      "distribution"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "train_probe_distillation",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "tensor",
+      "relevant",
+      "unrelated"
+    ]
+  },
+  "knlp_recovery": {
+    "algorithm_id": "knlp_recovery",
+    "name": "knlp Selective replay",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Manifest-selected replay, donor controls and optional timing.",
+    "tests": [
+      "repair",
+      "replay",
+      "latency"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "recovery_runner",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native",
+      "oracle",
+      "uniform",
+      "lexical",
+      "query selection"
+    ]
+  },
+  "knlp_sparse_repair": {
+    "algorithm_id": "knlp_sparse_repair",
+    "name": "knlp Sparse repair",
+    "adapter": "legacy",
+    "paper_id": null,
+    "scope": "Fixed token budget with uniform, key deviation, optional uniform-block and KRI-block controls. Raw generations need separate scoring.",
+    "tests": [
+      "repair",
+      "replay",
+      "latency"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "sharing.run_repair_screen",
+    "gpus": 1,
+    "evidence_kind": "historical experiment",
+    "external_code": false,
+    "controls": [
+      "native_recompute",
+      "native_restore",
+      "mapped_unrepaired",
+      "mapped_uniform",
+      "mapped_key_deviation",
+      "mapped_uniform_blocks",
+      "mapped_kri_blocks",
+      "native_donor"
+    ]
+  },
+  "knlp_byte_bridge": {
+    "algorithm_id": "knlp_byte_bridge",
+    "name": "knlp cache bridge by byte position",
+    "adapter": "archives",
+    "paper_id": null,
+    "scope": "External frozen rotation and scaled ridge runner. One direction per job. Its own logs hold the paired scores.",
+    "tests": [
+      "quality",
+      "tokenizer",
+      "distribution",
+      "components",
+      "shuffle",
+      "restoration"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "",
+    "gpus": 1,
+    "evidence_kind": "archived external comparison",
+    "external_code": true,
+    "controls": [
+      "native"
+    ]
+  },
+  "knlp_query_ridge": {
+    "algorithm_id": "knlp_query_ridge",
+    "name": "knlp query-weighted ridge",
+    "adapter": "archives",
+    "paper_id": null,
+    "scope": "External development sweep with key-only and joint transfer, query-aware weighting and native checks.",
+    "tests": [
+      "distribution",
+      "components",
+      "calibration"
+    ],
+    "reference": "knlp-sharing-controls.html",
+    "entry": "",
+    "gpus": 1,
+    "evidence_kind": "archived external comparison",
+    "external_code": true,
+    "controls": [
+      "native"
+    ]
+  }
+}

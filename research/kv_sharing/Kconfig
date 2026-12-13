@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: MIT
+menuconfig KNLP_KV_SHARING
+	bool "Cross-model KV sharing MCP"
+	default n
+	help
+	  Package only the selected adapters. Building never starts a GPU job.
+
+if KNLP_KV_SHARING
+
+config KV_SHARING_FULL_HEAD_MAPPING
+	bool "Full-Head Mapping"
+	default n
+
+config KV_SHARING_CACHE_BRIDGE
+	bool "CacheBridge"
+	default n
+
+config KV_SHARING_KV_LINGO
+	bool "KV-Lingo"
+	default n
+
+config KV_SHARING_DROIDSPEAK
+	bool "DroidSpeak"
+	default n
+
+config KV_SHARING_SWAT
+	bool "Swarm Telepathy (SwaT)"
+	default n
+
+config KV_SHARING_MOT
+	bool "Mixture-of-Translators"
+	default n
+
+config KV_SHARING_KNLP_MODIFIED_MOT
+	bool "knlp modified MoT"
+	default n
+
+config KV_SHARING_RARECACHE
+	bool "RaReCache"
+	default n
+
+config KV_SHARING_KNLP_HYBRID
+	bool "knlp native prefix layers + KV-Lingo"
+	default n
+
+config KV_SHARING_KNLP_ROTATION
+	bool "knlp scaled Procrustes"
+	default n
+
+config KV_SHARING_KNLP_RIDGE
+	bool "knlp centered ridge"
+	default n
+
+config KV_SHARING_KNLP_CONTROLS
+	bool "knlp Cache controls"
+	default n
+
+config KV_SHARING_KNLP_AFFINE
+	bool "knlp Structured affine"
+	default n
+
+config KV_SHARING_KNLP_WEIGHTED
+	bool "knlp Attention-weighted affine"
+	default n
+
+config KV_SHARING_KNLP_RESIDUAL
+	bool "knlp Residual MLP"
+	default n
+
+config KV_SHARING_KNLP_LAYER_REPAIR
+	bool "knlp Layer repair oracle"
+	default n
+
+config KV_SHARING_KNLP_FOLDABLE
+	bool "knlp Foldable correction"
+	default n
+
+config KV_SHARING_KNLP_PROBE
+	bool "knlp Probe distillation"
+	default n
+
+config KV_SHARING_KNLP_RECOVERY
+	bool "knlp Selective replay"
+	default n
+
+config KV_SHARING_KNLP_SPARSE_REPAIR
+	bool "knlp Sparse repair"
+	default n
+
+config KV_SHARING_KNLP_BYTE_BRIDGE
+	bool "knlp cache bridge by byte position"
+	default n
+
+config KV_SHARING_KNLP_QUERY_RIDGE
+	bool "knlp query-weighted ridge"
+	default n
+
+endif

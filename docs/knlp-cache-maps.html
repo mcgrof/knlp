@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>knlp rotation and ridge cache maps | knlp</title>
+  <meta name="description" content="Two independent baselines map keys and values between models on an aligned token grid. Both need real GPU validation.">
+  <link rel="canonical" href="https://knlp.io/knlp-cache-maps.html">
+  <link rel="stylesheet" href="assets/knlp.css">
+  <link rel="stylesheet" href="assets/kv-leaderboard.css">
+</head>
+<body class="site-page board">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <a class="site-brand" href="index.html">knlp</a>
+  <nav class="site-nav-links" aria-label="Research">
+    <a href="kv-sharing-leaderboard.html">KV sharing</a>
+    <a href="prefix-integrity-leaderboard.html">Prefix integrity</a>
+    <a href="kv-sharing-mcp.html">Sharing MCP</a>
+    <a href="auto-research.html#kv-sharing">Automatic research</a>
+  </nav>
+</header>
+<main id="main" class="site-wrap">
+<header class="method-header">
+  <p class="site-eyebrow">knlp baselines · GPU validation pending</p>
+  <h1>Does a rotation suffice, <span>or does the map need more freedom?</span></h1>
+  <p class="site-lead">Fit two maps to the same calibration documents. One preserves directions up to an orthogonal transformation and a global scale when widths match. The other can stretch some directions and shrink others. Only a held-out transfer test can tell whether that flexibility helps.</p>
+  <div class="site-actions"><a class="site-button primary" href="kv-sharing-mcp.html">Test a map</a><a class="site-button" href="https://github.com/mcgrof/knlp/blob/main/research/kv_sharing/adapters/maps.py">Read the implementation</a></div>
+</header>
+<section class="site-section">
+  <div class="site-section-head">
+    <div><span class="site-section-label">One source layer per receiver layer</span><h2>Two ways to fit the same data</h2></div>
+    <p>The inputs X and targets Y are centered observations at matching token positions. Each receiver layer uses the source layer closest in relative depth. Each method fits separate maps for keys and values, then restores the receiver mean.</p>
+  </div>
+  <div class="protocol">
+    <section class="figure">
+      <h2>knlp rotation</h2>
+      <p><code>knlp_rotation</code> · scaled Procrustes</p>
+      <p class="formula">XᵀY = UΣVᵀ &nbsp; → &nbsp; W = sUVᵀ</p>
+      <p>The scale s minimizes squared error after alignment. At unequal widths the rectangular map can preserve distances only on the subspace it retains. This adapts an alignment idea from <a href="kv-cache-sharing.html#platos-key">Plato’s Key</a> to full attention caches. The original factual test replaces a single hidden state.</p>
+    </section>
+    <section class="figure">
+      <h2>knlp ridge</h2>
+      <p><code>knlp_ridge</code> · regularized least squares</p>
+      <p class="formula">(XᵀX + nαI) W = XᵀY</p>
+      <p>The penalty α limits the size of the coefficients across n calibration rows. After the solve, a common scale matches the total squared magnitude of the centered receiver targets. Unlike an orthogonal map, ridge can change the relative scale of different directions.</p>
+    </section>
+  </div>
+</section>
+<section class="site-section">
+  <h2>What counts as evidence?</h2>
+  <div class="protocol">
+    <section><p>Both versions require matching token IDs, including at the boundaries between prefix, query and answer. They capture keys before rotary position encoding, after key normalization where present. They apply the receiver’s own rotary encoding after mapping. This differs from <a href="kv-lingo.html#method">KV-Lingo’s</a> pre-normalization capture and learned distillation.</p></section>
+    <section><p>Load a fresh native cache as the quality reference. Shuffle the training correspondences, then swap keys or values alone. For each held-out prefix, compare multiple branches against fresh translations and check that reuse never changes the shared tensors. A successful reload and a useful answer are separate outcomes.</p></section>
+  </div>
+  <aside><strong>Independent implementations.</strong> These are baseline fits built from established methods. The small example checks execution only. A score requires a separate, held-out evaluation.</aside>
+  <nav class="footlinks" aria-label="Next steps"><a href="https://github.com/mcgrof/knlp/blob/main/research/kv_sharing/MAPS.md">Run the maps</a><a href="kv-sharing-leaderboard.html#runs">Matched comparisons</a><a href="prefix-integrity-leaderboard.html#runs">Branch checks</a></nav>
+</section>
+</main>
+<footer class="site-footer site-wrap">
+  <a href="index.html#research">← knlp research</a>
+  <a href="kv-cache-sharing.html">Cross-model studies</a>
+  <a href="prefix-integrity-analysis.html">Prefix integrity experiments</a>
+</footer>
+</body>
+</html>

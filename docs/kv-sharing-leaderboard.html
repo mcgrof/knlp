@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="kv-sharing-feed" content="">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KV cache sharing leaderboard | knlp</title>
+  <meta name="description" content="Compare cross-model cache sharing against matched receiver controls. See quality, workload limits and prefix integrity separately.">
+  <link rel="canonical" href="https://knlp.io/kv-sharing-leaderboard.html">
+  <link rel="stylesheet" href="assets/knlp.css">
+  <link rel="stylesheet" href="assets/kv-leaderboard.css">
+  <script src="assets/kv-leaderboard.js" defer></script>
+</head>
+<body class="site-page board">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <a class="site-brand" href="index.html">knlp</a>
+  <nav class="site-nav-links" aria-label="Research">
+    <a href="kv-sharing-leaderboard.html" aria-current="page">KV sharing</a>
+    <a href="prefix-integrity-leaderboard.html">Prefix integrity</a>
+    <a href="kv-sharing-mcp.html">Sharing MCP</a>
+    <a href="auto-research.html#kv-sharing">Automatic research</a>
+  </nav>
+</header>
+<main id="main" class="site-wrap">
+<section class="site-hero">
+  <div>
+    <p class="site-eyebrow">Cross-model KV cache sharing · leaderboard</p>
+    <h1>Which handoffs <span>kept quality?</span></h1>
+    <p class="site-lead"><strong>Swarm Telepathy improved all four task scores in one direction.</strong> DroidSpeak cleared its quality threshold after rebuilding four layers. Different model pairs and tests prevent a head-to-head ranking. Neither study established a cheaper end-to-end handoff.</p>
+    <div class="site-actions">
+      <a class="site-button primary" href="#rankings">Rank alternatives ↓</a>
+      <a class="site-button" href="prefix-integrity-leaderboard.html#sharing">Check reuse safety</a><a class="site-button" href="#runs">New runs ↓</a>
+    </div>
+  </div>
+  <figure class="figure">
+    <h2>Swarm Telepathy vs. native prefill</h2>
+    <p>Granite-3.3-8B-Instruct → SmolLM3-3B</p>
+    <div class="plot">
+      <div class="point"><span>HellaSwag</span><i class="axis" role="img" aria-label="95% interval from 0.76 to 17.19" style="--lo:3.04%;--x:34.36%;--hi:31.24%"></i><b>+8.59</b></div>
+      <div class="point"><span>HotpotQA</span><i class="axis" role="img" aria-label="95% interval from 7.84 to 24.76" style="--lo:31.36%;--x:64.88%;--hi:0.96%"></i><b>+16.22</b></div>
+      <div class="point"><span>MuSiQue</span><i class="axis" role="img" aria-label="95% interval from 5.87 to 17.39" style="--lo:23.48%;--x:46.36%;--hi:30.44%"></i><b>+11.59</b></div>
+      <div class="point"><span>SQuAD</span><i class="axis" role="img" aria-label="95% interval from 4.40 to 19.29" style="--lo:17.60%;--x:47.76%;--hi:22.84%"></i><b>+11.94</b></div>
+      <div class="point" aria-hidden="true"><span></span><div class="ticks"><span>0</span><span>+12.5</span><span>+25</span></div><span></span></div>
+    </div>
+    <figcaption>Gain in points with paired 95% intervals, 128 examples per task. HellaSwag uses accuracy. The other tasks use token F1, which measures answer overlap. <a href="kv-cache-sharing.html#swat">All scores</a></figcaption>
+  </figure>
+</section>
+<section id="studies" class="site-section" aria-labelledby="studies-title">
+  <div class="site-section-head">
+    <div><span class="site-section-label">Published knlp retests</span><h2 id="studies-title">Each method against its controls</h2></div>
+    <p>These are earlier studies with different quality rules. Each link opens the protocol and supporting numbers. A score measures answer quality. It cannot certify prefix integrity or serving speed.</p>
+  </div>
+  <div class="controls" role="group" aria-label="Filter historical studies" hidden>
+    <button type="button" aria-pressed="true" data-filter="all">All studies</button>
+    <button type="button" aria-pressed="false" data-filter="handoff">One handoff</button>
+    <button type="button" aria-pressed="false" data-filter="repeat">Repeated switches</button>
+    <button type="button" aria-pressed="false" data-filter="custom">knlp variants</button>
+  </div>
+  <article class="story" id="swat" data-group="handoff">
+    <div><h3><a href="kv-cache-sharing.html#swat">Swarm Telepathy</a></h3><p class="group">Granite-3.3-8B-Instruct → SmolLM3-3B · 4 × 128 examples</p></div>
+    <div><span class="score good">4 of 4</span><p>Held-out tasks with a gain over native prefill</p></div>
+    <div><span class="status good">One direction improved</span><p>The mapper used the receiver’s prompt embeddings. Training used fewer updates than the paper. Repeated switching remains untested.</p></div>
+  </article>
+  <article class="story" id="droidspeak" data-group="handoff">
+    <div><h3><a href="droidspeak.html#held-out">DroidSpeak</a></h3><p class="group">Two Mistral-7B adapters · HotpotQA · 50 profile + 50 held out</p></div>
+    <div><span class="score good">31.49 vs. 28.87</span><p>Token F1 points, repaired vs. native</p></div>
+    <div><span class="status good">Passed the 27.42 floor</span><p>Rebuilding layers 14–17 cleared the floor. Direct reuse scored 22.63. This small split cannot establish a general improvement over native prefill.</p></div>
+  </article>
+  <article class="story" id="rarecache" data-group="handoff">
+    <div><h3><a href="kv-cache-sharing.html#rarecache">RaReCache</a></h3><p class="group">Qwen3-0.6B → 14B · GSM8K · 1,319 questions · reconstruction</p></div>
+    <div><span class="score loss">91.43% vs. 95.00%</span><p>Accuracy, rank-selected 50% repair vs. native</p></div>
+    <div><span class="status loss">Missed the 3-point margin</span><p>Uniform 50% repair scored 89.54%. Ranking helped at the same repair budget, but the one-sided 95% upper bound on loss was 4.62 points.</p></div>
+  </article>
+  <article class="story" id="knlp_modified_mot" data-group="handoff custom">
+    <div><h3><a href="knlp-modified-mot.html">knlp modified MoT</a></h3><p class="group">GPT-2 → GPT-2-medium · 5 × 100 examples · modified replay</p></div>
+    <div><span class="score loss">11.11 vs. 19.67</span><p>NewsQA token F1 points, translated replay vs. native</p></div>
+    <div><span class="status loss">Translation helped, gap remained</span><p>The same replay without translation scored 8.43. Translation added 2.68 points on NewsQA. The intervals on the other four tasks crossed zero.</p></div>
+  </article>
+  <article class="story" id="kv_lingo" data-group="repeat">
+    <div><h3><a href="kv-lingo.html#results">KV-Lingo</a></h3><p class="group">Qwen3-4B ↔ 8B · CoQA · 32 development conversations · 10 turns</p></div>
+    <div><span class="score loss">0 of 4</span><p>Checkpoint pairs meeting the full rule</p></div>
+    <div><span class="status loss">Both starting orders required</span><p>Three pairs passed both native comparisons when 8B started. None did when 4B started. The restricted observation still needs fresh data.</p></div>
+  </article>
+  <article class="story" id="knlp_hybrid" data-group="handoff custom">
+    <div><h3><a href="knlp-hybrid.html">knlp hybrid</a></h3><p class="group">Qwen3-4B ↔ 8B · 32 development conversations · frozen maps</p></div>
+    <div><span class="score loss">13.07–16.35</span><p>F1 points lost from 4B to 8B</p></div>
+    <div><span class="status loss">Missed the 3-point limit</span><p>Rebuilding the first 2, 4, 8 or 12 layers failed to qualify a boundary for both directions. Repeated handoffs and timing did not run.</p></div>
+  </article>
+
+  <aside><strong>Outside the rankings.</strong> <a href="kv-cache-sharing.html#platos-key">Plato’s Key</a> swaps a single hidden state. <a href="kv-cache-sharing.html#lmcache">LMCache</a> moves compatible cache data. Neither is a cross-model KV translator. <a href="kv-cache-sharing.html#transfer-comparison">Full-Head and CacheBridge</a> need a matched public run here. The <a href="knlp-cache-maps.html">knlp rotation and ridge maps</a> and the <a href="knlp-sharing-controls.html">other knlp controls</a> need separate evaluations.</aside>
+</section>
+
+<section id="rankings" class="site-section">
+  <div class="site-section-head">
+    <div><span class="site-section-label">Matched historical comparisons</span><h2>Rank the alternatives on one task</h2></div>
+    <p>Each group uses the same prompts and scorer. Higher scores rank first. Native prefill appears in blue. A rank compares point estimates and carries no statistical guarantee.</p>
+  </div>
+  <div class="controls" role="group" aria-label="Select one comparison" hidden>
+    <button type="button" aria-pressed="true" data-filter="all">All groups</button>
+    <button type="button" aria-pressed="false" data-filter="precision">DroidSpeak</button>
+    <button type="button" aria-pressed="false" data-filter="repair">RaReCache</button>
+    <button type="button" aria-pressed="false" data-filter="translation">knlp modified MoT</button>
+  </div>
+  <div class="trials">
+    <figure class="figure" data-group="precision">
+      <h3>DroidSpeak</h3>
+      <p>HotpotQA · two Mistral-7B adapters</p>
+      <p>F1 points · 0–100</p>
+      <ol class="ranks">
+        <li style="--value:31.49%;--fill:var(--mint)"><span>Rebuild four layers</span><i aria-hidden="true"></i><b>31.49</b></li>
+        <li style="--value:28.87%;--fill:var(--site-cyan)"><span>Native receiver</span><i aria-hidden="true"></i><b>28.87</b></li>
+        <li style="--value:22.63%;--fill:var(--site-amber)"><span>Reuse every layer</span><i aria-hidden="true"></i><b>22.63</b></li>
+        <li style="--value:3.2%;--fill:var(--muted)"><span>Sender only</span><i aria-hidden="true"></i><b>3.20</b></li>
+      </ol>
+      <figcaption>50 held-out items. The predeclared quality floor was 27.42. Beating native on this split does not establish superiority. <a href="droidspeak.html#held-out">Source</a></figcaption>
+    </figure>
+    <figure class="figure" data-group="repair">
+      <h3>RaReCache</h3>
+      <p>GSM8K · Qwen3-0.6B → 14B</p>
+      <p>Accuracy (%) · 0–100</p>
+      <ol class="ranks">
+        <li style="--value:94.9962%;--fill:var(--site-cyan)"><span>Native receiver</span><i aria-hidden="true"></i><b>95.00</b></li>
+        <li style="--value:91.4329%;--fill:var(--mint)"><span>Ranked 50%</span><i aria-hidden="true"></i><b>91.43</b></li>
+        <li style="--value:89.5375%;--fill:var(--site-amber)"><span>Uniform 50%</span><i aria-hidden="true"></i><b>89.54</b></li>
+        <li style="--value:86.4291%;--fill:var(--muted)"><span>Ranked 30%</span><i aria-hidden="true"></i><b>86.43</b></li>
+      </ol>
+      <figcaption>1,319 questions. At the same 50% repair budget, ranking gained 1.90 points over uniform repair. Both missed the quality margin. <a href="kv-cache-sharing.html#rarecache">Source</a></figcaption>
+    </figure>
+    <figure class="figure" data-group="translation">
+      <h3>knlp modified MoT</h3>
+      <p>NewsQA · GPT-2 → GPT-2-medium</p>
+      <p>F1 points · 0–100</p>
+      <ol class="ranks">
+        <li style="--value:19.67%;--fill:var(--site-cyan)"><span>Native receiver</span><i aria-hidden="true"></i><b>19.67</b></li>
+        <li style="--value:11.11%;--fill:var(--mint)"><span>Translated replay</span><i aria-hidden="true"></i><b>11.11</b></li>
+        <li style="--value:8.9%;--fill:var(--site-amber)"><span>Native injection</span><i aria-hidden="true"></i><b>8.90</b></li>
+        <li style="--value:8.43%;--fill:var(--muted)"><span>Replay alone</span><i aria-hidden="true"></i><b>8.43</b></li>
+      </ol>
+      <figcaption>100 items. The same replay gained 2.68 points with translated KV. Native injection tests compatibility within the reduced replay. <a href="knlp-modified-mot.html">Source</a></figcaption>
+    </figure>
+  </div>
+</section>
+<section id="runs" class="site-section" aria-labelledby="run-title">
+  <div class="site-section-head">
+    <div><span class="site-section-label">New GPU runs · shared server</span>
+    <h2 id="run-title">Matched comparisons</h2></div>
+    <p>The native receiver reads the full prompt itself. Scores are sorted within a matching model pair, task, protocol and cohort only. The change is candidate minus native. Equal scores tie. Repeats stay separate. A dash marks a missing interval or a method with no competitor.</p>
+  </div>
+<!-- kv-summary:start -->
+<!-- kv-summary:end -->
+  <div data-runs="quality" aria-live="polite">
+    <p class="small" data-empty>No new GPU runs have been published here. The earlier studies above are independent of this server.</p>
+  </div>
+</section>
+<section class="site-section">
+  <div class="site-section-head">
+    <div><span class="site-section-label">Adding a method</span><h2>What earns a comparison?</h2></div>
+    <p>Freeze the model revisions, prompts, scoring code, context and decoding limits. Share the same examples between the native and candidate runs. Keep calibration data separate from the evaluation.</p>
+  </div>
+  <div class="protocol">
+    <section><h3>Match the work</h3><p>Fix the direction and number of switches. Compare a learned mapper with a simpler alternative at equal repair cost. For claims about speed, include sender work, transfer, mapping, receiver repair and cache installation.</p></section>
+    <section><h3>Track reuse separately</h3><p>Change the question while holding the prefix fixed. Check each branch against fresh execution of that method, then score its answers against native prefill. A strong answer on one prompt cannot certify a shared cache.</p></section>
+  </div>
+  <nav class="footlinks" aria-label="Next steps"><a href="kv-sharing-mcp.html">Run a comparison</a><a href="auto-research.html#kv-sharing">From paper to benchmark</a><a href="kv-cache-sharing.html">Read all protocols</a></nav>
+</section>
+</main>
+<footer class="site-footer site-wrap">
+  <a href="index.html#research">← knlp research</a>
+  <a href="kv-cache-sharing.html">Cross-model studies</a>
+  <a href="prefix-integrity-analysis.html">Prefix integrity experiments</a>
+</footer>
+</body>
+</html>

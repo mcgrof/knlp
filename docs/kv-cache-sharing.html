@@ -32,7 +32,7 @@ section{padding:54px 0;border-top:1px solid var(--line)}.sub{color:var(--muted);
 .links{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.links a{display:block;border:1px solid var(--line);border-radius:9px;padding:17px;background:var(--card)}.links a:hover{border-color:rgba(100,182,255,.55);text-decoration:none}.links b{display:block;color:var(--text);margin-bottom:5px}.links span{color:var(--muted)}code{font-family:var(--mono);font-size:.92em;color:#b9dbff}pre{overflow-x:auto;margin:14px 0 0;padding:17px;border:1px solid var(--line);border-radius:8px;background:#080d12;color:#b9dbff;font:12px/1.6 var(--mono);white-space:pre}.fine{font-size:12px;color:var(--dim)}footer{border-top:1px solid var(--line);padding:28px 24px;color:var(--dim);font:11px var(--mono)}
 @media(max-width:1000px){.grid4{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:850px){.grid3,.grid4,.steps{grid-template-columns:1fr}.diagram{grid-template-columns:1fr}.arrow{transform:rotate(90deg);min-height:30px}}
-@media(max-width:700px){main{padding:48px 17px 70px}.grid2,.links{grid-template-columns:1fr}.spacer{display:none}}
+@media(max-width:700px){main{padding:48px 17px 70px;overflow-wrap:anywhere}.grid2,.links{grid-template-columns:1fr}.spacer{display:none}}
 </style>
 </head>
 <body>
@@ -41,13 +41,13 @@ section{padding:54px 0;border-top:1px solid var(--line)}.sub{color:var(--muted);
 </nav></header>
 <main>
 <div class="hero">
-<div class="eyebrow">KV-cache sharing · research tracker · November 2026</div>
+<div class="eyebrow">KV-cache sharing · research tracker · December 2026</div>
 <h1>Can another model pick up where the first one left off?</h1>
 <p class="lead">A small model has already read a long conversation. A larger model takes over. Why should it have to read the whole thing again? <strong>Cross-model KV-cache sharing tries to pass on the work, not just the text.</strong> The catch is that each model stores that work in its own representation.</p>
-<p class="lead">We track the papers trying to cross that boundary and test their ideas in knlp. This page follows the promise through to the result: what worked, what broke, and which questions are still worth asking.</p>
+<p class="lead">See the <a href="kv-sharing-leaderboard.html">sharing leaderboard</a> for measured results and the <a href="prefix-integrity-leaderboard.html">integrity leaderboard</a> for reuse checks. The <a href="kv-sharing-mcp.html">KV sharing MCP server</a> lets agents run the same comparisons.</p>
 <div class="verdict"><b>Where the evidence stands</b><span>Swarm Telepathy improved all four held-out task scores in one Granite-to-SmolLM3 handoff. DroidSpeak preserved answer quality for a pair of Mistral adapters after rebuilding four layers. Plato’s Key transferred some factual states in both directions, with the receiver’s own states remaining the stronger control.</span></div>
 <div class="badges"><span class="badge lingo">KV-Lingo · translate</span><span class="badge droid">DroidSpeak · rebuild layers</span><span class="badge mot">MoT · translate + replay</span><span class="badge warn">RaReCache · choose what to rebuild</span></div>
-<p class="fine" style="margin-top:16px">Evidence through November 27, 2026. Read each result against its matched baseline. The retests use different model pairs, tasks, and quality rules.</p>
+<p class="fine" style="margin-top:16px">Historical comparisons through November 27, 2026. Read each result against its matched baseline. The retests use different model pairs, tasks, and quality rules.</p>
 </div>
 
 <section id="efforts">
@@ -267,14 +267,14 @@ section{padding:54px 0;border-top:1px solid var(--line)}.sub{color:var(--muted);
 </section>
 
 <section id="next">
-<h2>Can we learn the next lesson without a large GPU run?</h2>
-<p class="sub">That is the next research question. <a href="prefix-integrity-analysis.html">Prefix Integrity Analysis</a> already checks cache identity and block-position contracts on a CPU without loading a model. Those manifest checks do not establish that real cache tensors reload correctly or preserve an answer. We want to add a second cheap screen: small, trained models whose saved checkpoints let us test whether sharing preserves an answer.</p>
+<h2>What can we check before running on a GPU?</h2>
+<p class="sub">A small CPU model can expose a broken cache path. We have no reliable rule that turns its score into a quality prediction for another model pair. The <a href="kv-sharing-mcp.html">sharing server</a> therefore keeps setup checks separate from GPU measurements.</p>
 <div class="steps">
-<div><strong>Catch broken cache contracts.</strong> Reuse the existing CPU checks for identity, geometry, and query-dependent state. A cache that silently changes meaning between requests has failed before answer quality enters the picture.</div>
-<div><strong>Test with capable small models.</strong> Train compact models on controlled retrieval and conversation tasks, freeze their checkpoints, and compare native caches, translation, replay, and repair. Include both handoff directions and repeated switches.</div>
-<div><strong>Check whether the screen predicts anything.</strong> Compare its outcomes with known larger-model successes and failures, then test new methods on untouched cases. Only a calibrated screen should influence which expensive reproductions we run next.</div>
+<div><strong>Check the cache contract.</strong> Run <a href="prefix-integrity-analysis.html">prefix integrity checks</a> for identity, geometry and request-specific state. A compatible manifest is only the first check.</div>
+<div><strong>Test the actual handoff.</strong> On a GPU, compare the translated or repaired cache with native receiver prefill on the same prompts. Match the model direction, positions and decoding limits.</div>
+<div><strong>Check repeated use.</strong> Where supported, branch the same prefix into different questions and compare each branch with a fresh execution. For alternating conversations, test both starting orders.</div>
 </div>
-<p class="note"><strong>Proposed, not yet validated.</strong> Small models can represent attention layouts and cache mechanics without representing all the behavior of a large language model. A toy success is not a paper reproduction, and a toy failure is not a refutation. The value of this screen depends on demonstrating which findings transfer across scale.</p>
+<p class="note"><strong>Two new baselines to test.</strong> The <a href="knlp-cache-maps.html">knlp rotation and ridge maps</a> use the same calibration rows to ask how much freedom a map needs. Read the <a href="knlp-modified-mot.html">modified MoT</a> and <a href="knlp-hybrid.html">hybrid repair</a> reports for earlier variations.</p>
 </section>
 
 <section id="reproduce">

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>knlp hybrid cache repair | knlp</title>
+  <meta name="description" content="A Qwen3 experiment tests whether rebuilding the first few receiver layers rescues a translated cache.">
+  <link rel="canonical" href="https://knlp.io/knlp-hybrid.html">
+  <link rel="stylesheet" href="assets/knlp.css">
+  <link rel="stylesheet" href="assets/kv-leaderboard.css">
+</head>
+<body class="site-page board">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <a class="site-brand" href="index.html">knlp</a>
+  <nav class="site-nav-links" aria-label="Research">
+    <a href="kv-sharing-leaderboard.html">KV sharing</a>
+    <a href="prefix-integrity-leaderboard.html">Prefix integrity</a>
+    <a href="kv-sharing-mcp.html">Sharing MCP</a>
+    <a href="auto-research.html#kv-sharing">Automatic research</a>
+  </nav>
+</header>
+<main id="main" class="site-wrap">
+<header class="method-header">
+  <p class="site-eyebrow">knlp variant · Native layers and KV-Lingo maps</p>
+  <h1>Rebuilding the first layers <span>fell short.</span></h1>
+  <p class="site-lead">With Qwen3-4B handing off to Qwen3-8B, the receiver lost <strong>13.07–16.35 F1 points</strong> relative to its own prefill. The quality rule allowed a loss of three points. None of the four cutoffs qualified in both directions.</p>
+  <div class="site-actions"><a class="site-button primary" href="kv-sharing-leaderboard.html#knlp_hybrid">Back to the comparison</a><a class="site-button" href="kv-cache-sharing.html#hybrid">Original summary</a></div>
+</header>
+<section class="site-section">
+  <div class="site-section-head">
+    <div><span class="site-section-label">One handoff · 32 development conversations</span><h2>Where the receiver intervenes</h2></div>
+    <p>The <code>knlp_hybrid</code> experiment rebuilt the first 2, 4, 8 or 12 layers of the receiver and translated the remaining layers with frozen maps. “First” refers to layer depth. It applies to all tokens in the shared prefix.</p>
+  </div>
+  <div class="scroll" role="region" tabindex="0" aria-label="Repair strategies">
+    <table class="matrix">
+      <thead><tr><th scope="col">Method</th><th scope="col">Native receiver work</th><th scope="col">Other layers</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><a href="kv-lingo.html#method">KV-Lingo</a></th><td data-label="Receiver work · ">Keep the receiver’s own spans.</td><td>Translate each missing span at every layer.</td></tr>
+        <tr><th scope="row"><a href="droidspeak.html#method">DroidSpeak</a></th><td data-label="Receiver work · ">Rebuild one profiled interval in compatible models.</td><td>Reuse the sender’s KV directly.</td></tr>
+        <tr><th scope="row">knlp hybrid</th><td data-label="Receiver work · ">Rebuild from the bottom to a chosen cutoff.</td><td>Translate across the different model widths.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+<section class="site-section protocol">
+  <section><h2>Why stop here?</h2><p>In the reverse direction, the largest gain over translation alone was 0.52 points. The test ended before timing, repeated handoffs and fresh confirmation. An interior interval would require a way to supply a compatible starting hidden state. That is a separate experiment.</p></section>
+  <section><h2>What a rerun can show</h2><p>The original run source and raw records are unavailable publicly. The <a href="kv-sharing-mcp.html">sharing server</a> describes a new one-hop reconstruction. Substituting lower layers from a full native cache is a quality control. It still pays for the full native prefill, so its runtime cannot establish a speedup.</p></section>
+</section>
+</main>
+<footer class="site-footer site-wrap">
+  <a href="index.html#research">← knlp research</a>
+  <a href="kv-cache-sharing.html">Cross-model studies</a>
+  <a href="prefix-integrity-analysis.html">Prefix integrity experiments</a>
+</footer>
+</body>
+</html>

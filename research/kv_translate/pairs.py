@@ -19,6 +19,7 @@ values are fitted and judged separately throughout.
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 from dataclasses import dataclass, field
@@ -66,8 +67,31 @@ class ModelGeometry:
         return d
 
 
+def rope_parameters(config):
+    """Resolve the rotary base and any non-default scaling in both layouts."""
+    # Transformers 5 stores the base inside rope_parameters and can expose
+    # that same dictionary via rope_scaling, even for a standard schedule.
+    params = getattr(config, "rope_parameters", None)
+    scaling = getattr(config, "rope_scaling", None)
+    theta = getattr(config, "rope_theta", None)
+    if isinstance(params, dict):
+        theta = params.get("rope_theta", theta)
+        if scaling is None:
+            scaling = params
+    if isinstance(scaling, dict):
+        if theta is None:
+            theta = scaling.get("rope_theta")
+        kind = scaling.get("rope_type", scaling.get("type", "default"))
+        if kind == "default" and scaling.keys() <= {"rope_type", "type", "rope_theta"}:
+            scaling = None
+    if theta is None or not math.isfinite(float(theta)) or float(theta) <= 0:
+        raise ValueError("a positive finite rotary base is required")
+    return float(theta), scaling
+
+
 def describe(model, model_id: str, revision: str = "") -> ModelGeometry:
     c = model.config
+    theta, scaling = rope_parameters(c)
     head_dim = int(
         getattr(c, "head_dim", None) or c.hidden_size // c.num_attention_heads
     )
@@ -79,8 +103,8 @@ def describe(model, model_id: str, revision: str = "") -> ModelGeometry:
         n_kv_heads=int(getattr(c, "num_key_value_heads", c.num_attention_heads)),
         head_dim=head_dim,
         hidden=int(c.hidden_size),
-        rope_theta=float(getattr(c, "rope_theta", 0.0) or 0.0),
-        rope_scaling=getattr(c, "rope_scaling", None),
+        rope_theta=theta,
+        rope_scaling=scaling,
         vocab=int(c.vocab_size),
     )
 

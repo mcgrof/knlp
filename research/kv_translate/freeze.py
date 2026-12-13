@@ -43,6 +43,8 @@ def tensor_hash(t: torch.Tensor) -> str:
 
 def model_identity(model_id: str, model, tok) -> dict:
     """Identity a reader can check, not a name they have to trust."""
+    from research.kv_translate.pairs import rope_parameters
+
     try:
         from huggingface_hub import snapshot_download
 
@@ -54,6 +56,7 @@ def model_identity(model_id: str, model, tok) -> dict:
     vocab = tok.get_vocab()
     tmpl = getattr(tok, "chat_template", None) or ""
     cfg = model.config
+    theta, scaling = rope_parameters(cfg)
     return {
         "model_id": model_id,
         "revision": rev,
@@ -67,8 +70,8 @@ def model_identity(model_id: str, model, tok) -> dict:
         "head_dim": int(
             getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
         ),
-        "rope_theta": float(getattr(cfg, "rope_theta", 0.0) or 0.0),
-        "rope_scaling": getattr(cfg, "rope_scaling", None),
+        "rope_theta": theta,
+        "rope_scaling": scaling,
         "model_dtype": str(next(model.parameters()).dtype),
     }
 

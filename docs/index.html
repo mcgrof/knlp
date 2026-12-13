@@ -189,8 +189,8 @@
         <article class="site-card">
           <div class="site-card-kicker">Translation · selected replay · partial recompute</div>
           <h3><a href="kv-cache-sharing.html">Cross-model KV sharing</a></h3>
-          <p>Can one model reuse another model’s cache? Compare span translation, translated selected-key replay, and selective receiver recomputation with their separate evidence boundaries.</p>
-          <div class="site-card-links"><a href="kv-lingo.html">KV-Lingo</a><a href="droidspeak.html">DroidSpeak</a><a href="kv-cache-sharing.html#mot">Modified MoT</a></div>
+          <p>Can one model reuse another model’s cache? Compare each handoff against its own native receiver and check whether it can safely serve another question.</p>
+          <div class="site-card-links"><a href="kv-sharing-leaderboard.html">Leaderboard</a><a href="kv-sharing-mcp.html">Sharing MCP</a><a href="kv-lingo.html">KV-Lingo</a><a href="droidspeak.html">DroidSpeak</a><a href="kv-cache-sharing.html#mot">Modified MoT</a></div>
         </article>
         <article class="site-card">
           <div class="site-card-kicker">Agents · scoped assistance</div>
@@ -202,10 +202,10 @@
         <article class="site-card">
           <div class="site-card-kicker">Research automation · evidence</div>
           <h3><a href="auto-research.html">AI Auto Research</a></h3>
-          <div class="site-stage"><span class="site-stage-badge evaluation">Early pipeline in use</span><span>Paper discovery · CPU-first validation</span></div>
+          <div class="site-stage"><span class="site-stage-badge evaluation">Early pipeline in use</span><span>Paper discovery · CPU and GPU evaluation</span></div>
           <p>Connect the AI Post Transformers paper queue with scoped Chores assistance and reproducible experiments. The goal is to turn relevant papers into tested claims and useful next questions.</p>
-          <p class="site-card-progress"><strong>Start with storage</strong>A working small-reads MCP server explains the research loop through DGraphFin and Kumo, before scaling to prefix integrity and new workflow discovery.</p>
-          <div class="site-card-links"><a href="auto-research.html">Learn MCP &amp; the research loop</a><a href="small-reads-mcp.html">Small-reads MCP</a><a href="auto-research.html#findings">PIA findings</a><a href="https://podcast.do-not-panic.com/queue.html">Paper queue</a></div>
+          <p class="site-card-progress"><strong>Start with storage</strong>Follow a small-reads measurement, a prefix integrity check and a GPU comparison of cross-model KV sharing methods.</p>
+          <div class="site-card-links"><a href="auto-research.html">Learn MCP &amp; the research loop</a><a href="small-reads-mcp.html">Small-reads MCP</a><a href="auto-research.html#findings">PIA findings</a><a href="auto-research.html#kv-sharing">KV sharing</a><a href="https://podcast.do-not-panic.com/queue.html">Paper queue</a></div>
         </article>
         <article class="site-card">
           <div class="site-card-kicker">Fisher information · compression</div>
@@ -219,7 +219,7 @@
           <div class="site-card-kicker">Cache contracts · correctness</div>
           <h3><a href="prefix-integrity-analysis.html">Prefix Integrity Analysis</a></h3>
           <p>Two separate questions for a cache transform: can the saved prefix still be reused, and does the model still agree?</p>
-          <div class="site-card-links"><a href="prefix-integrity-analysis.html">Analysis &amp; experiments</a><a href="lmcache-prefix-integrity.html">LMCache private branches</a></div>
+          <div class="site-card-links"><a href="prefix-integrity-leaderboard.html">Leaderboard</a><a href="prefix-integrity-analysis.html">Analysis &amp; experiments</a><a href="lmcache-prefix-integrity.html">LMCache private branches</a></div>
         </article>
         <article class="site-card">
           <div class="site-card-kicker">Training-free · routing priors</div>

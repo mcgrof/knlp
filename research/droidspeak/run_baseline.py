@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -35,7 +36,7 @@ DEFAULT_SENDER = "Qwen/Qwen2.5-0.5B"
 DEFAULT_RECEIVER = "Qwen/Qwen2.5-0.5B-Instruct"
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sender-model", default=DEFAULT_SENDER)
     parser.add_argument("--receiver-model", default=DEFAULT_RECEIVER)
@@ -58,7 +59,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dtype", default="bfloat16")
     parser.add_argument("--attn-implementation", default="sdpa")
     parser.add_argument("--force-download", action="store_true")
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -77,6 +78,10 @@ def append_jsonl(path: Path, value: Any) -> None:
 
 
 def resolve_revision(repo_id: str, requested: str | None) -> str:
+    # A pinned snapshot needs no Hub lookup. This also works offline.
+    if requested and re.fullmatch(r"[a-f0-9]{40}", requested):
+        return requested
+
     from huggingface_hub import HfApi
 
     info = HfApi().model_info(repo_id, revision=requested)
@@ -195,8 +200,8 @@ def aggregate_eval(rows: list[dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def main() -> None:
-    args = parse_args()
+def main(argv=None, *, after_evaluation=None) -> None:
+    args = parse_args(argv)
     if args.max_new_tokens <= 0:
         raise ValueError("max-new-tokens must be positive")
     if args.max_context_tokens <= 0:
@@ -391,6 +396,8 @@ def main() -> None:
         "transport_included": False,
     }
     write_json(args.output / "summary.json", summary)
+    if after_evaluation is not None:
+        after_evaluation(pair, selected.interval)
     print(json.dumps(summary, indent=2, sort_keys=True))
 
 

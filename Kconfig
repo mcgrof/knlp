@@ -249,6 +249,7 @@ source "Kconfig.cs312"
 source "research/code_reason/Kconfig"
 source "research/cartridges_cas/Kconfig"
 source "research/kv_translate/Kconfig"
+source "research/kv_sharing/Kconfig"
 source "research/still_compactor/Kconfig"
 source "research/linear_attention/Kconfig"
 

@@ -1,0 +1,25 @@
+{
+  "scope": "smoke",
+  "calibration": [
+    "The botanical garden opens at nine. Yellow tulips and blue irises grow by the water. Gardeners walk from the south gate to the greenhouse before breakfast.",
+    "A passenger train leaves the central station each afternoon. The first stop is a fishing village. The second stop is across the river beside a stone bridge.",
+    "In the old observatory each visitor receives a notebook. Students sketch the moon in pencil and label the largest craters in the margin.",
+    "The market keeps its daily ledger in a green book. Apples cost three coins. Pears cost five coins. Each stall records its last sale before sunset."
+  ],
+  "test": [
+    {
+      "prefix": "On a wet morning Ada packed a red umbrella and a yellow scarf.",
+      "branches": [
+        {"query": " The color of the umbrella was", "answer": " red"},
+        {"query": " The color of the scarf was", "answer": " yellow"}
+      ]
+    },
+    {
+      "prefix": "In the village directory Mina runs the bakery. Ivo runs the library.",
+      "branches": [
+        {"query": " Mina runs the", "answer": " bakery"},
+        {"query": " Ivo runs the", "answer": " library"}
+      ]
+    }
+  ]
+}

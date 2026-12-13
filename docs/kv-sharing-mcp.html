@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cross-model KV sharing MCP | knlp</title>
+  <meta name="description" content="Run one cross-model cache algorithm or compare a catalog with held-out GPU tests.">
+  <link rel="canonical" href="https://knlp.io/kv-sharing-mcp.html">
+  <link rel="stylesheet" href="assets/knlp.css">
+  <link rel="stylesheet" href="assets/kv-leaderboard.css">
+  <style>
+    .board pre {font-size:14px; line-height:1.7; padding:1.1rem; border-radius:12px; overflow:auto; color:#baf3e1; background:#091628}
+    .board :is(.protocol, .site-hero) > * {min-width:0}
+    .board :is(td, p) code {color:#a6e5f8; overflow-wrap:anywhere}
+    .board .method-list {display:grid;gap:.85em;margin:1em 0 0;padding:0;list-style:none}
+    .board .method-list li {padding:.85em 0 0;border-top:1px solid #46576d}
+    .board .method-list code {color:#75e7bb}
+  </style>
+</head>
+<body class="site-page board">
+<a class="site-skip" href="#main">Skip to content</a>
+<header class="site-nav">
+  <a class="site-brand" href="index.html">knlp</a>
+  <nav class="site-nav-links" aria-label="Research">
+    <a href="kv-sharing-leaderboard.html">KV sharing</a>
+    <a href="prefix-integrity-leaderboard.html">Prefix integrity</a>
+    <a href="kv-sharing-mcp.html">Sharing MCP</a>
+    <a href="auto-research.html#kv-sharing">Automatic research</a>
+  </nav>
+</header>
+<main id="main" class="site-wrap">
+<section class="site-hero">
+  <div>
+    <p class="site-eyebrow">Model Context Protocol · cross-model KV sharing</p>
+    <h1>One model reads. <span>Can another continue?</span></h1>
+    <p class="site-lead">Test a cache handoff against the receiver reading the prompt itself. The same server can run a whole comparison or ship with one paper’s algorithm.</p>
+    <div class="site-actions"><a class="site-button primary" href="https://github.com/mcgrof/knlp/tree/main/research/kv_sharing">Run the server ↗</a><a class="site-button" href="kv-sharing-leaderboard.html">See results</a></div>
+  </div>
+  <section class="figure">
+    <h2>Three checks for a handoff</h2>
+    <ul class="method-list">
+      <li><code>01 · Quality</code><p>Hold the question and scoring rule fixed. How much does the answer change with a translated cache?</p></li>
+      <li><code>02 · Integrity</code><p>Reuse the prefix for two different questions. Do the tensors and logits match isolated executions?</p></li>
+      <li><code>03 · Cost</code><p>Count the sender, transfer, map, repair and receiver work. Which stages did the test actually measure?</p></li>
+    </ul>
+  </section>
+</section>
+<section class="site-section" id="start">
+  <div class="site-section-head">
+    <div><span class="site-section-label">Try it locally</span><h2>Start without a GPU</h2></div>
+    <p>Run these commands in a knlp checkout. A CPU check can find a broken adapter. Answer quality needs both models and a real GPU.</p>
+  </div>
+  <div class="protocol">
+    <div><h3>Inspect the catalog</h3>
+    <pre><code>python -m research.kv_sharing call list_algorithms
+python -m research.kv_sharing call verify_algorithm \
+  '{"algorithm_id":"cache_bridge"}'</code></pre>
+    <p>The catalog includes paper implementations, local variants and diagnostic controls. Each entry describes its evidence and limits.</p></div>
+    <div><h3>Build one paper’s server</h3>
+    <pre><code>make defconfig-kv-sharing-cache-bridge
+make kv-sharing-build
+cd build/kv-sharing
+python -m pip install -r requirements.txt
+python -m research.kv_sharing</code></pre>
+    <p>The last command starts the stdio server. Kconfig includes the selected adapter and its dependencies. Other algorithm IDs are unavailable.</p></div>
+  </div>
+</section>
+<section class="site-section">
+  <div class="site-section-head"><div><span class="site-section-label">What to compare</span><h2>Pick the right control</h2></div>
+  <p>An author release, a reconstruction and a local variant can answer different questions. Keep their identities visible in every result.</p></div>
+  <div class="scroll"><table>
+    <thead><tr><th>Methods</th><th>Comparison</th><th>Limit</th></tr></thead>
+    <tbody>
+    <tr><td><a href="kv-cache-sharing.html#transfer-comparison">Full-Head Mapping and CacheBridge</a></td><td>Use the same calibration rows and receiver. Compare dense head support with local heads and attention repair.</td><td>Hold the fitting budget and task fixed.</td></tr>
+    <tr><td><a href="kv-lingo.html">KV-Lingo</a> and <a href="knlp-hybrid.html">knlp hybrid</a></td><td>Check both starting models across turns. A separate one-hop experiment restores native lower layers.</td><td>The one-hop run uses a native oracle.</td></tr>
+    <tr><td><a href="droidspeak.html">DroidSpeak</a> and <a href="kv-cache-sharing.html#rarecache">RaReCache</a></td><td>Test a profiled layer interval or selected repair at a fixed token budget.</td><td>The archived RaReCache reconstruction needs its original assets.</td></tr>
+    <tr><td><a href="kv-cache-sharing.html#swat">Swarm Telepathy</a></td><td>Compare a cross-tokenizer handoff with native prefill for each task.</td><td>The pinned trainer uses two CUDA devices.</td></tr>
+    <tr><td><a href="knlp-modified-mot.html">Mixture-of-Translators and knlp modified MoT</a></td><td>Measure the contribution of translation beyond replay.</td><td>Author code and the modified runner are separate profiles.</td></tr>
+    <tr><td><a href="knlp-cache-maps.html">knlp rotation and ridge</a> · <a href="knlp-sharing-controls.html">more controls</a></td><td>Test K alone, V alone and a shuffled map. Check the same branches after a clean restore.</td><td>Offline fixtures establish mechanics only.</td></tr>
+    </tbody>
+  </table></div>
+  <aside><strong>Read the coverage before a run.</strong> The <a href="prefix-integrity-leaderboard.html#sharing">integrity board</a> distinguishes branch reuse from answer quality. KV-Lingo’s optional branch check covers only the first 4B to 8B switch.</aside>
+</section>
+<section class="site-section">
+  <div class="site-section-head"><div><span class="site-section-label">From queue to paper package</span><h2>Build the implementation once</h2></div>
+    <p>The paper queue can flag a candidate before a draft exists. A later Paper2Agent build can use the tested revision and its evidence.</p></div>
+  <div class="protocol">
+    <div><h3>Run a controlled experiment</h3><p>Call <code>describe_algorithm</code>, <code>list_tests</code> and <code>list_profiles</code>. Choose a frozen model pair, data split and scoring rule. Submit <code>evaluate</code> with an admitted profile ID. Save the returned ID and poll <code>get_run</code>.</p>
+    <p><a href="https://github.com/mcgrof/knlp/blob/main/research/kv_sharing/MAPS.md">Two-model smoke test ↗</a> · <a href="https://github.com/mcgrof/knlp/blob/main/research/kv_sharing/ADAPTERS.md">Paper profiles ↗</a></p></div>
+    <div><h3>Propose a competing method</h3><p>Call <code>propose_experiment</code> with a baseline ID to get a starting hypothesis. Specify a change and a result that would refute it. Use the same held-out tests and compare matched groups with <code>leaderboard</code>.</p>
+    <p><a href="auto-research.html#kv-sharing">Automatic research example</a> · <a href="https://github.com/mcgrof/ai-post-transformers/blob/main/docs/aipt.md#cross-model-kv-sharing">Paper2Agent integration ↗</a></p></div>
+  </div>
+</section>
+</main>
+<footer class="site-footer site-wrap"><a href="index.html#research">← Research</a><a href="kv-cache-sharing.html">Cross-model studies</a><a href="https://github.com/mcgrof/knlp/tree/main/research/kv_sharing">Source and installation ↗</a></footer>
+</body>
+</html>
