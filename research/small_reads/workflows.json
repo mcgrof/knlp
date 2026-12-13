@@ -8,7 +8,8 @@
       "description": "Real buffered pread calls over generated records. Compare one read per record with page reuse inside a batch.",
       "intent_definition": "Requested record bytes, counting repeated records.",
       "formats": [
-        "normalized-v1"
+        "normalized-v1",
+        "ebpf-window-v1"
       ],
       "parameters": {
         "type": "object",
@@ -69,7 +70,7 @@
       "sources": [],
       "limits": [
         "Generated data; no application-quality claim.",
-        "File reads are measured. NVMe activity is unobserved."
+        "The default demo measures file reads only. The optional direct calibration requires a dedicated NVMe namespace."
       ]
     },
     {
@@ -81,6 +82,7 @@
       "formats": [
         "dgraphfin-summary-v1",
         "dgraphfin-trace-v1",
+        "ebpf-window-v1",
         "normalized-v1"
       ],
       "parameters": {
@@ -122,7 +124,6 @@
           "GNN_FRAUD_TIME_LIMIT"
         ],
         "parameter_symbols": {
-          "seconds": "GNN_FRAUD_TIME_LIMIT",
           "layout": "GNN_FRAUD_SSD_LAYOUTS"
         }
       },
@@ -137,6 +138,7 @@
       ],
       "limits": [
         "Store counters alone are not NVMe measurements.",
+        "The fixed-demand row replay counts all requested rows. Its intent differs from the supervised seed counter.",
         "Time-bounded access patterns can perform different amounts of useful work.",
         "Changing the sampler requires a separate quality comparison."
       ]

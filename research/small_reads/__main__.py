@@ -28,6 +28,9 @@ TOOLS = (
     "recommend_recipes",
     "plan_experiment",
     "start_experiment",
+    "ingest_paper_queue",
+    "advance_paper",
+    "paper_work_report",
     "enqueue_candidate",
     "list_candidates",
     "start_candidate_assessment",
@@ -50,6 +53,11 @@ def main(argv=None):
     call = sub.add_parser("call", help="Call the same backend used by MCP")
     call.add_argument("tool", choices=TOOLS)
     call.add_argument("--arguments", default="{}")
+    ingest = sub.add_parser(
+        "ingest-papers", help="Import retained queue XML or JSON from a local file"
+    )
+    ingest.add_argument("snapshot", type=Path)
+    ingest.add_argument("--sha256", required=True)
     sub.add_parser("serve", help="Run a local MCP server over stdio")
     sub.add_parser("demo", help="Compare two generated-record file-read policies")
     args = parser.parse_args(argv)
@@ -60,7 +68,15 @@ def main(argv=None):
 
             create_server(service).run(transport="stdio")
             return 0
-        if args.operation == "demo":
+        if args.operation == "ingest-papers":
+            from .papers import MAX_BYTES
+
+            if not args.snapshot.is_file() or args.snapshot.stat().st_size > MAX_BYTES:
+                raise ValueError("Expected bounded snapshot file")
+            result = service.ingest_paper_queue(
+                args.snapshot.read_bytes().decode("utf-8"), args.sha256
+            )
+        elif args.operation == "demo":
             baseline = service.run_cpu_demo({"policy": "baseline"})
             candidate = service.run_cpu_demo({"policy": "batch_reuse"})
             result = {

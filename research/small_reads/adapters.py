@@ -8,6 +8,7 @@ from .common import beneath, file_digest, loads, read_json, source_record
 from .schema import validate
 
 FORMATS = {
+    "ebpf-window-v1",
     "normalized-v1",
     "dgraphfin-summary-v1",
     "dgraphfin-trace-v1",
@@ -260,7 +261,16 @@ def kumo_directory(reader, options):
     )
     c["checks"].update(intent_complete=True, output_digest=row.get("feature_digest"))
     c["timing"].update(wall_seconds=row["wall_s"], cpu_seconds=row["cpu_s"])
-    c["features"]["immutable_records"] = True
+    c["features"].update(
+        immutable_records=True,
+        intent_requests=metrics["planner_ranges"],
+        intent_under_4096=metrics["planner_ranges_lt_4k"],
+        submission_under_4096=sum(
+            count
+            for size, count in metrics["io_uring_request_size_histogram"].items()
+            if size < 4096
+        ),
+    )
     c["provenance"]["code_revision"] = live.get("runtime")
     c["provenance"]["notes"].append(
         "The Buffered trace records submitted lengths; its EOF completion estimate is not a measured completion counter. Cache state requires an explicit experiment assertion."
@@ -387,7 +397,9 @@ def dgraphfin_trace(reader, options):
     return c
 
 
-def load_input(entry):
+def load_input(entry, *, verified_files=None):
+    from .ebpf import ebpf_window
+
     if entry["format"] not in FORMATS:
         raise ValueError("Unsupported capture format")
     reader = InputReader(entry)
@@ -396,6 +408,7 @@ def load_input(entry):
         capture = validate("capture", read_json(reader.file()))
     else:
         adapter = {
+            "ebpf-window-v1": ebpf_window,
             "kumo-directory-v1": kumo_directory,
             "kumo-receipt-v1": kumo_receipt,
             "dgraphfin-summary-v1": dgraphfin_summary,
@@ -404,4 +417,7 @@ def load_input(entry):
         capture = adapter(reader, options)
     if capture["workflow_id"] != entry["workflow_id"]:
         raise ValueError("Capture workflow differs from its registration")
-    return reader.finish(capture)
+    capture = reader.finish(capture)
+    if verified_files is not None:
+        verified_files.update(reader.opened)
+    return capture

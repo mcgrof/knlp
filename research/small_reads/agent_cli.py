@@ -27,6 +27,7 @@ def command(backend, binary, mode, output, max_turns=12, max_budget_usd=2.0):
             [
                 binary,
                 "exec",
+                "--json",
                 "--skip-git-repo-check",
                 "--sandbox",
                 "read-only" if mode == "assessment" else "workspace-write",

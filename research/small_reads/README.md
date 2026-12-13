@@ -92,6 +92,7 @@ python -m research.small_reads --state-root /srv/small-reads/state \
 | Import and inspect | `list_inputs`, `import_capture`, `list_captures`, `analyze_capture` |
 | Compare and plan | `compare_captures`, `list_recipes`, `recommend_recipes`, `plan_experiment` |
 | Demonstrate and run | `calculate_amplification`, `run_cpu_demo`, `start_experiment` |
+| Route paper labels and track work | `ingest_paper_queue`, `advance_paper`, `paper_work_report` |
 | Discover research candidates | `enqueue_candidate`, `list_candidates` |
 | Optional agent jobs | `start_candidate_assessment`, `start_workflow_implementation` |
 | Jobs and evidence | `get_job`, `cancel_job`, `get_evidence` |
@@ -156,6 +157,7 @@ the normalized result and source hashes, not copies of all raw inputs.
 Adapters:
 
 - `normalized-v1`: a complete capture conforming to the exported schema.
+- [`ebpf-window-v1`](EBPF.md) joins ordered application ranges, actual file requests and attributed NVMe completions. The guide includes calibration and fixed DGraphFin replay.
 - `dgraphfin-summary-v1`: `gnn/benchmark_ssd.py --out-json` output, with
   `layout` and `access` options. Smoke datasets are labeled synthetic.
 - `dgraphfin-trace-v1`: `trace.phase.txt` plus `trace.jsonl` from
@@ -221,6 +223,10 @@ explicit validated `{param.seeds}` arguments. Unmapped runner parameters and
 unrecognized legacy preset symbols are exposed, not silently advertised as
 Kconfig coverage.
 
+DGraphFin's `seconds` is a storage harness argument (`--time`).
+A 12-second smoke run is valid there. The training time limit in Kconfig
+has a 60-second minimum and applies to a separate training loop.
+
 This reduces an agent's need to infer configuration from arbitrary shell
 commands. It is a constrained vocabulary, **not a complete workflow DSL**:
 Kconfig cannot infer application intent, install a sensor, preserve sampling
@@ -271,6 +277,52 @@ do not cap Codex spending; use provider/account limits for Codex. Both have
 server wall-time limits. Authentication, provider quotas and network policy
 remain installation responsibilities. Qualification tests use fake CLI
 processes; live model calls have not been qualified by those tests.
+
+## Route a paper queue
+
+[AI Post Transformers](https://github.com/mcgrof/ai-post-transformers/blob/main/docs/research-queue.md)
+labels eligible papers before editorial selection. Import the exact retained
+`queue.xml`, `queue/research.json` or sectioned `queue.json` and its SHA-256.
+The importer reads no remote URLs. Keep the original bytes for audit.
+
+```sh
+python -m research.small_reads --state-root "$STATE" ingest-papers \
+    "$SNAPSHOT" --sha256 "$RETAINED_SHA256"
+```
+
+The matching MCP call is `ingest_paper_queue(snapshot, expected_sha256)`.
+Pass the original UTF-8 text. The CLI file form avoids command line
+limits. The maximum input size is 32 MiB. Import writes a durable
+`routing_id` and starts zero jobs. Replaying the same bytes returns the
+original receipt, including its original creation counters.
+
+Read `routes["small random reads"]` for candidate IDs. Hand
+`routes["kv cache sharing"]` to a cross-model evaluator. The two lists
+can overlap. Unknown revisions stay in `needs_revision`. Old snapshots
+without annotations have `labels_present: false`. Reclassify those using
+retained full abstracts. Check `producer_metrics` for omissions. A later
+snapshot can change the evidence digest alone. Check `content_changed`
+before spending on another review. Original candidates stay immutable.
+
+For an admitted review, call `advance_paper` with a routing ID, candidate
+ID, stable operator `policy_id` and installed `assessment_profile`. Repeat
+the same call to poll or resume. The policy ID identifies the evaluator
+and its approval, independent of the refresh time. Failed, negative and
+insufficient-evidence outcomes remain terminal for that key. Provide an
+`implementation_profile` only when a proposal is also admitted. It runs
+after a positive verdict and leaves a patch for independent testing.
+Paper text never selects a command, policy, device or capability.
+
+After independent qualification, [run a paired capture](EBPF.md) with
+`start_experiment(..., candidate_id=...)`. `paper_work_report(routing_id)`
+returns producer and import timings, review verdicts, all linked attempts,
+patch sizes, test-report digests and per-run storage metrics. The worker
+records queue delay, elapsed time and local CPU time including reaped
+children. Provider counts and dollar costs come from recorded usage when
+available. A null is unknown. Provider cache counters can overlap input
+tokens. Deduplicate attempts by job ID across snapshots, and classification
+passes by snapshot digest. Neither a positive label nor a completed job
+establishes a device result.
 
 ## Two queues, then qualification
 

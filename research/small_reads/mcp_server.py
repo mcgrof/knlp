@@ -148,11 +148,40 @@ def create_server(service):
         profile_id: str,
         parameters: dict | None = None,
         idempotency_key: str | None = None,
+        candidate_id: str | None = None,
     ) -> dict[str, Any]:
         """Start a bounded operator-installed runner; return a durable job ID for polling."""
         return service.start_experiment(
-            workflow_id, profile_id, parameters, idempotency_key
+            workflow_id, profile_id, parameters, idempotency_key, candidate_id
         )
+
+    @server.tool(annotations=write, structured_output=True)
+    async def ingest_paper_queue(snapshot: str, expected_sha256: str) -> dict[str, Any]:
+        """Verify retained RSS/JSON text, route both labels, enqueue small reads only. Starts no jobs."""
+        return await bounded(service.ingest_paper_queue, snapshot, expected_sha256)
+
+    @server.tool(annotations=external, structured_output=True)
+    async def advance_paper(
+        routing_id: str,
+        candidate_id: str,
+        policy_id: str,
+        assessment_profile: str,
+        implementation_profile: str | None = None,
+    ) -> dict[str, Any]:
+        """Resume an admitted assessment and optionally propose code. May use a model. Never activates code."""
+        return await bounded(
+            service.advance_paper,
+            routing_id,
+            candidate_id,
+            policy_id,
+            assessment_profile,
+            implementation_profile,
+        )
+
+    @server.tool(annotations=read, structured_output=True)
+    async def paper_work_report(routing_id: str) -> dict[str, Any]:
+        """Return per-paper attempts, usage, verdicts and linked experiment measurements for one snapshot."""
+        return await bounded(service.paper_work_report, routing_id)
 
     @server.tool(annotations=write, structured_output=True)
     def enqueue_candidate(candidate: dict) -> dict[str, Any]:

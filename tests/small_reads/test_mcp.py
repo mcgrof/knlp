@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -82,6 +83,44 @@ class MCPTests(unittest.TestCase):
                     await client.initialize()
                     tools = await client.list_tools()
                     self.assertEqual({t.name for t in tools.tools}, set(TOOLS))
+                    snapshot = json.dumps(
+                        {
+                            "public": [
+                                {
+                                    "arxiv_id": "2601.00001",
+                                    "arxiv_id_versioned": "2601.00001v1",
+                                    "title": "GNN",
+                                    "research": {
+                                        "version": "v1",
+                                        "labels": ["small random reads"],
+                                        "evidence": {
+                                            "small random reads": [
+                                                "Check neighbor sampling."
+                                            ]
+                                        },
+                                    },
+                                }
+                            ]
+                        }
+                    )
+                    routed = await client.call_tool(
+                        "ingest_paper_queue",
+                        {
+                            "snapshot": snapshot,
+                            "expected_sha256": hashlib.sha256(
+                                snapshot.encode()
+                            ).hexdigest(),
+                        },
+                    )
+                    self.assertFalse(routed.isError, routed)
+                    self.assertEqual(
+                        routed.structuredContent["counts"]["small random reads"], 1
+                    )
+                    report = await client.call_tool(
+                        "paper_work_report",
+                        {"routing_id": routed.structuredContent["routing_id"]},
+                    )
+                    self.assertEqual(report.structuredContent["attempts_by_stage"], {})
                     response = await client.call_tool(
                         "calculate_amplification",
                         {"intent_bytes": 64, "device_bytes": 4096},

@@ -11,6 +11,7 @@ import time
 import uuid
 
 from .common import ROOT, atomic_json, digest, identifier, locked, read_json
+from .job_metrics import empty_metrics
 
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT", "INTERRUPTED"}
 KINDS = {"experiment", "assessment", "implementation"}
@@ -127,6 +128,10 @@ class Jobs:
     def get(self, job_id):
         with locked(self.store.root / "jobs.lock"):
             record = self._read(job_id)
+        if any(a["name"] == "metrics.json" for a in record.get("artifacts", [])):
+            metrics = read_json(self.path(job_id) / "metrics.json")
+            if digest(metrics) != digest(record.get("metrics")):
+                raise ValueError("Job metrics digest mismatch")
         if record.get("result_id"):
             record["result"] = self.store.get(record["result_id"])
         return record
@@ -167,6 +172,9 @@ class Jobs:
                 "schema_version": 1,
                 "job_id": job_id,
                 "kind": kind,
+                "candidate_id": request.get("candidate_id"),
+                "workflow_id": request.get("workflow_id"),
+                "metrics": empty_metrics(),
                 "state": "QUEUED",
                 "profile_id": profile_id,
                 "profile_sha256": digest(profile),

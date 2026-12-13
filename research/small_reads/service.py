@@ -84,6 +84,8 @@ class Service:
                 p["kind"] == "assessment" for p in self.jobs.profiles.values()
             ),
             "automatic_workflow_activation": False,
+            "paper_labels": ["kv cache sharing", "small random reads"],
+            "paper_ingest_starts_jobs": False,
         }
 
     def calculate_amplification(self, intent_bytes, device_bytes):
@@ -247,7 +249,12 @@ class Service:
         return {"plan_id": self.store.put("plan", plan), **plan}
 
     def start_experiment(
-        self, workflow_id, profile_id, parameters=None, idempotency_key=None
+        self,
+        workflow_id,
+        profile_id,
+        parameters=None,
+        idempotency_key=None,
+        candidate_id=None,
     ):
         workflow = self.catalog.workflow(workflow_id)
         if workflow["readiness"] != "supported":
@@ -255,6 +262,11 @@ class Service:
         profile = self.jobs.profiles.get(profile_id)
         if not profile or workflow_id not in profile.get("workflow_ids", []):
             raise ValueError("Profile is not admitted for this workflow")
+        if (
+            profile.get("output", {}).get("format", "normalized-v1")
+            not in workflow["formats"]
+        ):
+            raise ValueError("Output adapter is not registered for this workflow")
         request = {
             "schema_version": 1,
             "workflow_id": workflow_id,
@@ -262,6 +274,10 @@ class Service:
             "parameters": self.catalog.parameters(workflow_id, parameters),
             "kconfig": workflow["kconfig"],
         }
+        if candidate_id is not None:
+            request["candidate_id"] = self._candidate_request(candidate_id)[
+                "candidate_id"
+            ]
         resolved = self.resolve_config(workflow_id, parameters)
         request["configuration_id"] = resolved["configuration_id"]
         request["resolved_config"] = self.store.get(resolved["configuration_id"])[
@@ -273,7 +289,36 @@ class Service:
         with locked(self.store.root / "candidates.lock"):
             return self._enqueue_candidate(candidate)
 
-    def _enqueue_candidate(self, candidate):
+    def ingest_paper_queue(self, snapshot, expected_sha256):
+        from .papers import ingest
+
+        return ingest(self, snapshot, expected_sha256)
+
+    def advance_paper(
+        self,
+        routing_id,
+        candidate_id,
+        policy_id,
+        assessment_profile,
+        implementation_profile=None,
+    ):
+        from .papers import advance
+
+        return advance(
+            self,
+            routing_id,
+            candidate_id,
+            policy_id,
+            assessment_profile,
+            implementation_profile,
+        )
+
+    def paper_work_report(self, routing_id):
+        from .papers import report
+
+        return report(self, routing_id)
+
+    def _enqueue_candidate(self, candidate, index=None):
         value = validate("candidate", candidate)
         if (value["queue"] == "papers") != (value["event_kind"] == "paper"):
             raise ValueError(
@@ -283,16 +328,23 @@ class Service:
             k: value[k] for k in ("queue", "source_url", "revision", "event_kind")
         }
         key = digest(identity)
-        for record_id, existing in self.store.list("candidate"):
-            if existing["source_key"] == key:
-                return {
-                    "candidate_id": record_id,
-                    "duplicate": True,
-                    "metadata_differs": existing["candidate"] != value,
-                }
+        if index is None:
+            index = {
+                item["source_key"]: (rid, item)
+                for rid, item in self.store.list("candidate")
+            }
+        if key in index:
+            record_id, existing = index[key]
+            return {
+                "candidate_id": record_id,
+                "duplicate": True,
+                "metadata_differs": existing["candidate"] != value,
+            }
         result = {"schema_version": 1, "source_key": key, "candidate": value}
+        record_id = self.store.put("candidate", result)
+        index[key] = (record_id, result)
         return {
-            "candidate_id": self.store.put("candidate", result),
+            "candidate_id": record_id,
             "duplicate": False,
             "metadata_differs": False,
         }
@@ -371,5 +423,9 @@ class Service:
                     != artifact["sha256"]
                 ):
                     raise ValueError("Job artifact digest mismatch")
+                if artifact["name"] == "metrics.json" and read_json(
+                    self.jobs.path(record_id) / "metrics.json"
+                ) != record.get("metrics"):
+                    raise ValueError("Job metrics differ from evidence")
             return record
         return self.store.get(record_id)

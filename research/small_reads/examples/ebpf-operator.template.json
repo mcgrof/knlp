@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "max_active_jobs": 1,
+  "inputs": [],
+  "profiles": [
+    {
+      "id": "row-baseline",
+      "kind": "experiment",
+      "workflow_ids": [
+        "dgraphfin"
+      ],
+      "repository": "/srv/knlp",
+      "revision": "REPLACE_WITH_FULL_40_HEX_COMMIT",
+      "command": [
+        "{python}",
+        "-m",
+        "research.small_reads.ebpf",
+        "--monitor",
+        "/srv/collector/nvme_tp_monitor",
+        "--sha256",
+        "MONITOR_SHA256",
+        "--disk",
+        "nvme0n1",
+        "--store",
+        "/srv/feature-store/features.bin",
+        "--output",
+        "{output}",
+        "--",
+        "{python}",
+        "-m",
+        "research.small_reads.feature_replay",
+        "--manifest",
+        "/srv/controls/replay.json",
+        "--policy",
+        "baseline",
+        "--direct"
+      ],
+      "working_directory": "{repo}",
+      "environment": {
+        "PYTHONPATH": "{repo}"
+      },
+      "inputs_sha256": {
+        "/srv/controls/replay.json": "MANIFEST_SHA256",
+        "/srv/collector/nvme_tp_monitor": "MONITOR_SHA256"
+      },
+      "timeout_seconds": 300,
+      "max_log_bytes": 1048576,
+      "max_file_bytes": 268435456,
+      "output": {
+        "format": "ebpf-window-v1",
+        "path": "{output}",
+        "options": {
+          "disk": "nvme0n1",
+          "monitor_sha256": "MONITOR_SHA256",
+          "namespace_exclusive": false,
+          "code_revision": "REPLACE_WITH_FULL_40_HEX_COMMIT",
+          "controls": {
+            "cache_state": "direct",
+            "scope_id": "feature-row-replay",
+            "dataset_id": null,
+            "memory_limit_bytes": null,
+            "environment_id": null,
+            "comparison_group": null
+          }
+        }
+      }
+    },
+    {
+      "id": "row-batch_reuse",
+      "kind": "experiment",
+      "workflow_ids": [
+        "dgraphfin"
+      ],
+      "repository": "/srv/knlp",
+      "revision": "REPLACE_WITH_FULL_40_HEX_COMMIT",
+      "command": [
+        "{python}",
+        "-m",
+        "research.small_reads.ebpf",
+        "--monitor",
+        "/srv/collector/nvme_tp_monitor",
+        "--sha256",
+        "MONITOR_SHA256",
+        "--disk",
+        "nvme0n1",
+        "--store",
+        "/srv/feature-store/features.bin",
+        "--output",
+        "{output}",
+        "--",
+        "{python}",
+        "-m",
+        "research.small_reads.feature_replay",
+        "--manifest",
+        "/srv/controls/replay.json",
+        "--policy",
+        "batch_reuse",
+        "--direct"
+      ],
+      "working_directory": "{repo}",
+      "environment": {
+        "PYTHONPATH": "{repo}"
+      },
+      "inputs_sha256": {
+        "/srv/controls/replay.json": "MANIFEST_SHA256",
+        "/srv/collector/nvme_tp_monitor": "MONITOR_SHA256"
+      },
+      "timeout_seconds": 300,
+      "max_log_bytes": 1048576,
+      "max_file_bytes": 268435456,
+      "output": {
+        "format": "ebpf-window-v1",
+        "path": "{output}",
+        "options": {
+          "disk": "nvme0n1",
+          "monitor_sha256": "MONITOR_SHA256",
+          "namespace_exclusive": false,
+          "code_revision": "REPLACE_WITH_FULL_40_HEX_COMMIT",
+          "controls": {
+            "cache_state": "direct",
+            "scope_id": "feature-row-replay",
+            "dataset_id": null,
+            "memory_limit_bytes": null,
+            "environment_id": null,
+            "comparison_group": null
+          }
+        }
+      }
+    }
+  ]
+}

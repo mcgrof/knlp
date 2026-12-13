@@ -168,11 +168,55 @@ class AgentTests(unittest.TestCase):
             self.assertFalse((repo / "local-change").exists())
             self.assertEqual(git("rev-parse", "HEAD"), revision)
             service.get_evidence(second["job_id"])
+            # Exercise the scheduled path with a separate versioned paper.
+            from test_papers import deliver, paper
+
+            receipt = deliver(service, {"memory": [paper()]})
+            cid = receipt["routes"]["small random reads"][0]["candidate_id"]
+            args = (receipt["routing_id"], cid, "review-v1", "assessor", "implementer")
+            step = service.advance_paper(*args)
+            finished(service, service.get_job(step["assessment_job_id"]))
+            step = service.advance_paper(*args)
+            finished(service, service.get_job(step["implementation_job_id"]))
+            done = service.advance_paper(*args)
+            self.assertEqual(
+                done["qualification"], "REQUIRES_INDEPENDENT_QUALIFICATION"
+            )
+            self.assertEqual(service.advance_paper(*args), done)
+            report = service.paper_work_report(receipt["routing_id"])
+            self.assertEqual(
+                report["attempts_by_stage"], {"assessment": 1, "implementation": 1}
+            )
+            self.assertEqual(
+                report["papers"][0]["jobs"][-1]["metrics"]["patch_bytes"], 13
+            )
             (service.jobs.path(second["job_id"]) / "output/adapter.patch").write_text(
                 "tampered"
             )
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 service.get_evidence(second["job_id"])
+            # Exercise the scheduled path with a separate versioned paper.
+            from test_papers import deliver, paper
+
+            receipt = deliver(service, {"memory": [paper()]})
+            cid = receipt["routes"]["small random reads"][0]["candidate_id"]
+            args = (receipt["routing_id"], cid, "review-v1", "assessor", "implementer")
+            step = service.advance_paper(*args)
+            finished(service, service.get_job(step["assessment_job_id"]))
+            step = service.advance_paper(*args)
+            finished(service, service.get_job(step["implementation_job_id"]))
+            done = service.advance_paper(*args)
+            self.assertEqual(
+                done["qualification"], "REQUIRES_INDEPENDENT_QUALIFICATION"
+            )
+            self.assertEqual(service.advance_paper(*args), done)
+            report = service.paper_work_report(receipt["routing_id"])
+            self.assertEqual(
+                report["attempts_by_stage"], {"assessment": 1, "implementation": 1}
+            )
+            self.assertEqual(
+                report["papers"][0]["jobs"][-1]["metrics"]["patch_bytes"], 13
+            )
 
     def test_typed_output_options(self):
         self.assertEqual(

@@ -74,6 +74,7 @@ def analyze(capture):
         "intent_definition": c["intent_definition"],
         "controls": c["controls"],
         "counts": counts,
+        "features": c["features"],
         "ratios": ratios,
         "device_evidence": device_status,
         "timing": c["timing"],

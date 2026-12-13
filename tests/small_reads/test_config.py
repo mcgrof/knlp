@@ -29,6 +29,16 @@ class ConfigTests(unittest.TestCase):
             self.assertIn('--seeds "128"', command)
             self.assertIn('--qd "8"', command)
 
+    def test_dgraphfin_smoke_seconds_are_independent_of_training_range(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = Service(directory)
+            result = service.resolve_config("dgraphfin")
+            self.assertEqual(result["runner_parameters"]["seconds"], 12)
+            self.assertEqual(
+                result["mapped_values"]["GNN_FRAUD_SSD_LAYOUTS"], "natural"
+            )
+            self.assertNotIn("GNN_FRAUD_TIME_LIMIT", result["mapped_values"])
+
     def test_invalid_enum_range_bool_and_unknown_parameters(self):
         with tempfile.TemporaryDirectory() as directory:
             service = Service(directory)
