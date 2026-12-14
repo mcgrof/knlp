@@ -864,17 +864,89 @@ the same rates in both. The direct backend sustained its two cells
 named above in the first measurement. The largest difference is at 6
 prompts each second with 4 GiB/s, where both backends kept fewer first
 tokens in this measurement: 46 to 59 against 62 to 72, and 29 to 36
-against 39 to 49.</p>
-<p>These tables do not show why LMCache MP on vLLM kept first tokens
+against 39 to 49. A third run of that cell for the kernel backend, in
+the controls below, gave 55 to 66. So in a cell past the limit, runs
+differ more than the windows of one run.</p>
+<h3 id="prefill-cause">What costs the first tokens under the prefill load</h3>
+<p>The panel does not show why LMCache MP on vLLM kept first tokens
 where SGLang did not. The engines differ in the restore: LMCache MP
 copies in the process of its cache server, and SGLang loads inside its
 scheduler loop. They also differ in the scheduler. On this GPU vLLM's
 server schedules at most 2,048 tokens in one step, and SGLang computed
-each prompt in one step of up to 4,096 tokens. Both engines ran with
-their defaults, and no run has separated the two causes. The
+each prompt in one step of up to 4,096 tokens. Three controls separate
+the two causes. They ran in the same test as the panel, at 4 and 6
+prompts each second with returns of 0, 4 and 8 GiB/s, three windows for
+each cell. The
 <a href="https://github.com/mcgrof/knlp/blob/2305554fa53ab4cec5eb335d341d9f4e6f8ec8fc/tools/reproduce/paged_kv_offload/README.md#inference-beside-restores">harness</a>
-can give an engine the step size of the other, and it can run the same
-returns with their KV still on the GPU.</p>
+has an option for each.</p>
+<ul>
+<li><strong>No restore.</strong> Two conversations return in turn, at
+the times of the returns of 4 and 8 GiB/s. Their KV stays on the GPU,
+so the engine restores nothing; its counters show no restored
+token.</li>
+<li><strong>The step size of the other engine.</strong> SGLang ran
+with steps of 2,048 tokens, and vLLM with steps of 4,096.</li>
+<li><strong>No overlap.</strong> In the serialized control vLLM
+advances no running request while a return waits for its KV.</li>
+</ul>
+<div class="scroll"><table>
+<caption>New prompts with a first token within 1.0 s, and late returns, with and without a restore; lowest to highest of three windows of 20 s</caption>
+<thead>
+<tr>
+<th scope="col">Run</th>
+<th scope="col">4 prompts each second, returns of 8 GiB/s: first tokens in time</th>
+<th scope="col">Late returns</th>
+<th scope="col">6 prompts each second, returns of 4 GiB/s: first tokens in time</th>
+<th scope="col">Late returns</th>
+<th scope="col">6 prompts each second, returns of 8 GiB/s: first tokens in time</th>
+<th scope="col">Late returns</th>
+</tr>
+</thead>
+<tbody>
+<tr><td>SGLang kernel: restore from host memory</td><td>51 to 58 of 80</td><td>42 to 52 of 116</td><td>55 to 66 of 120</td><td>27 to 35 of 58</td><td>18 to 19 of 104</td><td>83 to 85 of 99 to 100</td></tr>
+<tr><td>SGLang kernel: KV of the returns still on the GPU</td><td>80 of 80</td><td>0 of 115</td><td>120 of 120</td><td>0 of 58</td><td>47 to 52 of 120</td><td>59 to 65 of 115</td></tr>
+<tr><td>SGLang kernel: restore, prefill steps of 2,048 tokens</td><td>34 to 36 of 80</td><td>69 to 71 of 116</td><td>36 to 40 of 120</td><td>38 of 58</td><td>14 to 16 of 100</td><td>80 to 82 of 95 to 96</td></tr>
+<tr><td>LMCache MP on vLLM: restore from host memory</td><td>80 of 80</td><td>0 of 116</td><td>110 to 119 of 120</td><td>27 to 34 of 58</td><td>19 to 21 of 106 to 107</td><td>86 to 87 of 100 to 102</td></tr>
+<tr><td>LMCache MP on vLLM: KV of the returns still on the GPU</td><td>80 of 80</td><td>0 of 115</td><td>120 of 120</td><td>0 of 58</td><td>120 of 120</td><td>0 of 115</td></tr>
+<tr><td>LMCache MP on vLLM: restore, prefill steps of 4,096 tokens</td><td>80 of 80</td><td>0 of 116</td><td>120 of 120</td><td>19 to 21 of 58</td><td>20 to 21 of 106 to 107</td><td>86 to 88 of 100 to 102</td></tr>
+<tr><td>LMCache MP on vLLM: restore, serialized control</td><td>66 to 80 of 80</td><td>0 to 23 of 116</td><td>74 to 93 of 120</td><td>18 to 26 of 58</td><td>17 to 18 of 109 to 110</td><td>88 of 105</td></tr>
+</tbody>
+</table></div>
+<p><strong>The restore is what costs SGLang its first tokens.</strong>
+With the KV of the returns on the GPU, SGLang kept every first token at
+4 prompts each second with 5.8 returns each second, and at 6 prompts
+each second with 2.9, and no return was late. With the restore it kept
+51 to 58 of 80 and 55 to 66 of 120, and 42 to 52 of 116 and 27 to 35 of
+58 returns were late.</p>
+<p><strong>The step size is not the cause.</strong> With steps of 2,048
+tokens SGLang kept fewer first tokens than with its default: 34 to 36
+of 80 and 36 to 40 of 120. With steps of 4,096 tokens vLLM kept every
+first token at 4 prompts each second with 8 GiB/s, as with its default.
+At 6 prompts each second with 4 GiB/s it had fewer late returns, 19 to
+21 of 58 against 27 to 34. In this test neither engine did better with
+two steps for a prompt than with one.</p>
+<p>The restore also sets the limit of LMCache MP, at a higher load.
+With the KV of the returns on the GPU, vLLM kept every first token and
+had no late return in every cell, also at 6 prompts each second with
+5.8 returns each second. With the restore, at 6 prompts each second it
+kept 110 to 119 of 120 first tokens beside 4 GiB/s and lost 27 to 34 of
+58 returns, and beside 8 GiB/s it kept 19 to 21 of 106 to 107 first
+tokens.</p>
+<p>The serialized control shows what the overlap of LMCache MP is worth
+under this load. Without the overlap, at 4 prompts each second with
+8 GiB/s, the first token of a prompt came after 0.42 s in the first
+window and after 0.76 and 0.78 s in the next two, against 0.29 to
+0.31 s. In those two windows 66 of 80 first tokens were in time, and 18
+and 23 returns were late. With the overlap all 80 were in time in each
+window, and no return was late.</p>
+<p>One difference between the engines is not a cost of the restore.
+With no restore, SGLang did not sustain 6 prompts each second beside
+5.8 returns each second: 47 to 52 of 120 first tokens were in time, and
+59 to 65 of 115 returns were late. vLLM kept all of them. These
+controls do not explain that. They also do not separate the copy of a
+restore from the pool space that it takes: in the control without a
+restore, the two conversations hold half of the GPU KV pool for the
+whole run.</p>
 
 <h3>Restores from the drive</h3>
 <p>The decode test ran again with every return read from the NVMe drive
@@ -1065,7 +1137,8 @@ methods show.</p>
 
 <p>Limits of this test: one host, one GPU, one model, one page size for
 each engine (16 tokens in vLLM, 64 in SGLang), and one window for each
-cell under the decode load. Both loads are synthetic. The answer of a return has 24
+cell under the decode load. Under the prefill load every return came
+from host memory. Both loads are synthetic. The answer of a return has 24
 tokens; the cost of a longer answer was not measured. Returns of 2,000
 tokens were measured for two methods and from host memory only. The control has
 two conversations, so two returns of one conversation can be in a batch
