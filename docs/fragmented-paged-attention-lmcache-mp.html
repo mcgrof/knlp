@@ -917,7 +917,12 @@ With the KV of the returns on the GPU, SGLang kept every first token at
 4 prompts each second with 5.8 returns each second, and at 6 prompts
 each second with 2.9, and no return was late. With the restore it kept
 51 to 58 of 80 and 55 to 66 of 120, and 42 to 52 of 116 and 27 to 35 of
-58 returns were late.</p>
+58 returns were late. SGLang's own load counter fits that. The load of
+one return took 0.07 s, which is 0.37 s of each second at 5.8 returns
+each second, and the prefill steps of 4 prompts need 0.55 s of each
+second in the same scheduler loop. At 6 prompts each second with 2.9
+returns the loads took 0.18 s of each second, and the prefill steps
+need 0.82 s.</p>
 <p><strong>The step size is not the cause.</strong> With steps of 2,048
 tokens SGLang kept fewer first tokens than with its default: 34 to 36
 of 80 and 36 to 40 of 120. With steps of 4,096 tokens vLLM kept every
