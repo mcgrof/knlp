@@ -607,100 +607,189 @@ answers). Eight conversations return. The host tier of 32 GiB holds
 them beside the new prompts in most cells; the cells in which it did
 not are marked. Each cell has three windows of 20 s.
 Every window has its own prompts, so the engine computes each of them;
-the test checks that with the engine's count of cached tokens.</p>
+the test checks that with the engine's count of cached tokens. At each
+rate of returns the three methods ran one after the other, each with a
+new engine. Other work on the host used 1.5 to 2.1 CPU cores in every
+window.</p>
 <p>A prompt is judged in two ways here, and the two give different
 limits. <em>Within both targets</em> is the rule of the decode test:
 first token within 1.0 s, and no gap above 0.1 s between two tokens of
 the answer. <em>First token in time</em> uses the first target alone.
 The second count is needed because of the engines, not because of the
 restore. The prefill step of one prompt holds every answer in progress,
-for 0.137 s in SGLang and for 0.113 s in vLLM. Up to 4 prompts each
-second an answer ends before the next prompt arrives. At 6 prompts each
-second most answers meet the prefill step of the next prompt: with no
-return at all, 82 to 96 of 120 answers of SGLang and 107 to 111 of vLLM
-had a gap above the target. From that rate on, the count within both
-targets shows whether prompts overlap, and the first-token count shows
-whether a queue forms.</p>
+for 0.137 to 0.139 s in SGLang and for 0.113 s in vLLM. Up to 4 prompts
+each second an answer ends before the next prompt arrives. At 6 prompts
+each second most answers meet the prefill step of the next prompt: with
+no return at all, 85 to 100 of 120 answers of SGLang and 109 to 113 of
+vLLM had a gap above the target. From that rate on, the count within
+both targets shows whether prompts overlap, and the first-token count
+shows whether a queue forms.</p>
 <p>Without returns each engine computed 6 prompts each second, 13,560
 tokens/s, with every first token in time: after 0.15 s in SGLang and
 0.17 s in vLLM. At 8 prompts each second the queue grew through the
-window in both engines. 36 to 40 of 143 to 147 first tokens were in
-time in SGLang, and 68 to 70 of 160 in vLLM.</p>
-<div class="scroll"><table>
-<caption>Highest rate of new prompts that each method sustained in every window, by KV of the returns: prompts each second, and in brackets the prompt tokens per second of the median window that met the criterion</caption>
+window in both engines. 36 to 38 of 143 to 146 first tokens were in
+time in SGLang, and 67 to 69 of 160 in vLLM.</p>
+<p>The figure and the first table give the highest rate of new prompts
+that each method sustained at each rate of returns.</p>
+<figure class="figure" id="fig-prefill-sustained">
+<figcaption><strong>Prefill throughput that each engine sustains beside returns from host memory</strong><span>Prompt tokens per second at the highest rate of new prompts that the engine sustained in every window, against the KV that the returning conversations bring back each second. Sustained: at least 90% of the prompts within the criterion and at least 90% of the returning KV restored on time. The bar spans the three windows. Markers that fall on the same value are drawn side by side.</span></figcaption>
+<div class="legend"><span><i style="background:#c98500"></i>LMCache MP on vLLM</span><span><i style="background:#d55181"></i>SGLang, kernel backend (default)</span><span><i style="background:#9085e9"></i>SGLang, direct backend</span></div>
+<svg class="viz" viewBox="0 0 1000 354" role="img" aria-labelledby="fig-prefill-sustained-t fig-prefill-sustained-d">
+<title id="fig-prefill-sustained-t">Prefill throughput that each engine sustains beside returns from host memory</title>
+<desc id="fig-prefill-sustained-d">Two panels of lines, one line for each of three methods, against returns of 0, 2, 4 and 8 GiB/s. Judged by both targets: LMCache MP on vLLM holds 8,991 prompt tokens per second, 4 prompts each second, without returns, 8,987 at 2 GiB/s, 8,420 at 4 GiB/s, and 4,553, 2 prompts each second, at 8 GiB/s. SGLang&#x27;s kernel backend holds 8,991 and 8,758 at 0 and 2 GiB/s and 4,553 at 4 and 8 GiB/s. SGLang&#x27;s direct backend equals the kernel backend up to 4 GiB/s and holds 2,161, 1 prompt each second, at 8 GiB/s. Judged by the first token: LMCache MP holds 13,560, 6 prompts each second, at 0 and 2 GiB/s, 8,991 at 4 GiB/s and 8,877 at 8 GiB/s. The kernel backend holds 13,560, 13,445, 8,991 and 4,553. The direct backend holds 13,560, 8,991, 8,991 and 4,553.</desc>
+<text class="name" x="76.0" y="16">Judged by both targets</text>
+<text class="sub" x="76.0" y="32">first token within 1.0 s, gaps at most 0.1 s</text>
+<line class="grid" x1="76.0" y1="296.0" x2="376.0" y2="296.0"/>
+<text class="tick" x="68.0" y="300.0" text-anchor="end">0</text>
+<line class="grid" x1="76.0" y1="233.5" x2="376.0" y2="233.5"/>
+<text class="tick" x="68.0" y="237.5" text-anchor="end">2,500</text>
+<line class="grid" x1="76.0" y1="171.0" x2="376.0" y2="171.0"/>
+<text class="tick" x="68.0" y="175.0" text-anchor="end">5,000</text>
+<line class="grid" x1="76.0" y1="108.5" x2="376.0" y2="108.5"/>
+<text class="tick" x="68.0" y="112.5" text-anchor="end">7,500</text>
+<line class="grid" x1="76.0" y1="46.0" x2="376.0" y2="46.0"/>
+<text class="tick" x="68.0" y="50.0" text-anchor="end">10,000</text>
+<text class="tick" x="76.0" y="316" text-anchor="middle">0</text>
+<text class="tick" x="151.0" y="316" text-anchor="middle">2</text>
+<text class="tick" x="226.0" y="316" text-anchor="middle">4</text>
+<text class="tick" x="376.0" y="316" text-anchor="middle">8</text>
+<text class="tick" x="226.0" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
+<text class="tick" x="14.0" y="171.0" text-anchor="middle" transform="rotate(-90 14.0 171.0)">prompt tokens/s within both targets</text>
+<polyline points="76.0,71.2 151.0,71.3 226.0,85.5 376.0,182.2" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>LMCache MP on vLLM, Judged by both targets: 8,991 tokens/s at 0 GiB/s, the median of 3 windows (8,987 to 9,001); highest sustained prompt rate: 4</title><circle cx="76.0" cy="71.2" r="12" fill="transparent"/><circle cx="76.0" cy="71.2" r="6.5" fill="#101914"/><circle cx="76.0" cy="71.2" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<line x1="151.0" y1="71.0" x2="151.0" y2="74.1" stroke="#c98500" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round"/>
+<g><title>LMCache MP on vLLM, Judged by both targets: 8,987 tokens/s at 2 GiB/s, the median of 3 windows (8,876 to 9,001); highest sustained prompt rate: 4</title><circle cx="151.0" cy="71.3" r="12" fill="transparent"/><circle cx="151.0" cy="71.3" r="6.5" fill="#101914"/><circle cx="151.0" cy="71.3" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<line x1="226.0" y1="74.1" x2="226.0" y2="91.0" stroke="#c98500" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round"/>
+<g><title>LMCache MP on vLLM, Judged by both targets: 8,420 tokens/s at 4 GiB/s, the median of 3 windows (8,198 to 8,874); highest sustained prompt rate: 4</title><circle cx="226.0" cy="85.5" r="12" fill="transparent"/><circle cx="226.0" cy="85.5" r="6.5" fill="#101914"/><circle cx="226.0" cy="85.5" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Judged by both targets: 4,553 tokens/s at 8 GiB/s, the median of 3 windows (4,553 to 4,559); highest sustained prompt rate: 2</title><circle cx="365.0" cy="182.2" r="12" fill="transparent"/><circle cx="365.0" cy="182.2" r="6.5" fill="#101914"/><circle cx="365.0" cy="182.2" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<polyline points="76.0,71.2 151.0,77.0 226.0,182.2 376.0,182.2" fill="none" stroke="#d55181" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>SGLang, kernel backend (default), Judged by both targets: 8,991 tokens/s at 0 GiB/s, the median of 3 windows (8,987 to 9,001); highest sustained prompt rate: 4</title><circle cx="87.0" cy="71.2" r="12" fill="transparent"/><circle cx="87.0" cy="71.2" r="6.5" fill="#101914"/><circle cx="87.0" cy="71.2" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<line x1="145.5" y1="74.1" x2="145.5" y2="82.5" stroke="#d55181" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round"/>
+<g><title>SGLang, kernel backend (default), Judged by both targets: 8,758 tokens/s at 2 GiB/s, the median of 3 windows (8,541 to 8,878); highest sustained prompt rate: 4</title><circle cx="145.5" cy="77.0" r="12" fill="transparent"/><circle cx="145.5" cy="77.0" r="6.5" fill="#101914"/><circle cx="145.5" cy="77.0" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Judged by both targets: 4,553 tokens/s at 4 GiB/s, the median of 3 windows (4,553 to 4,560); highest sustained prompt rate: 2</title><circle cx="220.5" cy="182.2" r="12" fill="transparent"/><circle cx="220.5" cy="182.2" r="6.5" fill="#101914"/><circle cx="220.5" cy="182.2" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Judged by both targets: 4,553 tokens/s at 8 GiB/s, the median of 3 windows (4,553 to 4,559); highest sustained prompt rate: 2</title><circle cx="376.0" cy="182.2" r="12" fill="transparent"/><circle cx="376.0" cy="182.2" r="6.5" fill="#101914"/><circle cx="376.0" cy="182.2" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<polyline points="76.0,71.2 151.0,77.0 226.0,182.2 376.0,242.0" fill="none" stroke="#9085e9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>SGLang, direct backend, Judged by both targets: 8,991 tokens/s at 0 GiB/s, the median of 3 windows (8,987 to 9,001); highest sustained prompt rate: 4</title><circle cx="98.0" cy="71.2" r="12" fill="transparent"/><circle cx="98.0" cy="71.2" r="6.5" fill="#101914"/><circle cx="98.0" cy="71.2" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<line x1="156.5" y1="74.1" x2="156.5" y2="82.5" stroke="#9085e9" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round"/>
+<g><title>SGLang, direct backend, Judged by both targets: 8,758 tokens/s at 2 GiB/s, the median of 3 windows (8,541 to 8,878); highest sustained prompt rate: 4</title><circle cx="156.5" cy="77.0" r="12" fill="transparent"/><circle cx="156.5" cy="77.0" r="6.5" fill="#101914"/><circle cx="156.5" cy="77.0" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<g><title>SGLang, direct backend, Judged by both targets: 4,553 tokens/s at 4 GiB/s, the median of 3 windows (4,553 to 4,560); highest sustained prompt rate: 2</title><circle cx="231.5" cy="182.2" r="12" fill="transparent"/><circle cx="231.5" cy="182.2" r="6.5" fill="#101914"/><circle cx="231.5" cy="182.2" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<line x1="376.0" y1="239.0" x2="376.0" y2="244.7" stroke="#9085e9" stroke-width="2" stroke-opacity="0.55" stroke-linecap="round"/>
+<g><title>SGLang, direct backend, Judged by both targets: 2,161 tokens/s at 8 GiB/s, the median of 3 windows (2,054 to 2,280); highest sustained prompt rate: 1</title><circle cx="376.0" cy="242.0" r="12" fill="transparent"/><circle cx="376.0" cy="242.0" r="6.5" fill="#101914"/><circle cx="376.0" cy="242.0" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<text class="val" x="388.0" y="186.2">4,553</text>
+<text class="sub" x="430.0" y="186.2">kernel</text>
+<text class="val" x="388.0" y="201.2">4,553</text>
+<text class="sub" x="430.0" y="201.2">LMCache</text>
+<text class="val" x="388.0" y="246.0">2,161</text>
+<text class="sub" x="430.0" y="246.0">direct</text>
+<text class="name" x="576.0" y="16">Judged by the first token</text>
+<text class="sub" x="576.0" y="32">first token within 1.0 s</text>
+<line class="grid" x1="576.0" y1="296.0" x2="876.0" y2="296.0"/>
+<text class="tick" x="568.0" y="300.0" text-anchor="end">0</text>
+<line class="grid" x1="576.0" y1="212.7" x2="876.0" y2="212.7"/>
+<text class="tick" x="568.0" y="216.7" text-anchor="end">5,000</text>
+<line class="grid" x1="576.0" y1="129.3" x2="876.0" y2="129.3"/>
+<text class="tick" x="568.0" y="133.3" text-anchor="end">10,000</text>
+<line class="grid" x1="576.0" y1="46.0" x2="876.0" y2="46.0"/>
+<text class="tick" x="568.0" y="50.0" text-anchor="end">15,000</text>
+<text class="tick" x="576.0" y="316" text-anchor="middle">0</text>
+<text class="tick" x="651.0" y="316" text-anchor="middle">2</text>
+<text class="tick" x="726.0" y="316" text-anchor="middle">4</text>
+<text class="tick" x="876.0" y="316" text-anchor="middle">8</text>
+<text class="tick" x="726.0" y="336" text-anchor="middle">KV of the returns, GiB/s</text>
+<text class="tick" x="514.0" y="171.0" text-anchor="middle" transform="rotate(-90 514.0 171.0)">prompt tokens/s with a first token in time</text>
+<polyline points="576.0,70.0 651.0,70.0 726.0,146.1 876.0,148.0" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>LMCache MP on vLLM, Judged by the first token: 13,560 tokens/s at 0 GiB/s, the median of 3 windows (13,543 to 13,567); highest sustained prompt rate: 6</title><circle cx="576.0" cy="70.0" r="12" fill="transparent"/><circle cx="576.0" cy="70.0" r="6.5" fill="#101914"/><circle cx="576.0" cy="70.0" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Judged by the first token: 13,560 tokens/s at 2 GiB/s, the median of 3 windows (13,543 to 13,567); highest sustained prompt rate: 6</title><circle cx="645.5" cy="70.0" r="12" fill="transparent"/><circle cx="645.5" cy="70.0" r="6.5" fill="#101914"/><circle cx="645.5" cy="70.0" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Judged by the first token: 8,991 tokens/s at 4 GiB/s, the median of 3 windows (8,987 to 9,001); highest sustained prompt rate: 4</title><circle cx="715.0" cy="146.1" r="12" fill="transparent"/><circle cx="715.0" cy="146.1" r="6.5" fill="#101914"/><circle cx="715.0" cy="146.1" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<g><title>LMCache MP on vLLM, Judged by the first token: 8,877 tokens/s at 8 GiB/s, the median of 3 windows (8,872 to 8,887); highest sustained prompt rate: 4</title><circle cx="876.0" cy="148.0" r="12" fill="transparent"/><circle cx="876.0" cy="148.0" r="6.5" fill="#101914"/><circle cx="876.0" cy="148.0" r="4.5" fill="#c98500" stroke="#c98500" stroke-width="0"/></g>
+<polyline points="576.0,70.0 651.0,71.9 726.0,146.1 876.0,220.1" fill="none" stroke="#d55181" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>SGLang, kernel backend (default), Judged by the first token: 13,560 tokens/s at 0 GiB/s, the median of 3 windows (13,543 to 13,567); highest sustained prompt rate: 6</title><circle cx="587.0" cy="70.0" r="12" fill="transparent"/><circle cx="587.0" cy="70.0" r="6.5" fill="#101914"/><circle cx="587.0" cy="70.0" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Judged by the first token: 13,445 tokens/s at 2 GiB/s, the median of 3 windows (13,430 to 13,453); highest sustained prompt rate: 6</title><circle cx="656.5" cy="71.9" r="12" fill="transparent"/><circle cx="656.5" cy="71.9" r="6.5" fill="#101914"/><circle cx="656.5" cy="71.9" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Judged by the first token: 8,991 tokens/s at 4 GiB/s, the median of 3 windows (8,987 to 9,001); highest sustained prompt rate: 4</title><circle cx="726.0" cy="146.1" r="12" fill="transparent"/><circle cx="726.0" cy="146.1" r="6.5" fill="#101914"/><circle cx="726.0" cy="146.1" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<g><title>SGLang, kernel backend (default), Judged by the first token: 4,553 tokens/s at 8 GiB/s, the median of 3 windows (4,553 to 4,559); highest sustained prompt rate: 2</title><circle cx="865.0" cy="220.1" r="12" fill="transparent"/><circle cx="865.0" cy="220.1" r="6.5" fill="#101914"/><circle cx="865.0" cy="220.1" r="4.5" fill="#d55181" stroke="#d55181" stroke-width="0"/></g>
+<polyline points="576.0,70.0 651.0,146.2 726.0,146.1 876.0,220.1" fill="none" stroke="#9085e9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<g><title>SGLang, direct backend, Judged by the first token: 13,560 tokens/s at 0 GiB/s, the median of 3 windows (13,542 to 13,567); highest sustained prompt rate: 6</title><circle cx="598.0" cy="70.0" r="12" fill="transparent"/><circle cx="598.0" cy="70.0" r="6.5" fill="#101914"/><circle cx="598.0" cy="70.0" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<g><title>SGLang, direct backend, Judged by the first token: 8,991 tokens/s at 2 GiB/s, the median of 3 windows (8,987 to 9,001); highest sustained prompt rate: 4</title><circle cx="651.0" cy="146.2" r="12" fill="transparent"/><circle cx="651.0" cy="146.2" r="6.5" fill="#101914"/><circle cx="651.0" cy="146.2" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<g><title>SGLang, direct backend, Judged by the first token: 8,991 tokens/s at 4 GiB/s, the median of 3 windows (8,987 to 9,001); highest sustained prompt rate: 4</title><circle cx="737.0" cy="146.1" r="12" fill="transparent"/><circle cx="737.0" cy="146.1" r="6.5" fill="#101914"/><circle cx="737.0" cy="146.1" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<g><title>SGLang, direct backend, Judged by the first token: 4,553 tokens/s at 8 GiB/s, the median of 3 windows (4,553 to 4,559); highest sustained prompt rate: 2</title><circle cx="876.0" cy="220.1" r="12" fill="transparent"/><circle cx="876.0" cy="220.1" r="6.5" fill="#101914"/><circle cx="876.0" cy="220.1" r="4.5" fill="#9085e9" stroke="#9085e9" stroke-width="0"/></g>
+<text class="val" x="888.0" y="152.0">8,877</text>
+<text class="sub" x="930.0" y="152.0">LMCache</text>
+<text class="val" x="888.0" y="224.1">4,553</text>
+<text class="sub" x="930.0" y="224.1">kernel</text>
+<text class="val" x="888.0" y="239.1">4,553</text>
+<text class="sub" x="930.0" y="239.1">direct</text>
+</svg>
+</figure>
+<div class="scroll"><table><caption>Highest rate of new prompts that each method sustained in every window, by KV of the returns: prompts each second, and in brackets the prompt tokens per second of the median window that met the criterion</caption>
 <thead>
 <tr><th scope="col">Method</th><th scope="col">Prompts judged by</th><th scope="col">0 GiB/s</th><th scope="col">1 GiB/s</th><th scope="col">2 GiB/s</th><th scope="col">4 GiB/s</th><th scope="col">8 GiB/s</th></tr>
 </thead>
 <tbody>
-<tr><td>LMCache MP on vLLM</td><td>both targets</td><td>4 (8,991)</td><td>2 (4,557)<sup>&dagger;</sup></td><td>open</td><td>4 (8,769)<sup>&Dagger;</sup></td><td>open</td></tr>
-<tr><td>LMCache MP on vLLM</td><td>first token</td><td>6 (13,560)</td><td>2 (4,557)<sup>&dagger;</sup></td><td>open</td><td>4 (8,998)<sup>&Dagger;</sup></td><td>open</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>both targets</td><td>4 (8,991)</td><td>2 (4,557)<sup>&dagger;</sup></td><td>4 (8,530)</td><td>2 (4,551)</td><td>2 (4,554)</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>first token</td><td>6 (13,560)</td><td>2 (4,557)<sup>&dagger;</sup></td><td>6 (13,430)</td><td>4 (8,990)</td><td>2 (4,554)</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>both targets</td><td>4 (8,991)</td><td>2 (4,557)<sup>&dagger;</sup></td><td>4 (8,530)</td><td>2 (4,551)</td><td>2 (4,102)</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>first token</td><td>6 (13,560)</td><td>2 (4,557)<sup>&dagger;</sup></td><td>6 (13,202)</td><td>4 (8,990)</td><td>2 (4,554)</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>both targets</td><td>4 (8,991)</td><td>2 (4,553)<sup>&dagger;</sup></td><td>4 (8,987)</td><td>4 (8,420)</td><td>2 (4,553)</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>first token</td><td>6 (13,560)</td><td>2 (4,553)<sup>&dagger;</sup></td><td>6 (13,560)</td><td>4 (8,991)</td><td>4 (8,877)</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>both targets</td><td>4 (8,991)</td><td>2 (4,553)<sup>&dagger;</sup></td><td>4 (8,758)</td><td>2 (4,553)</td><td>2 (4,553)</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>first token</td><td>6 (13,560)</td><td>2 (4,553)<sup>&dagger;</sup></td><td>6 (13,445)</td><td>4 (8,991)</td><td>2 (4,553)</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>both targets</td><td>4 (8,991)</td><td>2 (4,553)<sup>&dagger;</sup></td><td>4 (8,758)</td><td>2 (4,553)</td><td>1 (2,161)</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>first token</td><td>6 (13,560)</td><td>2 (4,553)<sup>&dagger;</sup></td><td>4 (8,991)</td><td>4 (8,991)</td><td>2 (4,553)</td></tr>
 </tbody>
 </table></div>
-<p>A method sustained a rate when, in each of its windows, at least 90%
-of the prompts met the criterion and at least 90% of the returning KV
-was restored on time. &dagger; At 1 GiB/s the cells from 4 prompts each
-second up do not test a restore (see below), so 2 is the highest rate
-that this column can give. &Dagger; Two windows. Open: the windows of
-the cell ran while another workload used the CPUs of the host; the cell
-is measured again. In a run of its own (below) LMCache MP sustained 4
-prompts each second beside 8 GiB/s by the first token.</p>
-<p>By the first token both SGLang backends sustained 6 prompts each
-second beside returns of 2 GiB/s, 4 beside 4 GiB/s and 2 beside
-8 GiB/s. By both targets they sustained 4, 2 and 2. At 1 and 2 prompts
-each second no method lost a first token or had a late return at any
-rate that was measured. LMCache MP sustained 4 prompts each second
-beside 4 GiB/s by both targets, in two windows, where the SGLang
-backends sustained 2. The two tables below give the cells at 4 and at 6
-prompts each second.</p>
-<div class="scroll"><table>
-<caption>4 new prompts each second: prompts of a window within both targets, prompts with a first token within 1.0 s, and late returns; lowest to highest window</caption>
+<p>A method sustained a rate when, in each of its three windows, at
+least 90% of the prompts met the criterion and at least 90% of the
+returning KV was restored on time. &dagger; At 1 GiB/s the cells from 4
+prompts each second up do not test a restore (see below), so 2 is the
+highest rate that this column can give. The figure leaves that rate of
+returns out.</p>
+<p>By the first token LMCache MP sustained 6 prompts each second beside
+returns of 2 GiB/s, 4 beside 4 GiB/s and 4 beside 8 GiB/s. SGLang's
+kernel backend sustained 6, 4 and 2. By both targets LMCache MP
+sustained 4, 4 and 2, and the kernel backend 4, 2 and 2. SGLang's
+direct backend sustained the rates of the kernel backend in all but two
+cells. In each of the two, one of its three windows fell below the
+line. By the first token beside 2 GiB/s it sustained 4 and not 6: in
+one window 4 of 29 returns were late. By both targets beside 8 GiB/s it
+sustained 1 and not 2: in one window 35 of 40 prompts were within the
+targets. At 1 and 2 prompts each second no method lost a first token or
+had a late return at any rate. The two tables below give the cells at 4
+and at 6 prompts each second.</p>
+<div class="scroll"><table><caption>4 new prompts each second: prompts of a window within both targets, prompts with a first token within 1.0 s, and late returns; lowest to highest window</caption>
 <thead>
 <tr><th scope="col">Method</th><th scope="col">Count</th><th scope="col">0 GiB/s</th><th scope="col">1 GiB/s</th><th scope="col">2 GiB/s</th><th scope="col">4 GiB/s</th><th scope="col">8 GiB/s</th></tr>
 </thead>
 <tbody>
-<tr><td>LMCache MP on vLLM</td><td>within both targets</td><td>80 of 80</td><td>56 to 60 of 80<sup>&dagger;</sup></td><td>open</td><td>73 to 78 of 80<sup>&Dagger;</sup></td><td>open</td></tr>
-<tr><td>LMCache MP on vLLM</td><td>first token in time</td><td>80 of 80</td><td>80 of 80<sup>&dagger;</sup></td><td>open</td><td>80 of 80<sup>&Dagger;</sup></td><td>open</td></tr>
-<tr><td>LMCache MP on vLLM</td><td>late returns</td><td></td><td>0 of 14<sup>&dagger;</sup></td><td>open</td><td>0 of 58<sup>&Dagger;</sup></td><td>open</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>within both targets</td><td>80 of 80</td><td>72 to 76 of 80<sup>&dagger;</sup></td><td>75 to 78 of 80</td><td>65 to 71 of 80</td><td>28 to 30 of 80</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>first token in time</td><td>80 of 80</td><td>79 to 80 of 80<sup>&dagger;</sup></td><td>80 of 80</td><td>80 of 80</td><td>47 to 55 of 80</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>late returns</td><td></td><td>0 of 14<sup>&dagger;</sup></td><td>0 of 29</td><td>0 of 58</td><td>45 to 57 of 116</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>within both targets</td><td>80 of 80</td><td>73 to 77 of 80<sup>&dagger;</sup></td><td>75 to 78 of 80</td><td>67 to 72 of 80</td><td>8 to 12 of 74 to 79</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>first token in time</td><td>80 of 80</td><td>79 to 80 of 80<sup>&dagger;</sup></td><td>80 of 80</td><td>80 of 80</td><td>14 to 22 of 74 to 79</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>late returns</td><td></td><td>0 of 14<sup>&dagger;</sup></td><td>0 of 29</td><td>0 of 58</td><td>82 to 88 of 107 to 113</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>within both targets</td><td>80 of 80</td><td>59 to 60 of 80<sup>&dagger;</sup></td><td>79 to 80 of 80</td><td>73 to 79 of 80</td><td>51 to 55 of 80</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>first token in time</td><td>80 of 80</td><td>80 of 80<sup>&dagger;</sup></td><td>80 of 80</td><td>80 of 80</td><td>80 of 80</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>late returns</td><td></td><td>0 of 14<sup>&dagger;</sup></td><td>0 of 29</td><td>0 of 58</td><td>0 of 116</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>within both targets</td><td>80 of 80</td><td>70 to 76 of 80<sup>&dagger;</sup></td><td>76 to 79 of 80</td><td>65 to 71 of 80</td><td>26 to 29 of 80</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>first token in time</td><td>80 of 80</td><td>79 to 80 of 80<sup>&dagger;</sup></td><td>80 of 80</td><td>80 of 80</td><td>52 to 55 of 80</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>late returns</td><td></td><td>0 of 14<sup>&dagger;</sup></td><td>0 of 29</td><td>0 of 58</td><td>42 to 50 of 116</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>within both targets</td><td>80 of 80</td><td>70 to 75 of 80<sup>&dagger;</sup></td><td>76 to 79 of 80</td><td>68 to 72 of 80</td><td>7 to 10 of 74 to 77</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>first token in time</td><td>80 of 80</td><td>79 to 80 of 80<sup>&dagger;</sup></td><td>80 of 80</td><td>80 of 80</td><td>17 to 18 of 74 to 77</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>late returns</td><td></td><td>0 of 14<sup>&dagger;</sup></td><td>0 of 29</td><td>0 of 58</td><td>82 to 87 of 107 to 109</td></tr>
 </tbody>
 </table></div>
-<div class="scroll"><table>
-<caption>6 new prompts each second: prompts of a window within both targets, prompts with a first token within 1.0 s, and late returns; lowest to highest window</caption>
+<div class="scroll"><table><caption>6 new prompts each second: prompts of a window within both targets, prompts with a first token within 1.0 s, and late returns; lowest to highest window</caption>
 <thead>
 <tr><th scope="col">Method</th><th scope="col">Count</th><th scope="col">0 GiB/s</th><th scope="col">1 GiB/s</th><th scope="col">2 GiB/s</th><th scope="col">4 GiB/s</th><th scope="col">8 GiB/s</th></tr>
 </thead>
 <tbody>
-<tr><td>LMCache MP on vLLM</td><td>within both targets</td><td>9 to 13 of 120</td><td>1 to 3 of 104 to 112<sup>&dagger;</sup></td><td>open</td><td>16 to 18 of 120</td><td>open</td></tr>
-<tr><td>LMCache MP on vLLM</td><td>first token in time</td><td>120 of 120</td><td>22 to 61 of 104 to 112<sup>&dagger;</sup></td><td>open</td><td>113 to 120 of 120</td><td>open</td></tr>
-<tr><td>LMCache MP on vLLM</td><td>late returns</td><td></td><td>6 to 11 of 12 to 13<sup>&dagger;</sup></td><td>open</td><td>26 to 32 of 58</td><td>open</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>within both targets</td><td>24 to 32 of 120</td><td>2 to 6 of 120<sup>&dagger;</sup></td><td>4 to 8 of 120</td><td>7 to 14 of 120</td><td>5 to 7 of 103 to 105</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>first token in time</td><td>120 of 120</td><td>69 to 77 of 120<sup>&dagger;</sup></td><td>120 of 120</td><td>62 to 72 of 120</td><td>18 to 19 of 103 to 105</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>late returns</td><td></td><td>6 of 14<sup>&dagger;</sup></td><td>0 of 29</td><td>23 to 29 of 58</td><td>82 to 83 of 99</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>within both targets</td><td>24 to 38 of 120</td><td>5 to 10 of 120<sup>&dagger;</sup></td><td>11 to 20 of 120</td><td>3 to 8 of 120</td><td>3 to 4 of 91 to 93</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>first token in time</td><td>120 of 120</td><td>69 to 80 of 120<sup>&dagger;</sup></td><td>120 of 120</td><td>39 to 49 of 120</td><td>9 to 13 of 91 to 93</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>late returns</td><td></td><td>6 of 14<sup>&dagger;</sup></td><td>0 of 29</td><td>32 to 39 of 57 to 58</td><td>77 to 81 of 87 to 89</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>within both targets</td><td>7 to 11 of 120</td><td>0 to 2 of 105 to 108<sup>&dagger;</sup></td><td>2 to 3 of 120</td><td>11 to 16 of 120</td><td>7 to 8 of 106 to 107</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>first token in time</td><td>120 of 120</td><td>53 to 61 of 105 to 108<sup>&dagger;</sup></td><td>120 of 120</td><td>115 to 117 of 120</td><td>20 of 106 to 107</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>late returns</td><td></td><td>6 to 8 of 12 to 13<sup>&dagger;</sup></td><td>0 of 29</td><td>29 to 33 of 58</td><td>85 to 86 of 101</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>within both targets</td><td>20 to 34 of 120</td><td>2 to 8 of 120<sup>&dagger;</sup></td><td>4 to 12 of 120</td><td>6 to 13 of 120</td><td>7 to 8 of 103 to 105</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>first token in time</td><td>120 of 120</td><td>69 to 81 of 120<sup>&dagger;</sup></td><td>120 of 120</td><td>46 to 59 of 120</td><td>17 to 19 of 103 to 105</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>late returns</td><td></td><td>5 to 6 of 14<sup>&dagger;</sup></td><td>0 of 29</td><td>31 to 36 of 58</td><td>83 to 85 of 99 to 100</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>within both targets</td><td>28 to 35 of 120</td><td>5 to 13 of 120<sup>&dagger;</sup></td><td>10 to 23 of 120</td><td>5 to 6 of 120</td><td>5 to 6 of 90 to 94</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>first token in time</td><td>120 of 120</td><td>69 to 80 of 120<sup>&dagger;</sup></td><td>111 to 120 of 120</td><td>29 to 36 of 120</td><td>11 to 13 of 90 to 94</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>late returns</td><td></td><td>5 to 6 of 14<sup>&dagger;</sup></td><td>0 to 4 of 29</td><td>39 to 46 of 58</td><td>76 to 79 of 86 to 88</td></tr>
 </tbody>
 </table></div>
 <p>A return is late when its first token comes more than 1.0 s after
-its arrival. The marks are those of the table above. For LMCache MP
-the cell at 4 prompts each second with 8 GiB/s is in the next
-table.</p>
-<p>The cell at 4 prompts each second with 8 GiB/s was also measured in
-a run of its own, with all three methods in one job. Every method held
-8,992 to 9,000 tokens/s without returns in that run. With the returns
-no method kept that load within both targets, and one method kept every
-first token in time:</p>
+its arrival. &dagger; In these cells the engine computed a part of the
+returns again (see below).</p>
+<p>At 4 prompts each second with 8 GiB/s no method kept the load within
+both targets, and one method kept every first token in time:</p>
 <div class="scroll"><table>
-<caption>4 new prompts each second while conversations return from host memory at 8 GiB/s (5.8 returns each second); three windows of 20 s for each method</caption>
+<caption>4 new prompts each second while conversations return from host memory at 8 GiB/s (5.8 returns each second); lowest to highest of three windows of 20 s for each method</caption>
 <thead>
 <tr>
 <th scope="col">Method</th>
@@ -713,56 +802,69 @@ first token in time:</p>
 </tr>
 </thead>
 <tbody>
-<tr><td>LMCache MP on vLLM</td><td>5,919 to 6,263</td><td>54 to 57 of 80</td><td>0</td><td>0.29 to 0.30 s</td><td>0 of 116</td><td>0.47 to 0.49 s</td></tr>
-<tr><td>SGLang kernel, page-first (default)</td><td>2,964 to 3,527</td><td>26 to 31 of 80</td><td>26 to 33</td><td>0.78 to 0.87 s</td><td>46 to 57 of 116</td><td>0.89 to 0.98 s</td></tr>
-<tr><td>SGLang direct, page-first-direct</td><td>684 to 1,250</td><td>6 to 11 of 76</td><td>53 to 61</td><td>1.8 to 2.3 s</td><td>77 to 90 of 107 to 109</td><td>1.8 to 2.3 s</td></tr>
+<tr><td>LMCache MP on vLLM</td><td>5,577 to 6,028</td><td>51 to 55 of 80</td><td>0</td><td>0.28 to 0.31 s</td><td>0 of 116</td><td>0.46 to 0.49 s</td></tr>
+<tr><td>SGLang kernel, page-first (default)</td><td>2,956 to 3,287</td><td>26 to 29 of 80</td><td>25 to 28</td><td>0.79 to 0.84 s</td><td>42 to 50 of 116</td><td>0.84 to 0.93 s</td></tr>
+<tr><td>SGLang direct, page-first-direct</td><td>798 to 1,136</td><td>7 to 10 of 74 to 77</td><td>57 to 60</td><td>2.03 to 2.05 s</td><td>82 to 87 of 107 to 109</td><td>2.12 to 2.16 s</td></tr>
 </tbody>
 </table></div>
 <p>A prompt is also outside the targets when one gap between two tokens
-of its answer is longer than 0.1 s. The three ranges do not overlap, so
-the order holds for this cell: LMCache MP kept most and SGLang's direct
-backend least. The table of 4 prompts each second above repeats the
-cell for the two SGLang backends, with 28 to 30 and 8 to 12 prompts
-within both targets.</p>
+of its answer is longer than 0.1 s. The ranges of the three methods do
+not overlap in any column, so the order holds for this cell: LMCache MP
+kept most and SGLang's direct backend least.</p>
 <p>The methods fail in different ways. With LMCache MP no first token
 was late. By the first-token target alone it sustained this load: all
-80 prompts of each window had their first token in time, 8,879 to 8,886
-tokens/s, and every return was on time. Its 23 to 26 missed prompts
+80 prompts of each window had their first token in time, 8,872 to 8,887
+tokens/s, and every return was on time. Its 25 to 29 missed prompts
 each had a gap in the answer above the target; the largest gap of such
 a prompt was 0.12 s at the median. With SGLang the prompts and the
-returns waited in the queue. The kernel backend had 47 to 54 of 80
-first tokens in time, and the direct backend 15 to 23 of 76.</p>
+returns waited in the queue. The kernel backend had 52 to 55 of 80
+first tokens in time, and the direct backend 17 to 18 of 74 to 77.</p>
 <p>In these windows 3 requests ran at a time, at the median, in each
 engine. The median use of the GPU KV pool was 79% in vLLM and 82 to 87%
-in SGLang. SGLang's queue grew to the end of each window, to 12 or 13
-requests with the kernel backend and to 30 to 34 with the direct
-backend. A returning conversation takes a quarter of the pool of this
-test, which is 40,000 tokens in SGLang and 6 GiB in vLLM. No run varied
-the pool.</p>
-<p>SGLang's two backends gave the same first-token counts up to the
-limit and differed past it. The direct backend copies with driver calls
-that the CPU submits, and the kernel backend copies with a GPU kernel.
-Past the limit the direct backend kept less: 14 to 22 first tokens
-in time against 47 to 55 at 4 prompts each second with 8 GiB/s, 39 to
-49 against 62 to 72 at 6 prompts each second with 4 GiB/s, and 9 to 13
-against 18 to 19 at 6 prompts each second with 8 GiB/s. The windows of the two backends do not overlap in these
-cells. So under this load copies that the CPU submits did not keep
+in SGLang. SGLang's queue reached 12 requests with the kernel backend
+and 32 or 33 with the direct backend, and it was near that length at
+the end of each window. vLLM's queue reached 4 or 5 requests. A
+returning conversation takes a quarter of the pool of this test, which
+is 40,000 tokens in SGLang and 6 GiB in vLLM. No run varied the
+pool.</p>
+<p>SGLang's two backends gave the same first-token counts at 1 and 2
+prompts each second, and at 4 prompts each second with returns of up to
+4 GiB/s. They differed at higher loads. The direct backend copies with
+driver calls that the CPU submits, and the kernel backend copies with a
+GPU kernel. Past the limit the direct backend kept less: 17 to 18 first
+tokens in time against 52 to 55 at 4 prompts each second with 8 GiB/s,
+29 to 36 against 46 to 59 at 6 prompts each second with 4 GiB/s, and 11
+to 13 against 17 to 19 at 6 prompts each second with 8 GiB/s. The
+windows of the two backends do not overlap in these cells. Below the
+limit, at 2 prompts each second with 8 GiB/s, 2 to 5 of 40 answers had
+a gap above the target with the direct backend and none with the kernel
+backend. So under this load copies that the CPU submits did not keep
 more inference than a copy kernel on the GPU; they kept less.</p>
 <p>At 6 prompts each second with 4 GiB/s LMCache MP kept the first
-tokens of the new prompts and lost the returns: 113 to 120 of 120
-prompts were in time, and 26 to 32 of 58 returns were late, with the
-first token of a return at 0.98 to 1.06 s. SGLang lost both.</p>
+tokens of the new prompts and lost the returns: 115 to 117 of 120
+prompts were in time, and 29 to 33 of 58 returns were late, with the
+first token of a return at 0.99 to 1.05 s. SGLang lost both.</p>
 <p>The cells at 1 GiB/s show a limit of the host tier and not of the
 restore. Both engines keep the KV of every request in the host tier, so
 each new prompt goes into it: 1.25 GiB each second at 4 prompts each
 second. At 1 GiB/s a conversation returns every 11 s, and the tier of
-32 GiB had dropped a part of the conversations by then. The
-share of the returning tokens that came from the tier fell to 0.78 with
-LMCache MP and 0.93 with SGLang at 4 prompts each second, and to 0.31
-and 0.66 to 0.69 at 6. The engine computed those returns again. At
-2 GiB/s and above the returns came from the tier in every cell that
-counts (0.99 or more, and 0.95 at 8 prompts each second with
-2 GiB/s).</p>
+32 GiB had dropped a part of the conversations by then. At 4 prompts
+each second the share of the returning tokens that came from the tier
+fell to 0.78 to 0.79 with LMCache MP, and to 0.93 in two of three
+windows with SGLang. At 6 it fell to 0.41 to 0.47 and to 0.73 to 0.81.
+The engine computed those returns again. At 2 GiB/s and above the
+returns came from the tier, 0.99 or more, in every cell but one: at 8
+prompts each second with 2 GiB/s the share fell to 0.96 with the kernel
+backend and to 0.91 with the direct backend.</p>
+<p>The two SGLang backends were measured once before, with one engine
+for all 25 cells of a backend. The two measurements agree. The ranges
+of their windows overlap in 49 of 50 counts for the kernel backend and
+in 48 of 50 for the direct backend, and the kernel backend sustained
+the same rates in both. The direct backend sustained its two cells
+named above in the first measurement. The largest difference is at 6
+prompts each second with 4 GiB/s, where both backends kept fewer first
+tokens in this measurement: 46 to 59 against 62 to 72, and 29 to 36
+against 39 to 49.</p>
 <p>These tables do not show why LMCache MP on vLLM kept first tokens
 where SGLang did not. The engines differ in the restore: LMCache MP
 copies in the process of its cache server, and SGLang loads inside its
@@ -962,8 +1064,8 @@ LMCache MP keeps more throughput than SGLang, as the tables of the five
 methods show.</p>
 
 <p>Limits of this test: one host, one GPU, one model, one page size for
-each engine (16 tokens in vLLM, 64 in SGLang) and one window for each
-cell. Both loads are synthetic. The answer of a return has 24
+each engine (16 tokens in vLLM, 64 in SGLang), and one window for each
+cell under the decode load. Both loads are synthetic. The answer of a return has 24
 tokens; the cost of a longer answer was not measured. Returns of 2,000
 tokens were measured for two methods and from host memory only. The control has
 two conversations, so two returns of one conversation can be in a batch
