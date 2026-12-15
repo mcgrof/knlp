@@ -1,0 +1,1563 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#10151e" />
+    <title>Cartridges: Compute-Optimal Training | knlp</title>
+    <meta
+      name="description"
+      content="How we cut the cost of training a cartridge, a trained KV-cache prefix that stands in for a document: the gradient noise scale, the matched-token batch test, the rate bracket, growing-batch schedules, float32 masters, frozen keys and the fitted start, with the measured hours per cartridge on A100, H100 and H200 GPUs."
+    />
+    <link rel="canonical" href="https://knlp.io/cartridges-optimal-training.html" />
+    <link rel="stylesheet" href="kv-frontier.css" />
+    <link rel="stylesheet" href="cartridges-optimal-training.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to results</a>
+    <header class="site-header page-width">
+      <a class="brand" href="index.html"
+        ><span aria-hidden="true">kn</span>knlp</a
+      >
+      <nav aria-label="On this page">
+        <a href="#cost">Cost</a><a href="#noise">Noise scale</a
+        ><a href="#matched">Batch test</a><a href="#quality">Accuracy</a
+        ><a href="#rate">Rate</a><a href="#recipe">Recipe</a
+        ><a href="#sources">Sources</a>
+      </nav>
+    </header>
+    <main id="main" class="page-width">
+      <section class="hero" id="conclusion" aria-labelledby="headline">
+        <p class="eyebrow">Cartridges · compute-optimal training</p>
+        <h1 id="headline">
+          The paper's batch was<br /><em>four times too large.</em>
+        </h1>
+        <p class="hero-copy">
+          A cartridge is a small trained key-value prefix that stands in for a
+          long document in a model's context. Training one for a single
+          patient record with the published recipe took us
+          <strong>17 to 24 hours on an A100</strong>. We asked whether the
+          recipe's batch of 128 sequences was the right one. It was not. The
+          gradient noise scale says the critical batch is about 200
+          sequences in the middle of training and 2 to 10 at the start, and
+          a matched-token test shows that
+          <strong>batch 32 reaches the batch-128 loss with half the
+          tokens</strong>. At equal tokens, batch 10 scores 6.7 points higher
+          on the answer panel than batch 40. Growing the batch during
+          training, freezing the keys and a second-order optimizer do not
+          help. Float32 master copies do, a little, and cost nothing.
+        </p>
+        <p class="hero-definition">
+          Everything below is on <strong>Qwen3-8B</strong> with the
+          LongHealth patient records unless a section says otherwise. The
+          batch buys no throughput in this training loop, so fewer tokens is
+          less wall time.
+        </p>
+        <p class="scope">
+          Qwen3-8B frozen · one cartridge per patient record · held-out loss
+          and 80-question answer panels · A100, H100, H200 and RTX 4090
+        </p>
+      </section>
+
+      <section id="cost" class="section" aria-labelledby="cost-title">
+        <div class="section-heading">
+          <p class="eyebrow">Why we asked</p>
+          <h2 id="cost-title">Hours per cartridge, measured.</h2>
+          <p>
+            The Cartridges recipe trains one prefix per document with
+            self-study: the model asks itself questions about the document
+            and the prefix is trained to reproduce the answers the full
+            document gives. Our reproduction of the published LongHealth
+            recipe runs 80 epochs at a batch of 128 packed sequences of 2,048
+            tokens, a peak learning rate of 0.1, and one optimizer update per
+            batch. That is 800 to 1,130 updates for a record.
+          </p>
+        </div>
+        <div class="prose">
+          <p>
+            On an A100 40GB an update takes 74.7 seconds with compiled
+            attention, so the paper-length run is
+            <strong>16.6 to 23.5 hours per record</strong>. The same recipe
+            on an H100 80GB runs an update in about 28 seconds, so the full
+            length projects to 6 to 9 hours. Our shorter 240-update recipe,
+            which the fitted start made good enough for most screens, takes
+            5.0 hours on an A100 and 1.9 to 2.2 hours on an H100. These are
+            single-GPU wall-clock hours for the training step alone; answer
+            synthesis and scoring are extra.
+          </p>
+          <p>
+            A record costs hours because every one of its 128 sequences is
+            pushed through the frozen eight-billion-parameter reader, forward
+            and backward, before the prefix moves once. The reader's cost is
+            fixed per sequence. So the only lever inside the recipe is how
+            many sequences each update consumes, which is the batch, and how
+            many updates a run gets from its tokens. That is the question
+            the gradient noise scale answers.
+          </p>
+        </div>
+        <figure class="fig-card" aria-labelledby="cost-t">
+          <figcaption>
+            <strong>Wall-clock hours to train one cartridge on one GPU</strong>
+            <span>
+              Measured per-update times. The H100 paper-length row is a
+              projection from the measured 28 seconds per update. The 14B and
+              36B rows use the batch-32 recipe adopted below.
+            </span>
+          </figcaption>
+          <!-- fig:cost -->
+<svg viewBox="0 0 900 454" width="100%" height="auto" role="img" aria-labelledby="cost-t cost-d" class="fig">
+<title id="cost-t">Hours to train one cartridge</title>
+<desc id="cost-d">Horizontal bars of wall-clock hours per cartridge on one GPU. The paper-length recipe takes 16.6 to 23.5 hours on an A100 and a projected 6.2 to 8.8 hours on an H100; the 240-update recipe takes 5.0 hours on an A100 and 1.9 to 2.2 hours on an H100; the 14B reader takes 4.1 to 4.2 hours on an H100 and the 36B reader 8.8 to 9.0 hours on an H200.</desc>
+<line x1="330.0" y1="30" x2="330.0" y2="404" stroke="var(--line)" stroke-width="1"/>
+<text x="330.0" y="424.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0 h</text>
+<line x1="436.0" y1="30" x2="436.0" y2="404" stroke="var(--line)" stroke-width="1"/>
+<text x="436.0" y="424.0" text-anchor="middle" fill="var(--muted)" font-size="12" >5 h</text>
+<line x1="542.0" y1="30" x2="542.0" y2="404" stroke="var(--line)" stroke-width="1"/>
+<text x="542.0" y="424.0" text-anchor="middle" fill="var(--muted)" font-size="12" >10 h</text>
+<line x1="648.0" y1="30" x2="648.0" y2="404" stroke="var(--line)" stroke-width="1"/>
+<text x="648.0" y="424.0" text-anchor="middle" fill="var(--muted)" font-size="12" >15 h</text>
+<line x1="754.0" y1="30" x2="754.0" y2="404" stroke="var(--line)" stroke-width="1"/>
+<text x="754.0" y="424.0" text-anchor="middle" fill="var(--muted)" font-size="12" >20 h</text>
+<line x1="860.0" y1="30" x2="860.0" y2="404" stroke="var(--line)" stroke-width="1"/>
+<text x="860.0" y="424.0" text-anchor="middle" fill="var(--muted)" font-size="12" >25 h</text>
+<rect x="681.9" y="55.0" width="146.3" height="22" rx="4" fill="var(--s1)" opacity="0.9"><title>A100 40GB · Qwen3-8B · paper length, 80 epochs (800 to 1,130 updates of 128): 16.6 to 23.5 hours (measured 74.7 s per update)</title></rect>
+<text x="318.0" y="63.0" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600" >A100 40GB · Qwen3-8B</text>
+<text x="318.0" y="79.0" text-anchor="end" fill="var(--muted)" font-size="11" >paper length, 80 epochs (800 to 1,130 updates of 128)</text>
+<text x="836.2" y="70.0" text-anchor="start" fill="var(--ink)" font-size="12" >16.6 to 23.5 h</text>
+<rect x="461.4" y="107.0" width="55.1" height="22" rx="4" fill="var(--s2)" opacity="0.9"><title>H100 80GB · Qwen3-8B · paper length, 80 epochs: 6.2 to 8.8 hours (projected from 28 s per update)</title></rect>
+<text x="318.0" y="115.0" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600" >H100 80GB · Qwen3-8B</text>
+<text x="318.0" y="131.0" text-anchor="end" fill="var(--muted)" font-size="11" >paper length, 80 epochs</text>
+<text x="524.6" y="122.0" text-anchor="start" fill="var(--ink)" font-size="12" >6.2 to 8.8 h</text>
+<rect x="436.0" y="159.0" width="5.3" height="22" rx="4" fill="var(--s1)" opacity="0.9"><title>A100 40GB · Qwen3-8B · 240 updates of 128 sequences: 5 to 5 hours (measured 74.7 s per update)</title></rect>
+<text x="318.0" y="167.0" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600" >A100 40GB · Qwen3-8B</text>
+<text x="318.0" y="183.0" text-anchor="end" fill="var(--muted)" font-size="11" >240 updates of 128 sequences</text>
+<text x="449.3" y="174.0" text-anchor="start" fill="var(--ink)" font-size="12" >5 h</text>
+<rect x="370.3" y="211.0" width="5.3" height="22" rx="4" fill="var(--s2)" opacity="0.9"><title>H100 80GB · Qwen3-8B · 240 updates of 128 sequences: 1.9 to 1.9 hours (measured, 112 minutes)</title></rect>
+<text x="318.0" y="219.0" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600" >H100 80GB · Qwen3-8B</text>
+<text x="318.0" y="235.0" text-anchor="end" fill="var(--muted)" font-size="11" >240 updates of 128 sequences</text>
+<text x="383.6" y="226.0" text-anchor="start" fill="var(--ink)" font-size="12" >1.9 h</text>
+<rect x="376.6" y="263.0" width="5.3" height="22" rx="4" fill="var(--s2)" opacity="0.9"><title>H100 80GB · Qwen3-8B · 240 updates of 40 packs of 8,192 tokens: 2.2 to 2.2 hours (measured, 130 minutes)</title></rect>
+<text x="318.0" y="271.0" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600" >H100 80GB · Qwen3-8B</text>
+<text x="318.0" y="287.0" text-anchor="end" fill="var(--muted)" font-size="11" >240 updates of 40 packs of 8,192 tokens</text>
+<text x="389.9" y="278.0" text-anchor="start" fill="var(--ink)" font-size="12" >2.2 h</text>
+<rect x="416.9" y="315.0" width="5.3" height="22" rx="4" fill="var(--s2)" opacity="0.9"><title>H100 80GB · Qwen3-14B · 1,440 updates of 32 sequences: 4.1 to 4.2 hours (measured 10.3 to 10.6 s per update)</title></rect>
+<text x="318.0" y="323.0" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600" >H100 80GB · Qwen3-14B</text>
+<text x="318.0" y="339.0" text-anchor="end" fill="var(--muted)" font-size="11" >1,440 updates of 32 sequences</text>
+<text x="430.2" y="330.0" text-anchor="start" fill="var(--ink)" font-size="12" >4.1 to 4.2 h</text>
+<rect x="516.6" y="367.0" width="5.3" height="22" rx="4" fill="var(--s3)" opacity="0.9"><title>H200 141GB · Seed-OSS-36B · same recipe: 8.8 to 9 hours (measured 22.0 to 22.4 s per update)</title></rect>
+<text x="318.0" y="375.0" text-anchor="end" fill="var(--ink)" font-size="12" font-weight="600" >H200 141GB · Seed-OSS-36B</text>
+<text x="318.0" y="391.0" text-anchor="end" fill="var(--muted)" font-size="11" >same recipe</text>
+<text x="529.9" y="382.0" text-anchor="start" fill="var(--ink)" font-size="12" >8.8 to 9 h</text>
+</svg>
+<!-- /fig:cost -->
+        </figure>
+      </section>
+
+      <section id="theory" class="section" aria-labelledby="theory-title">
+        <div class="section-heading">
+          <p class="eyebrow">The model we tested</p>
+          <h2 id="theory-title">The right batch is a property of the gradients.</h2>
+          <p>
+            McCandlish, Kaplan, Amodei and the OpenAI Dota team wrote down a
+            simple model of large-batch training in 2018. A batch far below
+            a task's <strong>gradient noise scale</strong> uses its tokens
+            well but needs many optimizer steps. A batch far above it wastes
+            tokens, because the extra sequences only average out noise that
+            was already small. The scale is not a universal number. The
+            paper measures it from about ten sequences on MNIST to about a
+            million on Dota, and it grows during training as the loss falls.
+            So the best batch depends on what you train and on how far along
+            the run is.
+          </p>
+        </div>
+        <div class="prose">
+          <p>
+            The paper's prediction is a single curve. If a run needs at
+            least <code>E_min</code> sequences to reach a loss when the batch
+            is tiny, then at batch <code>B</code> it needs
+          </p>
+          <p class="equation">
+            E(B) = E_min · (1 + B / B_crit), with B_crit estimated by the
+            simple noise scale B_simple = tr(Σ) / |G|².
+          </p>
+          <p>
+            <code>G</code> is the true gradient and <code>Σ</code> the
+            covariance of one sequence's gradient. A batch equal to the
+            critical batch spends twice the minimum tokens and gets the run
+            done in half the minimum steps; a batch of four times the
+            critical batch spends five times the minimum tokens. In our
+            loop the sequences of a batch run one at a time with gradient
+            accumulation, so steps are free and tokens are the whole cost.
+            The paper's balanced point is not our target; the smallest batch
+            that still trains well is.
+          </p>
+          <p>
+            Two details matter for a cartridge. The trainable tensors are
+            the prefix keys and values, nothing else, and they are trained
+            with Adam. The simple noise scale is derived for plain gradient
+            descent, and a layer with a very large mean gradient dominates
+            it even though Adam caps that layer's step at the learning rate.
+            We therefore also compute the scale under Adam's own
+            preconditioner, weighting each coordinate by one over the root
+            of its second moment, and read that number. McCandlish et al.
+            give this per-coordinate form; Malladi et al. give the rule for
+            how the rate and Adam's second-moment horizon should move with
+            the batch, which the rate bracket below tests.
+          </p>
+        </div>
+      </section>
+
+      <section id="noise" class="section" aria-labelledby="noise-title">
+        <div class="section-heading">
+          <p class="eyebrow">Measurement</p>
+          <h2 id="noise-title">The critical batch is about 200 sequences, and 2 to 10 at the start.</h2>
+          <p>
+            We measured the Adam-preconditioned noise scale on the saved
+            checkpoints of four native training runs, patients 01, 03, 05
+            and 06, from 256 of each patient's packed sequences, with a
+            jackknife over 16 groups for the error. From update 60 to the
+            end the scale sits between 56 and 345 sequences on every patient
+            and the four patient medians are 181 to 242. With the factor-of-two
+            resolution of the estimator, the critical batch is
+            <strong>about 200 sequences, resolution 100 to 400</strong>, and
+            it is general across the records.
+          </p>
+        </div>
+        <figure class="fig-card" aria-labelledby="noise-t">
+          <figcaption>
+            <strong>Gradient noise scale across training, four records</strong>
+            <span>
+              Adam-preconditioned scale in packed 2,048-token sequences, log
+              axis. The shaded band is the critical batch's resolution. The
+              recipe's batch of 128 is marked.
+            </span>
+          </figcaption>
+          <!-- fig:noise -->
+<svg viewBox="0 0 900 460" width="100%" height="auto" role="img" aria-labelledby="noise-t noise-d" class="fig">
+<title id="noise-t">Gradient noise scale of cartridge training on four patient records</title>
+<desc id="noise-d">Line chart on a log axis. From update 60 to the end the Adam-preconditioned noise scale of all four patients stays between 56 and 345 sequences, around a shaded band from 100 to 400 with the recipe's batch of 128 just below its center of 200. At the start the native scale is 2 to 3 sequences and the fitted start 7 to 10.</desc>
+<rect x="78" y="81.5" width="712" height="71.4" fill="var(--s3)" opacity="0.12"><title>Critical batch: about 200 sequences, resolution 100 to 400</title></rect>
+<line x1="78" y1="390.0" x2="790" y2="390.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="394.0" text-anchor="end" fill="var(--muted)" font-size="12" >1</text>
+<line x1="78" y1="354.3" x2="790" y2="354.3" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="358.3" text-anchor="end" fill="var(--muted)" font-size="12" >2</text>
+<line x1="78" y1="307.1" x2="790" y2="307.1" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="311.1" text-anchor="end" fill="var(--muted)" font-size="12" >5</text>
+<line x1="78" y1="271.4" x2="790" y2="271.4" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="275.4" text-anchor="end" fill="var(--muted)" font-size="12" >10</text>
+<line x1="78" y1="235.7" x2="790" y2="235.7" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="239.7" text-anchor="end" fill="var(--muted)" font-size="12" >20</text>
+<line x1="78" y1="188.6" x2="790" y2="188.6" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="192.6" text-anchor="end" fill="var(--muted)" font-size="12" >50</text>
+<line x1="78" y1="152.9" x2="790" y2="152.9" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="156.9" text-anchor="end" fill="var(--muted)" font-size="12" >100</text>
+<line x1="78" y1="117.2" x2="790" y2="117.2" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="121.2" text-anchor="end" fill="var(--muted)" font-size="12" >200</text>
+<line x1="78" y1="70.0" x2="790" y2="70.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="74.0" text-anchor="end" fill="var(--muted)" font-size="12" >500</text>
+<line x1="78" y1="117.2" x2="790" y2="117.2" stroke="var(--ink)" stroke-width="1" stroke-dasharray="4 4" opacity="0.7"/>
+<text x="790.0" y="111.2" text-anchor="end" fill="var(--ink)" font-size="11" >critical batch, about 200</text>
+<line x1="78" y1="140.2" x2="790" y2="140.2" stroke="var(--ink)" stroke-width="1" stroke-dasharray="4 4" opacity="0.7"/>
+<text x="790.0" y="134.2" text-anchor="end" fill="var(--ink)" font-size="11" >the recipe's batch, 128</text>
+<line x1="78.0" y1="390" x2="78.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="78.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >start</text>
+<line x1="196.7" y1="390" x2="196.7" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="196.7" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >60</text>
+<line x1="315.3" y1="390" x2="315.3" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="315.3" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >120</text>
+<line x1="434.0" y1="390" x2="434.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="434.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >240</text>
+<line x1="552.7" y1="390" x2="552.7" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="552.7" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >480</text>
+<line x1="671.3" y1="390" x2="671.3" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="671.3" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >780</text>
+<line x1="790.0" y1="390" x2="790.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="790.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >end</text>
+<text x="434.0" y="446.0" text-anchor="middle" fill="var(--muted)" font-size="13" >Training checkpoint (optimizer updates)</text>
+<text x="16" y="230.0" text-anchor="middle" fill="var(--muted)" font-size="13" transform="rotate(-90 16 230.0)">Gradient noise scale, packed sequences (log)</text>
+<polyline points="196.7,108.4 315.3,94.6 434.0,119.3 552.7,125.9 671.3,127.7 790.0,152.9" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="196.7" cy="108.4" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>patient 01, update 60: 237</title></circle>
+<circle cx="315.3" cy="94.6" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>patient 01, update 120: 310</title></circle>
+<circle cx="434.0" cy="119.3" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>patient 01, update 240: 192</title></circle>
+<circle cx="552.7" cy="125.9" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>patient 01, update 480: 169</title></circle>
+<circle cx="671.3" cy="127.7" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>patient 01, update 780: 163</title></circle>
+<circle cx="790.0" cy="152.9" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>patient 01, update end: 100</title></circle>
+<polyline points="196.7,94.9 315.3,104.9 434.0,103.7 552.7,127.7 671.3,116.7 790.0,127.7" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="196.7" cy="94.9" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>patient 03, update 60: 308</title></circle>
+<circle cx="315.3" cy="104.9" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>patient 03, update 120: 254</title></circle>
+<circle cx="434.0" cy="103.7" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>patient 03, update 240: 260</title></circle>
+<circle cx="552.7" cy="127.7" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>patient 03, update 480: 163</title></circle>
+<circle cx="671.3" cy="116.7" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>patient 03, update 780: 202</title></circle>
+<circle cx="790.0" cy="127.7" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>patient 03, update end: 163</title></circle>
+<polyline points="196.7,89.1 315.3,182.7 434.0,143.1 552.7,99.5 671.3,106.9 790.0,107.6" fill="none" stroke="var(--s3)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="196.7" cy="89.1" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>patient 05, update 60: 345</title></circle>
+<circle cx="315.3" cy="182.7" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>patient 05, update 120: 56</title></circle>
+<circle cx="434.0" cy="143.1" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>patient 05, update 240: 121</title></circle>
+<circle cx="552.7" cy="99.5" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>patient 05, update 480: 282</title></circle>
+<circle cx="671.3" cy="106.9" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>patient 05, update 780: 244</title></circle>
+<circle cx="790.0" cy="107.6" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>patient 05, update end: 241</title></circle>
+<polyline points="196.7,90.9 315.3,95.6 434.0,108.2 552.7,116.7 671.3,127.4 790.0,127.4" fill="none" stroke="var(--s4)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="196.7" cy="90.9" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>patient 06, update 60: 333</title></circle>
+<circle cx="315.3" cy="95.6" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>patient 06, update 120: 304</title></circle>
+<circle cx="434.0" cy="108.2" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>patient 06, update 240: 238</title></circle>
+<circle cx="552.7" cy="116.7" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>patient 06, update 480: 202</title></circle>
+<circle cx="671.3" cy="127.4" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>patient 06, update 780: 164</title></circle>
+<circle cx="790.0" cy="127.4" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>patient 06, update end: 164</title></circle>
+<line x1="78.0" y1="354.3" x2="78.0" y2="330.1" stroke="var(--ink)" stroke-width="6" stroke-linecap="round" opacity="0.8"><title>native start, all four patients: 2.0 to 3.2</title></line>
+<text x="88.0" y="346.8" text-anchor="start" fill="var(--ink)" font-size="11" >native start: 2 to 3</text>
+<circle cx="78.0" cy="270.9" r="5.5" fill="var(--surface)" stroke="var(--s1)" stroke-width="2"><title>fitted start, patient 01: 10.1</title></circle>
+<circle cx="78.0" cy="292.1" r="5.5" fill="var(--surface)" stroke="var(--s3)" stroke-width="2"><title>fitted start, patient 05: 6.7</title></circle>
+<text x="88.0" y="285.7" text-anchor="start" fill="var(--ink)" font-size="11" >fitted start: 7 to 10 (hollow)</text>
+<line x1="86" y1="18" x2="104" y2="18" stroke="var(--s1)" stroke-width="3"/>
+<text x="110.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >patient 01</text>
+<line x1="182.0" y1="18" x2="200.0" y2="18" stroke="var(--s2)" stroke-width="3"/>
+<text x="206.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >patient 03</text>
+<line x1="278.0" y1="18" x2="296.0" y2="18" stroke="var(--s3)" stroke-width="3"/>
+<text x="302.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >patient 05</text>
+<line x1="374.0" y1="18" x2="392.0" y2="18" stroke="var(--s4)" stroke-width="3"/>
+<text x="398.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >patient 06</text>
+</svg>
+<!-- /fig:noise -->
+        </figure>
+        <div class="prose">
+          <p>
+            The start is different. On all four patients the native start
+            reads 2 to 3 sequences: every sequence pushes a fresh prefix the
+            same generic way, so a batch of 128 spends 40 to 65 times the
+            tokens it needs for the first updates. The fitted start, a
+            layer-by-layer fit of the prefix to the reader's attention over
+            the record, lowers the loss at update 0 but reads only 7 to 10.
+            The low-scale start phase stays. A small batch therefore pays
+            most at the start and still pays, by the model, through the
+            whole run: at a critical batch of 200 the recipe's batch of 128
+            needs 1.64 times the minimum tokens and batch 32 needs 1.16, so
+            batch 32 should reach the same loss with 0.71 of the tokens,
+            0.58 to 0.82 over the resolution. That was the prediction we
+            then tested.
+          </p>
+          <p>
+            Two readings of the raw, unpreconditioned scale were wrong and
+            are corrected here. The first measurement on one patient read
+            "about 100"; four patients read about 200. And the raw scale
+            collapses late in a run to 16 to 47, which looked like a demand
+            for a smaller batch; it is value layers 0 to 2 holding 83 to 99
+            percent of the mean-gradient energy, which the Adam-preconditioned
+            scale removes. Loss spikes amplify that share but are not its
+            only cause: patients 03 and 05 have no spike and show it too.
+          </p>
+        </div>
+      </section>
+
+      <section id="matched" class="section" aria-labelledby="matched-title">
+        <div class="section-heading">
+          <p class="eyebrow">The test</p>
+          <h2 id="matched-title">Batch 32 reaches the batch-128 loss with half the tokens.</h2>
+          <p>
+            Five runs from the fitted start of patient 01, each 7,680
+            sequences, with the held-out distillation loss on 192 frozen
+            development rows every 640 sequences. The control is the recipe:
+            batch 128 at peak rate 0.1 for 60 updates. The candidate is batch
+            32 at rate 0.035, the rate the model prescribes, for 240 updates.
+            A second data order of each gives the noise floor, and a batch-128
+            run at the candidate's low rate tests the strongest other
+            explanation, that the rate and not the batch does the work. The
+            rules were written before the runs.
+          </p>
+        </div>
+        <figure class="fig-card" aria-labelledby="matched-t">
+          <figcaption>
+            <strong>Held-out loss at matched tokens, patient 01</strong>
+            <span>
+              Fitted start, one RTX 4090, 1.77 hours per run. Dashed curves
+              are the second data order. The dotted vertical lines mark where
+              batch 32 first reaches the batch-128 final loss.
+            </span>
+          </figcaption>
+          <!-- fig:matched -->
+<svg viewBox="0 0 900 460" width="100%" height="auto" role="img" aria-labelledby="matched-t matched-d" class="fig">
+<title id="matched-t">Batch 32 reaches the batch-128 loss with half the tokens</title>
+<desc id="matched-d">Line chart of held-out loss against packed sequences seen. Both batch-32 runs at rate 0.035 fall below the batch-128 final loss of 0.017825 at 3,200 and 3,840 sequences out of 7,680, and end at 0.017008 and 0.017156. The batch-128 control at the low rate 0.035 only reaches that loss at the very end, so the gain is a batch effect, not a rate effect.</desc>
+<line x1="78" y1="390.0" x2="790" y2="390.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="394.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.016</text>
+<line x1="78" y1="310.0" x2="790" y2="310.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="314.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.020</text>
+<line x1="78" y1="230.0" x2="790" y2="230.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="234.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.024</text>
+<line x1="78" y1="150.0" x2="790" y2="150.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="154.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.028</text>
+<line x1="78" y1="70.0" x2="790" y2="70.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="74.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.032</text>
+<line x1="78.0" y1="390" x2="78.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="78.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0</text>
+<line x1="256.0" y1="390" x2="256.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="256.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >1,920</text>
+<line x1="434.0" y1="390" x2="434.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="434.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >3,840</text>
+<line x1="612.0" y1="390" x2="612.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="612.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >5,760</text>
+<line x1="790.0" y1="390" x2="790.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="790.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >7,680</text>
+<text x="434.0" y="446.0" text-anchor="middle" fill="var(--muted)" font-size="13" >Packed sequences seen (equal tokens)</text>
+<text x="16" y="230.0" text-anchor="middle" fill="var(--muted)" font-size="13" transform="rotate(-90 16 230.0)">Held-out loss, patient 01 (lower is better)</text>
+<line x1="78" y1="353.5" x2="790" y2="353.5" stroke="var(--ink)" stroke-width="1" stroke-dasharray="4 4" opacity="0.7"/>
+<text x="84.0" y="347.5" text-anchor="start" fill="var(--ink)" font-size="11" >batch 128 final: 0.017825</text>
+<polyline points="78.0,70.7 137.3,148.9 196.7,229.8 256.0,277.1 315.3,301.6 374.7,318.4 434.0,329.8 493.3,336.5 552.7,339.8 612.0,342.4 671.3,347.5 730.7,350.4 790.0,353.5" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="78.0" cy="70.7" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 0 sequences: 0.031967</title></circle>
+<circle cx="137.3" cy="148.9" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 640 sequences: 0.028053</title></circle>
+<circle cx="196.7" cy="229.8" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 1,280 sequences: 0.024008</title></circle>
+<circle cx="256.0" cy="277.1" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 1,920 sequences: 0.021646</title></circle>
+<circle cx="315.3" cy="301.6" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 2,560 sequences: 0.020422</title></circle>
+<circle cx="374.7" cy="318.4" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 3,200 sequences: 0.019580</title></circle>
+<circle cx="434.0" cy="329.8" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 3,840 sequences: 0.019010</title></circle>
+<circle cx="493.3" cy="336.5" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 4,480 sequences: 0.018674</title></circle>
+<circle cx="552.7" cy="339.8" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 5,120 sequences: 0.018509</title></circle>
+<circle cx="612.0" cy="342.4" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 5,760 sequences: 0.018380</title></circle>
+<circle cx="671.3" cy="347.5" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 6,400 sequences: 0.018125</title></circle>
+<circle cx="730.7" cy="350.4" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 7,040 sequences: 0.017982</title></circle>
+<circle cx="790.0" cy="353.5" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1, 7,680 sequences: 0.017825</title></circle>
+<polyline points="78.0,85.8 137.3,70.0 196.7,163.8 256.0,237.4 315.3,275.3 374.7,299.7 434.0,314.3 493.3,325.1 552.7,332.6 612.0,337.9 671.3,341.7 730.7,344.6 790.0,346.9" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
+<circle cx="78.0" cy="85.8" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 0 sequences: 0.031212</title></circle>
+<circle cx="137.3" cy="70.0" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 640 sequences: 0.039645</title></circle>
+<circle cx="196.7" cy="163.8" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 1,280 sequences: 0.027308</title></circle>
+<circle cx="256.0" cy="237.4" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 1,920 sequences: 0.023632</title></circle>
+<circle cx="315.3" cy="275.3" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 2,560 sequences: 0.021736</title></circle>
+<circle cx="374.7" cy="299.7" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 3,200 sequences: 0.020513</title></circle>
+<circle cx="434.0" cy="314.3" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 3,840 sequences: 0.019783</title></circle>
+<circle cx="493.3" cy="325.1" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 4,480 sequences: 0.019247</title></circle>
+<circle cx="552.7" cy="332.6" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 5,120 sequences: 0.018872</title></circle>
+<circle cx="612.0" cy="337.9" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 5,760 sequences: 0.018607</title></circle>
+<circle cx="671.3" cy="341.7" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 6,400 sequences: 0.018415</title></circle>
+<circle cx="730.7" cy="344.6" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 7,040 sequences: 0.018268</title></circle>
+<circle cx="790.0" cy="346.9" r="3.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 2, 7,680 sequences: 0.018154</title></circle>
+<polyline points="78.0,70.7 137.3,192.5 196.7,246.5 256.0,280.2 315.3,300.7 374.7,316.4 434.0,326.0 493.3,334.5 552.7,340.7 612.0,344.9 671.3,349.2 730.7,351.7 790.0,354.1" fill="none" stroke="var(--s4)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="78.0" cy="70.7" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 0 sequences: 0.031967</title></circle>
+<circle cx="137.3" cy="192.5" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 640 sequences: 0.025874</title></circle>
+<circle cx="196.7" cy="246.5" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 1,280 sequences: 0.023177</title></circle>
+<circle cx="256.0" cy="280.2" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 1,920 sequences: 0.021490</title></circle>
+<circle cx="315.3" cy="300.7" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 2,560 sequences: 0.020465</title></circle>
+<circle cx="374.7" cy="316.4" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 3,200 sequences: 0.019682</title></circle>
+<circle cx="434.0" cy="326.0" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 3,840 sequences: 0.019198</title></circle>
+<circle cx="493.3" cy="334.5" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 4,480 sequences: 0.018776</title></circle>
+<circle cx="552.7" cy="340.7" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 5,120 sequences: 0.018463</title></circle>
+<circle cx="612.0" cy="344.9" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 5,760 sequences: 0.018257</title></circle>
+<circle cx="671.3" cy="349.2" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 6,400 sequences: 0.018038</title></circle>
+<circle cx="730.7" cy="351.7" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 7,040 sequences: 0.017913</title></circle>
+<circle cx="790.0" cy="354.1" r="3.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1, 7,680 sequences: 0.017797</title></circle>
+<polyline points="78.0,70.7 137.3,266.4 196.7,319.9 256.0,338.1 315.3,349.3 374.7,354.5 434.0,359.6 493.3,362.6 552.7,364.1 612.0,366.2 671.3,367.6 730.7,368.4 790.0,369.8" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="78.0" cy="70.7" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 0 sequences: 0.031967</title></circle>
+<circle cx="137.3" cy="266.4" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 640 sequences: 0.022178</title></circle>
+<circle cx="196.7" cy="319.9" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 1,280 sequences: 0.019507</title></circle>
+<circle cx="256.0" cy="338.1" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 1,920 sequences: 0.018593</title></circle>
+<circle cx="315.3" cy="349.3" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 2,560 sequences: 0.018033</title></circle>
+<circle cx="374.7" cy="354.5" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 3,200 sequences: 0.017775</title></circle>
+<circle cx="434.0" cy="359.6" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 3,840 sequences: 0.017522</title></circle>
+<circle cx="493.3" cy="362.6" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 4,480 sequences: 0.017368</title></circle>
+<circle cx="552.7" cy="364.1" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 5,120 sequences: 0.017293</title></circle>
+<circle cx="612.0" cy="366.2" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 5,760 sequences: 0.017192</title></circle>
+<circle cx="671.3" cy="367.6" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 6,400 sequences: 0.017118</title></circle>
+<circle cx="730.7" cy="368.4" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 7,040 sequences: 0.017079</title></circle>
+<circle cx="790.0" cy="369.8" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1, 7,680 sequences: 0.017008</title></circle>
+<polyline points="78.0,85.8 137.3,270.0 196.7,321.4 256.0,339.4 315.3,326.8 374.7,347.9 434.0,355.2 493.3,358.7 552.7,360.7 612.0,363.2 671.3,364.8 730.7,365.9 790.0,366.9" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
+<circle cx="78.0" cy="85.8" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 0 sequences: 0.031212</title></circle>
+<circle cx="137.3" cy="270.0" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 640 sequences: 0.021998</title></circle>
+<circle cx="196.7" cy="321.4" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 1,280 sequences: 0.019429</title></circle>
+<circle cx="256.0" cy="339.4" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 1,920 sequences: 0.018532</title></circle>
+<circle cx="315.3" cy="326.8" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 2,560 sequences: 0.019160</title></circle>
+<circle cx="374.7" cy="347.9" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 3,200 sequences: 0.018106</title></circle>
+<circle cx="434.0" cy="355.2" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 3,840 sequences: 0.017738</title></circle>
+<circle cx="493.3" cy="358.7" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 4,480 sequences: 0.017566</title></circle>
+<circle cx="552.7" cy="360.7" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 5,120 sequences: 0.017463</title></circle>
+<circle cx="612.0" cy="363.2" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 5,760 sequences: 0.017339</title></circle>
+<circle cx="671.3" cy="364.8" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 6,400 sequences: 0.017259</title></circle>
+<circle cx="730.7" cy="365.9" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 7,040 sequences: 0.017207</title></circle>
+<circle cx="790.0" cy="366.9" r="3.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 2, 7,680 sequences: 0.017156</title></circle>
+<line x1="374.7" y1="70" x2="374.7" y2="390" stroke="var(--s2)" stroke-width="1" stroke-dasharray="2 4" opacity="0.8"/>
+<text x="379.7" y="86.0" text-anchor="start" fill="var(--ink)" font-size="11" >batch 32 reaches it at 3,200 (order 1)</text>
+<line x1="434.0" y1="70" x2="434.0" y2="390" stroke="var(--s2)" stroke-width="1" stroke-dasharray="2 4" opacity="0.8"/>
+<text x="439.0" y="102.0" text-anchor="start" fill="var(--ink)" font-size="11" >batch 32 reaches it at 3,840 (order 2)</text>
+<line x1="86" y1="18" x2="104" y2="18" stroke="var(--s1)" stroke-width="3"/>
+<text x="110.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 128 at 0.1, order 1</text>
+<line x1="278.0" y1="18" x2="296.0" y2="18" stroke="var(--s1)" stroke-width="3" stroke-dasharray="6 4"/>
+<text x="302.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 128 at 0.1, order 2</text>
+<line x1="470.0" y1="18" x2="488.0" y2="18" stroke="var(--s4)" stroke-width="3"/>
+<text x="494.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 128 at 0.035, order 1</text>
+<line x1="86" y1="36" x2="104" y2="36" stroke="var(--s2)" stroke-width="3"/>
+<text x="110.0" y="40.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 32 at 0.035, order 1</text>
+<line x1="284.4" y1="36" x2="302.4" y2="36" stroke="var(--s2)" stroke-width="3" stroke-dasharray="6 4"/>
+<text x="308.4" y="40.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 32 at 0.035, order 2</text>
+</svg>
+<!-- /fig:matched -->
+        </figure>
+        <div class="finding-grid" role="list">
+          <article role="listitem">
+            <strong>0.42 to 0.50</strong>
+            <span>of the tokens for batch 32 to reach the batch-128 final loss, in the two data orders. The model predicted 0.71.</span>
+          </article>
+          <article role="listitem">
+            <strong>0.00082 and 0.00067</strong>
+            <span>final lead of batch 32 over batch 128, against a noise floor of 0.00033 between the two control orders.</span>
+          </article>
+          <article role="listitem">
+            <strong>batch effect</strong>
+            <span>batch 128 at the low rate 0.035 reaches the control's final loss only at the last point, so the rate alone does not explain the gain.</span>
+          </article>
+        </div>
+        <div class="prose">
+          <p>
+            The prediction held and was conservative. The seed that sets the
+            data order also sets how the trainer packs the held-out rows, so
+            the two orders measure slightly different sets; comparisons
+            within one order are exact and the floor between orders includes
+            that packing difference, which makes the rule stricter. This test
+            reads loss only, on one patient. The next question was whether
+            the gain reaches the answers.
+          </p>
+        </div>
+      </section>
+
+      <section id="quality" class="section" aria-labelledby="quality-title">
+        <div class="section-heading">
+          <p class="eyebrow">Answer quality</p>
+          <h2 id="quality-title">At equal tokens, the small batch scores higher. Keys stay trainable.</h2>
+          <p>
+            One pod of four H100s, sixteen trainings, 240 scored cells.
+            Patients 01 and 05, training seeds 42 and 43, the fitted start,
+            9,600 packs of 8,192 tokens and float32 master copies in every
+            arm. The large batch is the recipe, 40 packs per update for 240
+            updates at rate 0.1; the small batch is 10 packs for 960 updates
+            at rate 0.035. The same screen asked a second question: whether
+            the keys can be frozen at the fitted start and only the values
+            trained, an idea borrowed from the selection-and-freeze step of
+            Latent Compaction and from the view of keys as routers.
+          </p>
+        </div>
+        <figure class="fig-card" aria-labelledby="accuracy-t">
+          <figcaption>
+            <strong>Development-panel accuracy at equal packs, four arms</strong>
+            <span>
+              Mean over patients 01 and 05 and seeds 42 and 43. Families of
+              questions weighted equally. The end point uses six generation
+              seeds, earlier points three.
+            </span>
+          </figcaption>
+          <!-- fig:accuracy -->
+<svg viewBox="0 0 900 460" width="100%" height="auto" role="img" aria-labelledby="accuracy-t accuracy-d" class="fig">
+<title id="accuracy-t">At equal tokens, batch 10 scores higher than batch 40</title>
+<desc id="accuracy-d">Line chart of development-panel accuracy against packs seen for four arms. Keys and values at batch 10 rise from 64.3% to 79.2%; at batch 40 from 65.4% to 72.5%. Values-only arms track 2 to 3 points below their keys-and-values arm at each batch.</desc>
+<line x1="78" y1="390.0" x2="790" y2="390.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="394.0" text-anchor="end" fill="var(--muted)" font-size="12" >50%</text>
+<line x1="78" y1="344.3" x2="790" y2="344.3" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="348.3" text-anchor="end" fill="var(--muted)" font-size="12" >55%</text>
+<line x1="78" y1="298.6" x2="790" y2="298.6" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="302.6" text-anchor="end" fill="var(--muted)" font-size="12" >60%</text>
+<line x1="78" y1="252.9" x2="790" y2="252.9" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="256.9" text-anchor="end" fill="var(--muted)" font-size="12" >65%</text>
+<line x1="78" y1="207.1" x2="790" y2="207.1" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="211.1" text-anchor="end" fill="var(--muted)" font-size="12" >70%</text>
+<line x1="78" y1="161.4" x2="790" y2="161.4" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="165.4" text-anchor="end" fill="var(--muted)" font-size="12" >75%</text>
+<line x1="78" y1="115.7" x2="790" y2="115.7" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="119.7" text-anchor="end" fill="var(--muted)" font-size="12" >80%</text>
+<line x1="78" y1="70.0" x2="790" y2="70.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="74.0" text-anchor="end" fill="var(--muted)" font-size="12" >85%</text>
+<line x1="113.6" y1="390" x2="113.6" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="113.6" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >2,400</text>
+<line x1="327.2" y1="390" x2="327.2" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="327.2" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >4,800</text>
+<line x1="540.8" y1="390" x2="540.8" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="540.8" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >7,200</text>
+<line x1="754.4" y1="390" x2="754.4" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="754.4" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >9,600</text>
+<text x="434.0" y="446.0" text-anchor="middle" fill="var(--muted)" font-size="13" >Packs of 8,192 tokens seen (equal tokens)</text>
+<text x="16" y="230.0" text-anchor="middle" fill="var(--muted)" font-size="13" transform="rotate(-90 16 230.0)">Development-panel accuracy, four runs</text>
+<polyline points="113.6,249.2 327.2,213.5 540.8,210.8 754.4,184.3" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="113.6" cy="249.2" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>keys and values, batch 40 (240 updates, rate 0.1), 2,400 packs: 65.4%</title></circle>
+<circle cx="327.2" cy="213.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>keys and values, batch 40 (240 updates, rate 0.1), 4,800 packs: 69.3%</title></circle>
+<circle cx="540.8" cy="210.8" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>keys and values, batch 40 (240 updates, rate 0.1), 7,200 packs: 69.6%</title></circle>
+<circle cx="754.4" cy="184.3" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>keys and values, batch 40 (240 updates, rate 0.1), 9,600 packs: 72.5%</title></circle>
+<text x="764.4" y="188.3" text-anchor="start" fill="var(--ink)" font-size="12" font-weight="600" >72.5%</text>
+<polyline points="113.6,315.9 327.2,265.7 540.8,230.9 754.4,214.5" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
+<circle cx="113.6" cy="315.9" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>values only, batch 40, 2,400 packs: 58.1%</title></circle>
+<circle cx="327.2" cy="265.7" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>values only, batch 40, 4,800 packs: 63.6%</title></circle>
+<circle cx="540.8" cy="230.9" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>values only, batch 40, 7,200 packs: 67.4%</title></circle>
+<circle cx="754.4" cy="214.5" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>values only, batch 40, 9,600 packs: 69.2%</title></circle>
+<text x="764.4" y="218.5" text-anchor="start" fill="var(--ink)" font-size="12" font-weight="600" >69.2%</text>
+<polyline points="113.6,259.3 327.2,180.6 540.8,140.4 754.4,123.0" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="113.6" cy="259.3" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>keys and values, batch 10 (960 updates, rate 0.035), 2,400 packs: 64.3%</title></circle>
+<circle cx="327.2" cy="180.6" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>keys and values, batch 10 (960 updates, rate 0.035), 4,800 packs: 72.9%</title></circle>
+<circle cx="540.8" cy="140.4" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>keys and values, batch 10 (960 updates, rate 0.035), 7,200 packs: 77.3%</title></circle>
+<circle cx="754.4" cy="123.0" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>keys and values, batch 10 (960 updates, rate 0.035), 9,600 packs: 79.2%</title></circle>
+<text x="764.4" y="127.0" text-anchor="start" fill="var(--ink)" font-size="12" font-weight="600" >79.2%</text>
+<polyline points="113.6,341.5 327.2,203.5 540.8,178.8 754.4,145.9" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
+<circle cx="113.6" cy="341.5" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>values only, batch 10, 2,400 packs: 55.3%</title></circle>
+<circle cx="327.2" cy="203.5" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>values only, batch 10, 4,800 packs: 70.4%</title></circle>
+<circle cx="540.8" cy="178.8" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>values only, batch 10, 7,200 packs: 73.1%</title></circle>
+<circle cx="754.4" cy="145.9" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>values only, batch 10, 9,600 packs: 76.7%</title></circle>
+<text x="764.4" y="149.9" text-anchor="start" fill="var(--ink)" font-size="12" font-weight="600" >76.7%</text>
+<line x1="86" y1="18" x2="104" y2="18" stroke="var(--s1)" stroke-width="3"/>
+<text x="110.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >keys and values, batch 40 (240 updates, rate 0.1)</text>
+<line x1="431.6" y1="18" x2="449.6" y2="18" stroke="var(--s1)" stroke-width="3" stroke-dasharray="6 4"/>
+<text x="455.6" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >values only, batch 40</text>
+<line x1="86" y1="36" x2="104" y2="36" stroke="var(--s2)" stroke-width="3"/>
+<text x="110.0" y="40.0" text-anchor="start" fill="var(--ink)" font-size="12" >keys and values, batch 10 (960 updates, rate 0.035)</text>
+<line x1="444.40000000000003" y1="36" x2="462.40000000000003" y2="36" stroke="var(--s2)" stroke-width="3" stroke-dasharray="6 4"/>
+<text x="468.4" y="40.0" text-anchor="start" fill="var(--ink)" font-size="12" >values only, batch 10</text>
+</svg>
+<!-- /fig:accuracy -->
+        </figure>
+        <div class="prose">
+          <p>
+            <strong>Batch 10 beats batch 40 by 0.067</strong> when keys and
+            values train, 95% interval +0.022 to +0.115 from a family
+            bootstrap, seven of eight paired runs positive, and by 0.074 when
+            only the values train. Three of the four batch-10 runs reach the
+            matched batch-40 run's final accuracy by 4,800 to 7,200 packs,
+            at half to three quarters of the time. The best arm of the
+            screen, keys and values at batch 10, scores 0.792 against 0.725
+            for the recipe. Throughput per pack is identical at both batch
+            sizes; the gain is the number of updates, as the noise scale
+            predicted.
+          </p>
+          <p>
+            <strong>Freezing the keys does not pass.</strong> Values-only
+            training reads −0.033 at batch 40 and −0.025 at batch 10 with
+            intervals that cover both zero and the −0.03 margin we set, so
+            it is unresolved rather than refuted. The loss says something the
+            accuracy does not: the value-only runs end at the same training
+            loss as the full runs and score lower, mostly on patient 05. We
+            keep training the keys, and we do not propose freezing them
+            again without a new mechanism.
+          </p>
+        </div>
+      </section>
+
+      <section id="rate" class="section" aria-labelledby="rate-title">
+        <div class="section-heading">
+          <p class="eyebrow">The learning rate</p>
+          <h2 id="rate-title">Bracket the rate at every batch. The formula under-rated the small ones.</h2>
+          <p>
+            A first ladder of batches 8, 16 and 32 set each batch's rate by
+            the gradient-descent rule of McCandlish et al., rate in
+            proportion to <code>1 / (1 + B_noise / B)</code> with the noise
+            constant at 200. It read "batch 32 is best, smaller loses". That
+            was a mistake: the rule is derived for plain gradient descent,
+            and for Adam the same paper reports an exponent between 0.5
+            and 1 found by grid search at every batch. So we bracketed the
+            rate at batch 8 and 32 with two new points around each formula
+            value, and held Adam's second-moment horizon equal in sequences
+            across batches as a separate control.
+          </p>
+        </div>
+        <figure class="fig-card" aria-labelledby="rate-t">
+          <figcaption>
+            <strong>Final held-out loss against peak rate, by batch</strong>
+            <span>
+              Patient 01, fitted start, 7,680 sequences, two data orders.
+              Filled markers are the first order, hollow the second. The
+              batch-8 run at 0.06 diverged in the first order.
+            </span>
+          </figcaption>
+          <!-- fig:rate -->
+<svg viewBox="0 0 900 460" width="100%" height="auto" role="img" aria-labelledby="rate-t rate-d" class="fig">
+<title id="rate-t">The learning rate barely depends on the batch between 8 and 32</title>
+<desc id="rate-d">Scatter of final held-out loss against peak learning rate on a log axis, one color per batch. Batch 8 at the formula rate 0.0098 ends at 0.01745 and 0.01752; at 0.03 it ends at 0.01686 and 0.01705, the lowest points; at 0.06 one order diverges. Batch 32 is flat from 0.035 to 0.06 and worse at 0.1. Batch 128 at 0.1 and at 0.035 ends near 0.0177 and 0.0178.</desc>
+<line x1="78" y1="390.0" x2="790" y2="390.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="394.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.0166</text>
+<line x1="78" y1="310.0" x2="790" y2="310.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="314.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.0170</text>
+<line x1="78" y1="230.0" x2="790" y2="230.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="234.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.0174</text>
+<line x1="78" y1="150.0" x2="790" y2="150.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="154.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.0178</text>
+<line x1="78" y1="70.0" x2="790" y2="70.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="74.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.0182</text>
+<line x1="184.4" y1="390" x2="184.4" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="184.4" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.0098</text>
+<line x1="427.0" y1="390" x2="427.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="427.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.03</text>
+<line x1="460.4" y1="390" x2="460.4" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="460.4" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.035</text>
+<line x1="577.3" y1="390" x2="577.3" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="577.3" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.06</text>
+<line x1="688.1" y1="390" x2="688.1" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="688.1" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.1</text>
+<text x="434.0" y="446.0" text-anchor="middle" fill="var(--muted)" font-size="13" >Peak learning rate (log)</text>
+<text x="16" y="230.0" text-anchor="middle" fill="var(--muted)" font-size="13" transform="rotate(-90 16 230.0)">Held-out loss after 7,680 sequences</text>
+<line x1="86" y1="18" x2="104" y2="18" stroke="var(--s1)" stroke-width="3"/>
+<text x="110.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 8</text>
+<line x1="162.8" y1="18" x2="180.8" y2="18" stroke="var(--s2)" stroke-width="3"/>
+<text x="186.8" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 32</text>
+<line x1="246.0" y1="18" x2="264.0" y2="18" stroke="var(--s3)" stroke-width="3"/>
+<text x="270.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 128</text>
+<line x1="335.6" y1="18" x2="353.6" y2="18" stroke="var(--muted)" stroke-width="3"/>
+<text x="359.6" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >hollow: second data order; triangle: above the axis</text>
+<circle cx="177.4" cy="220.0" r="6" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 8 at 0.0098, order 1: 0.01745, formula rate</title></circle>
+<text x="189.4" y="224.0" text-anchor="start" fill="var(--ink)" font-size="11" >formula rate</text>
+<circle cx="177.4" cy="206.0" r="6" fill="var(--surface)" stroke="var(--s1)" stroke-width="2"><title>batch 8 at 0.0098, order 2: 0.01752, formula rate</title></circle>
+<circle cx="420.0" cy="338.0" r="6" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 8 at 0.03, order 1: 0.01686</title></circle>
+<circle cx="420.0" cy="300.0" r="6" fill="var(--surface)" stroke="var(--s1)" stroke-width="2"><title>batch 8 at 0.03, order 2: 0.01705</title></circle>
+<path d="M564.3,84.0 L570.3,72.0 L576.3,84.0 Z" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>batch 8 at 0.06, order 1: 0.11837, diverged at update 883 (above the axis)</title></path>
+<text x="560.3" y="82.0" text-anchor="end" fill="var(--ink)" font-size="11" >diverged, 0.118</text>
+<circle cx="570.3" cy="216.0" r="6" fill="var(--surface)" stroke="var(--s1)" stroke-width="2"><title>batch 8 at 0.06, order 2: 0.01747</title></circle>
+<circle cx="460.4" cy="304.0" r="6" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1: 0.01703</title></circle>
+<circle cx="460.4" cy="276.0" r="6" fill="var(--surface)" stroke="var(--s2)" stroke-width="2"><title>batch 32 at 0.035, order 2: 0.01717</title></circle>
+<circle cx="577.3" cy="302.0" r="6" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.06, order 1: 0.01704</title></circle>
+<circle cx="577.3" cy="288.0" r="6" fill="var(--surface)" stroke="var(--s2)" stroke-width="2"><title>batch 32 at 0.06, order 2: 0.01711</title></circle>
+<circle cx="688.1" cy="256.0" r="6" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.1, order 1: 0.01727</title></circle>
+<path d="M682.1,84.0 L688.1,72.0 L694.1,84.0 Z" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.1, order 2: 0.02085, held-out jump at the end (above the axis)</title></path>
+<text x="698.1" y="82.0" text-anchor="start" fill="var(--ink)" font-size="11" >late jump, 0.021</text>
+<circle cx="695.1" cy="162.0" r="6" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.1, order 1: 0.01774</title></circle>
+<circle cx="467.4" cy="150.0" r="6" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>batch 128 at 0.035, order 1: 0.01780</title></circle>
+</svg>
+<!-- /fig:rate -->
+        </figure>
+        <div class="prose">
+          <p>
+            <strong>The rate barely depends on the batch between 8 and 32.</strong>
+            At batch 8 the rate 0.03 beats the rule's 0.0098 by 0.0005 to
+            0.0006 in both orders, three times the floor of 0.00014, and 0.06
+            diverges in one order. At batch 32 the basin is flat from 0.035
+            to 0.06 and 0.1 is worse in both orders. The fitted exponent is
+            between 0.12 and 0.54, between the square-root rule and no
+            dependence at all; the linear rule is excluded. With the right
+            rate, batch 8 at least ties batch 32 at matched tokens and
+            reaches the batch-128 final loss in 0.42 of the tokens, where
+            batch 32 needs 0.50. The ladder's "too small" reading is
+            withdrawn; what stands from it is batch 128 against 32, which
+            had a rate control.
+          </p>
+          <p>
+            <strong>Holding the second-moment horizon equal does not help.</strong>
+            Malladi et al. scale <code>1 − β₂</code> with the batch so Adam
+            averages over the same number of sequences at every batch. Here
+            that is neutral at batch 8, 0.01694 against 0.01686 within the
+            floor, and hurts at batch 128, 0.01852 against 0.01774. The
+            large-batch controls were not handicapped by their β₂ of 0.999;
+            at batch 128 the long average over the whole run is part of what
+            makes the few large steps work.
+          </p>
+        </div>
+      </section>
+
+      <section id="schedule" class="section" aria-labelledby="schedule-title">
+        <div class="section-heading">
+          <p class="eyebrow">Growing the batch</p>
+          <h2 id="schedule-title">A batch that grows during training does not help.</h2>
+          <p>
+            The noise scale rises from 2 to 10 at the start to about 200
+            after a few hundred sequences, which suggests a schedule: start
+            small, grow as the scale grows. Two schedules were tested at the
+            flat rate 0.035 against fixed batches of 8, 32 and 128, every
+            arm seeing 7,680 sequences at identical wall time. One grows
+            8, 16, 32. The other follows the measured scale, 4, 16, 32, 80,
+            160, and is the paper's balanced point.
+          </p>
+        </div>
+        <figure class="fig-card" aria-labelledby="sched-t">
+          <figcaption>
+            <strong>Held-out loss at matched tokens, fixed batches and two schedules</strong>
+            <span>
+              Patient 01, fitted start, data order 1; the second order agrees.
+              Wall time is 88 to 89 minutes for every arm.
+            </span>
+          </figcaption>
+          <!-- fig:sched -->
+<svg viewBox="0 0 900 460" width="100%" height="auto" role="img" aria-labelledby="sched-t sched-d" class="fig">
+<title id="sched-t">A batch that grows during training does not help</title>
+<desc id="sched-d">Line chart of held-out loss against sequences for fixed batches 128, 32 and 8 and two growing schedules at the flat rate 0.035. Fixed 8 ends lowest at 0.01686, fixed 32 and the 8-16-32 schedule tie at 0.01703 and 0.01706, the noise-scale schedule 4-16-32-80-160 ends at 0.01817, above fixed 128 at 0.01774.</desc>
+<line x1="78" y1="377.2" x2="790" y2="377.2" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="381.2" text-anchor="end" fill="var(--muted)" font-size="12" >0.017</text>
+<line x1="78" y1="326.0" x2="790" y2="326.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="330.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.019</text>
+<line x1="78" y1="274.8" x2="790" y2="274.8" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="278.8" text-anchor="end" fill="var(--muted)" font-size="12" >0.021</text>
+<line x1="78" y1="223.6" x2="790" y2="223.6" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="227.6" text-anchor="end" fill="var(--muted)" font-size="12" >0.023</text>
+<line x1="78" y1="172.4" x2="790" y2="172.4" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="176.4" text-anchor="end" fill="var(--muted)" font-size="12" >0.025</text>
+<line x1="78" y1="121.2" x2="790" y2="121.2" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="125.2" text-anchor="end" fill="var(--muted)" font-size="12" >0.027</text>
+<line x1="78" y1="70.0" x2="790" y2="70.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="74.0" text-anchor="end" fill="var(--muted)" font-size="12" >0.029</text>
+<line x1="137.3" y1="390" x2="137.3" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="137.3" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >640</text>
+<line x1="256.0" y1="390" x2="256.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="256.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >1,920</text>
+<line x1="434.0" y1="390" x2="434.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="434.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >3,840</text>
+<line x1="612.0" y1="390" x2="612.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="612.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >5,760</text>
+<line x1="790.0" y1="390" x2="790.0" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="790.0" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >7,680</text>
+<text x="434.0" y="446.0" text-anchor="middle" fill="var(--muted)" font-size="13" >Packed sequences seen (equal tokens, equal wall time)</text>
+<text x="16" y="230.0" text-anchor="middle" fill="var(--muted)" font-size="13" transform="rotate(-90 16 230.0)">Held-out loss, patient 01, order 1</text>
+<polyline points="137.3,81.0 256.0,247.9 434.0,321.6 612.0,347.2 790.0,358.3" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="137.3" cy="81.0" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>fixed 128 at 0.1 (60 updates), 640 sequences: 0.02857</title></circle>
+<circle cx="256.0" cy="247.9" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>fixed 128 at 0.1 (60 updates), 1,920 sequences: 0.02205</title></circle>
+<circle cx="434.0" cy="321.6" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>fixed 128 at 0.1 (60 updates), 3,840 sequences: 0.01917</title></circle>
+<circle cx="612.0" cy="347.2" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>fixed 128 at 0.1 (60 updates), 5,760 sequences: 0.01817</title></circle>
+<circle cx="790.0" cy="358.3" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>fixed 128 at 0.1 (60 updates), 7,680 sequences: 0.01774</title></circle>
+<polyline points="137.3,245.4 256.0,332.4 434.0,363.6 612.0,371.3 790.0,376.4" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="137.3" cy="245.4" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>fixed 32 at 0.035 (240 updates), 640 sequences: 0.02215</title></circle>
+<circle cx="256.0" cy="332.4" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>fixed 32 at 0.035 (240 updates), 1,920 sequences: 0.01875</title></circle>
+<circle cx="434.0" cy="363.6" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>fixed 32 at 0.035 (240 updates), 3,840 sequences: 0.01753</title></circle>
+<circle cx="612.0" cy="371.3" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>fixed 32 at 0.035 (240 updates), 5,760 sequences: 0.01723</title></circle>
+<circle cx="790.0" cy="376.4" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>fixed 32 at 0.035 (240 updates), 7,680 sequences: 0.01703</title></circle>
+<polyline points="137.3,286.3 256.0,335.0 434.0,365.4 612.0,376.4 790.0,380.8" fill="none" stroke="var(--s3)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="137.3" cy="286.3" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>fixed 8 at 0.03 (960 updates), 640 sequences: 0.02055</title></circle>
+<circle cx="256.0" cy="335.0" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>fixed 8 at 0.03 (960 updates), 1,920 sequences: 0.01865</title></circle>
+<circle cx="434.0" cy="365.4" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>fixed 8 at 0.03 (960 updates), 3,840 sequences: 0.01746</title></circle>
+<circle cx="612.0" cy="376.4" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>fixed 8 at 0.03 (960 updates), 5,760 sequences: 0.01703</title></circle>
+<circle cx="790.0" cy="380.8" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>fixed 8 at 0.03 (960 updates), 7,680 sequences: 0.01686</title></circle>
+<polyline points="137.3,284.0 256.0,320.1 434.0,369.0 612.0,374.1 790.0,375.7" fill="none" stroke="var(--s4)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
+<circle cx="137.3" cy="284.0" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>schedule 8, 16, 32 at 0.035 (480 updates), 640 sequences: 0.02064</title></circle>
+<circle cx="256.0" cy="320.1" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>schedule 8, 16, 32 at 0.035 (480 updates), 1,920 sequences: 0.01923</title></circle>
+<circle cx="434.0" cy="369.0" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>schedule 8, 16, 32 at 0.035 (480 updates), 3,840 sequences: 0.01732</title></circle>
+<circle cx="612.0" cy="374.1" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>schedule 8, 16, 32 at 0.035 (480 updates), 5,760 sequences: 0.01712</title></circle>
+<circle cx="790.0" cy="375.7" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>schedule 8, 16, 32 at 0.035 (480 updates), 7,680 sequences: 0.01706</title></circle>
+<polyline points="137.3,245.6 256.0,305.0 434.0,326.5 612.0,339.3 790.0,347.2" fill="none" stroke="var(--s5)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
+<circle cx="137.3" cy="245.6" r="4.5" fill="var(--s5)" stroke="var(--surface)" stroke-width="2"><title>schedule 4, 16, 32, 80, 160 at 0.035 (106 updates), 640 sequences: 0.02214</title></circle>
+<circle cx="256.0" cy="305.0" r="4.5" fill="var(--s5)" stroke="var(--surface)" stroke-width="2"><title>schedule 4, 16, 32, 80, 160 at 0.035 (106 updates), 1,920 sequences: 0.01982</title></circle>
+<circle cx="434.0" cy="326.5" r="4.5" fill="var(--s5)" stroke="var(--surface)" stroke-width="2"><title>schedule 4, 16, 32, 80, 160 at 0.035 (106 updates), 3,840 sequences: 0.01898</title></circle>
+<circle cx="612.0" cy="339.3" r="4.5" fill="var(--s5)" stroke="var(--surface)" stroke-width="2"><title>schedule 4, 16, 32, 80, 160 at 0.035 (106 updates), 5,760 sequences: 0.01848</title></circle>
+<circle cx="790.0" cy="347.2" r="4.5" fill="var(--s5)" stroke="var(--surface)" stroke-width="2"><title>schedule 4, 16, 32, 80, 160 at 0.035 (106 updates), 7,680 sequences: 0.01817</title></circle>
+<line x1="86" y1="18" x2="104" y2="18" stroke="var(--s1)" stroke-width="3"/>
+<text x="110.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >fixed 128 at 0.1 (60 updates)</text>
+<line x1="303.6" y1="18" x2="321.6" y2="18" stroke="var(--s2)" stroke-width="3"/>
+<text x="327.6" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >fixed 32 at 0.035 (240 updates)</text>
+<line x1="534.0" y1="18" x2="552.0" y2="18" stroke="var(--s3)" stroke-width="3"/>
+<text x="558.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >fixed 8 at 0.03 (960 updates)</text>
+<line x1="86" y1="36" x2="104" y2="36" stroke="var(--s4)" stroke-width="3" stroke-dasharray="6 4"/>
+<text x="110.0" y="40.0" text-anchor="start" fill="var(--ink)" font-size="12" >schedule 8, 16, 32 at 0.035 (480 updates)</text>
+<line x1="380.40000000000003" y1="36" x2="398.40000000000003" y2="36" stroke="var(--s5)" stroke-width="3" stroke-dasharray="6 4"/>
+<text x="404.4" y="40.0" text-anchor="start" fill="var(--ink)" font-size="12" >schedule 4, 16, 32, 80, 160 at 0.035 (106 updates)</text>
+</svg>
+<!-- /fig:sched -->
+        </figure>
+        <div class="prose">
+          <p>
+            The 8-16-32 schedule ties fixed 32 within the floor and is not
+            below fixed 8 at its best rate in either order. The schedule that
+            tracks the noise scale loses to fixed 32 by 0.0011 at matched
+            tokens in both orders, and also loses at matched optimizer steps
+            by 0.0004 to 0.0005, which the paper's model said it should win.
+            It even ends above fixed 128. The paper's balanced point is the
+            wrong target when the batch buys no throughput, and its promised
+            saving in steps did not appear either. The recipe keeps a fixed
+            batch.
+          </p>
+        </div>
+      </section>
+
+      <section id="precision" class="section" aria-labelledby="precision-title">
+        <div class="section-heading">
+          <p class="eyebrow">Precision</p>
+          <h2 id="precision-title">Float32 master copies: lower loss every time, accuracy gain not established.</h2>
+          <p>
+            The recipe keeps the prefix in bfloat16, which has eight
+            significant bits. Adam's update is often smaller than the
+            bfloat16 spacing of the entry it changes, so the rounding drops
+            it. In the bfloat16 runs, rounding erases 74% to 78% of the
+            per-entry changes Adam proposes. A float32 master copy of each
+            trainable tensor, stepped in float32 and rounded into the
+            bfloat16 prefix the reader sees, erases 0.2% to 0.4%.
+          </p>
+        </div>
+        <div class="table-scroll" role="region" tabindex="0" aria-label="Float32 master copy pairs">
+          <table>
+            <caption>Development accuracy at update 240 over six generation seeds, 240 updates of 40 packs, patients 01 and 05, three training seeds.</caption>
+            <thead>
+              <tr><th>Pair</th><th>Float32 master</th><th>Bfloat16</th><th>Difference</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Patient 01, seed 42</th><td>0.773</td><td>0.797</td><td>−0.023</td></tr>
+              <tr><th scope="row">Patient 01, seed 43</th><td>0.780</td><td>0.767</td><td>+0.013</td></tr>
+              <tr><th scope="row">Patient 01, seed 44</th><td>0.803</td><td>0.540</td><td>+0.263</td></tr>
+              <tr><th scope="row">Patient 05, seed 42</th><td>0.690</td><td>0.692</td><td>−0.002</td></tr>
+              <tr><th scope="row">Patient 05, seed 43</th><td>0.756</td><td>0.754</td><td>+0.002</td></tr>
+              <tr><th scope="row">Patient 05, seed 44</th><td>0.751</td><td>0.670</td><td>+0.081</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p>
+            The rule we wrote before the run reads "helps": +0.056, interval
+            +0.023 to +0.090, 23 families up and 7 down. But all of the gain
+            comes from training seed 44. Without it the effect is −0.003. On
+            patient 01, seed 44 put both arms into a short-answer mode until
+            update 180; the float32 run left it before update 240 and the
+            bfloat16 run did not, and one pair cannot separate that timing
+            from chance. What does not depend on the seed: the held-out loss
+            is lower with float32 in 24 of 24 checkpoint comparisons, by
+            about 1%, at 280 to 350 MiB of GPU memory and no measurable time.
+            We adopt it as a cheap, harmless change and do not cite +0.056 as
+            an accuracy gain.
+          </p>
+        </div>
+      </section>
+
+      <section id="start" class="section" aria-labelledby="start-title">
+        <div class="section-heading">
+          <p class="eyebrow">The start and the optimizer</p>
+          <h2 id="start-title">The fitted start buys early updates, not the final answer.</h2>
+          <p>
+            Starting from a layer-by-layer fit of the prefix to the reader's
+            attention over the record, the first stage of Latent Compaction
+            without its selection step, leads the plain start by 0.044 at
+            240 updates over twelve matched pairs on four patients. At the
+            recipe's full length the lead is gone.
+          </p>
+        </div>
+        <div class="table-scroll" role="region" tabindex="0" aria-label="Fitted start at full length">
+          <table>
+            <caption>Panel accuracy, 20 questions, three runs, on two A100s with 2,048-token packing, batch 128, rate 0.1, 80 epochs.</caption>
+            <thead>
+              <tr><th>Record</th><th>Updates to full length</th><th>Native at 240</th><th>Fitted at 240</th><th>Native at full length</th><th>Fitted at full length</th><th>Gap at full length</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">01</th><td>1,130</td><td>see note</td><td>0.817</td><td>0.767</td><td>0.750</td><td>−0.017</td></tr>
+              <tr><th scope="row">03</th><td>1,041</td><td>0.700</td><td>0.750</td><td>0.667</td><td>0.700</td><td>+0.033</td></tr>
+              <tr><th scope="row">05</th><td>933</td><td>0.600</td><td>0.667</td><td>0.633</td><td>0.617</td><td>−0.017</td></tr>
+              <tr><th scope="row">06</th><td>800</td><td>0.583</td><td>0.600</td><td>0.650</td><td>0.683</td><td>+0.033</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose">
+          <p>
+            The four-record mean gap at full length is +0.008, with every
+            record inside the 0.1 answer noise of a single cartridge. The
+            native patient 01 checkpoint at 240 is not shown because all 60
+            of its generations omitted the answer tag and the grader scored
+            them wrong; its other checkpoints tag normally. The fitted start
+            is an early-training convenience, which is exactly what a short
+            recipe needs, and it keeps the low-scale start phase, so the
+            small batch helps on top of it.
+          </p>
+          <p>
+            <strong>A second-order optimizer is affordable here and did not
+            help.</strong> SOAP, a Shampoo variant, costs 1.08% of the
+            wall-clock on a cartridge against 0.04% for AdamW, because the
+            frozen reader's forward and backward passes are nearly the whole
+            step; end to end it is 0.4% slower. On a Qwen3-0.6B cartridge
+            with an identical start and data order it reached a worse loss
+            than AdamW at matched steps, so it is not in the recipe.
+          </p>
+        </div>
+      </section>
+
+      <section id="recipe" class="section" aria-labelledby="recipe-title">
+        <div class="section-heading">
+          <p class="eyebrow">What we train with now</p>
+          <h2 id="recipe-title">The recipe, its cost, and what it does not settle.</h2>
+        </div>
+        <div class="prose">
+          <p>
+            The adopted recipe is the fitted start, a fixed batch of 32
+            sequences of 2,048 tokens or 10 packs of 8,192, a peak rate of
+            0.035 with a 20-update warmup, float32 master copies, keys and
+            values both trainable, and the same token budget as before. The
+            update count rises four times and the tokens per update fall
+            four times, so the wall-clock per cartridge is unchanged for the
+            same tokens and the cartridge is better, or the run can stop at
+            half the tokens for the old quality. Batch 8 ties batch 32 at
+            its own rate; we kept 32 because its rate basin is flat and its
+            update count is lower. On Qwen3-14B the recipe trains a cartridge
+            in 4.1 to 4.2 hours on one H100, 1,440 updates at 10.3 to 10.6
+            seconds; on Seed-OSS-36B it takes 8.8 to 9.0 hours on one H200.
+          </p>
+          <p>
+            <strong>Limits.</strong> The loss tests are on one patient, one
+            start and one reader, with two data orders. The accuracy test
+            covers two patients and two training seeds. Batch 16 was never
+            re-bracketed. The float32 and fitted-start results are seed
+            sensitive, and one training seed can move a panel by up to
+            about 0.17, which is why every comparison here is paired within
+            a seed. None of this changes the larger finding of the
+            <a href="cartridges-vs-stores.html">store comparison</a>: on
+            Qwen readers a store cut from the record's own cache in seconds
+            matches or beats the trained cartridge at equal bytes, so the
+            cheaper training matters most where a cartridge is still the
+            better artifact, on readers where the store falls short.
+          </p>
+        </div>
+      </section>
+
+      <section id="sources" class="section" aria-labelledby="sources-title">
+        <div class="section-heading">
+          <p class="eyebrow">Papers and evidence</p>
+          <h2 id="sources-title">What we read, and what we ran.</h2>
+        </div>
+        <ul class="ref-list">
+          <li><strong>Sam McCandlish, Jared Kaplan, Dario Amodei and the OpenAI Dota team, 2018.</strong> An Empirical Model of Large-Batch Training. <a href="https://arxiv.org/abs/1812.06162">arXiv:1812.06162</a>. The gradient noise scale, the token-versus-step model, the per-coordinate preconditioned form, and the finding that the scale varies by task and grows during training.</li>
+          <li><strong>Sadhika Malladi, Kaifeng Lyu, Abhishek Panigrahi and Sanjeev Arora, 2022.</strong> On the SDEs and Scaling Rules for Adaptive Gradient Algorithms. <a href="https://arxiv.org/abs/2205.10287">arXiv:2205.10287</a>. The square-root rule for Adam's rate and the batch-proportional rule for 1 − β₂ that the horizon control tests.</li>
+          <li><strong>Sabri Eyuboglu et al., 2025.</strong> Cartridges: Lightweight and general-purpose long context representations via self-study. <a href="https://arxiv.org/abs/2506.06266">arXiv:2506.06266</a>. The primitive and the self-study recipe, with its batch of 128 sequences and peak rate of 0.1.</li>
+          <li><strong>Momchil Hardalov et al., 2026.</strong> Cartridges at Scale: Training Modular KV Caches over Large Document Collections. <a href="https://arxiv.org/abs/2606.04557">arXiv:2606.04557</a>. The LongHealth protocol our reproduction follows; see <a href="cas.html">our CAS reproduction</a>.</li>
+          <li><strong>Yingfa Chen et al., 2026.</strong> Latent Compaction with Test-Time Training. <a href="https://arxiv.org/abs/2610.20582">arXiv:2610.20582</a>. The layer-by-layer fit that became the fitted start, and the selection-and-freeze step that motivated the frozen-key screen.</li>
+          <li><strong>Jang-Hyun Kim et al., 2025.</strong> KVzip: Query-Agnostic KV Cache Compression with Context Reconstruction. <a href="https://arxiv.org/abs/2505.23416">arXiv:2505.23416</a>. The reconstruction-score selection that Latent Compaction builds on, and the basis of the untrained store in the <a href="cartridges-vs-stores.html">store comparison</a>.</li>
+          <li><strong>Maurizio Diaz, 2025.</strong> Learned Structure in Cartridges: Keys as Shareable Routers in Self-Studied Representations. <a href="https://arxiv.org/abs/2508.17032">arXiv:2508.17032</a>. The view of trained keys as routers that made freezing them a question worth a screen.</li>
+          <li><strong>Stanford CS312, Deep Learning Alchemy.</strong> Our <a href="2026-10-stanford-cs312.html">course lane on a small decoder</a>: at a fixed token budget too large a batch hurts through too few optimizer steps, the learning rate is the dominant knob, and a noise floor is declared before any claim. The same discipline runs through every test above.</li>
+        </ul>
+        <div class="prose" style="margin-top: 28px">
+          <p>
+            The noise-scale measurement is
+            <code>research/cartridges_cas/scripts/cas_grad_noise.py</code> in
+            the knlp repository; it reports the simple and the
+            Adam-preconditioned scale per layer, keys and values apart. The
+            figures on this page are drawn by
+            <code>scripts/cartridges_optimal_training_figures.py</code> from
+            the JSON block at the end of this page, which is the one source of its numbers.
+            Every test ran under rules and a noise floor written before the
+            run; the matched-token, rate-bracket and schedule runs cost
+            nothing on a local RTX 4090, and the accuracy, precision and
+            full-length screens ran on rented H100s and two A100s.
+          </p>
+        </div>
+      </section>
+<script id="figure-data" type="application/json">
+{
+  "reviewed": "2026-12-15",
+  "reader": "Qwen3-8B, frozen; one trained KV prefix per LongHealth patient record",
+  "unit": "One sequence is a packed sequence of 2,048 tokens. The held-out loss is the trainer's distillation loss on the frozen 192-row development split of patient 01.",
+  "noise_scale": {
+    "note": "Adam-preconditioned gradient noise scale B_adam in packed sequences of 2,048 tokens, native training from the first record tokens, measured on 256 sequences per checkpoint.",
+    "checkpoints": [
+      "60",
+      "120",
+      "240",
+      "480",
+      "780",
+      "end"
+    ],
+    "patients": {
+      "01": [
+        237,
+        310,
+        192,
+        169,
+        163,
+        100
+      ],
+      "03": [
+        308,
+        254,
+        260,
+        163,
+        202,
+        163
+      ],
+      "05": [
+        345,
+        56,
+        121,
+        282,
+        244,
+        241
+      ],
+      "06": [
+        333,
+        304,
+        238,
+        202,
+        164,
+        164
+      ]
+    },
+    "native_start_range": [
+      2.0,
+      3.2
+    ],
+    "fitted_start": {
+      "01": 10.1,
+      "05": 6.7
+    },
+    "critical_batch": {
+      "center": 200,
+      "low": 100,
+      "high": 400
+    },
+    "recipe_batch": 128
+  },
+  "matched_tokens": {
+    "note": "Fitted start, patient 01, 7,680 sequences per run, held-out loss every 640 sequences. Batch 128 at peak rate 0.1 (5 warmup updates); batch 32 at 0.035 (20 warmup updates). One RTX 4090, 1.77 hours per run.",
+    "sequences": [
+      0,
+      640,
+      1280,
+      1920,
+      2560,
+      3200,
+      3840,
+      4480,
+      5120,
+      5760,
+      6400,
+      7040,
+      7680
+    ],
+    "curves": {
+      "batch 128 at 0.1, order 1": [
+        0.031967,
+        0.028053,
+        0.024008,
+        0.021646,
+        0.020422,
+        0.01958,
+        0.01901,
+        0.018674,
+        0.018509,
+        0.01838,
+        0.018125,
+        0.017982,
+        0.017825
+      ],
+      "batch 128 at 0.1, order 2": [
+        0.031212,
+        0.039645,
+        0.027308,
+        0.023632,
+        0.021736,
+        0.020513,
+        0.019783,
+        0.019247,
+        0.018872,
+        0.018607,
+        0.018415,
+        0.018268,
+        0.018154
+      ],
+      "batch 128 at 0.035, order 1": [
+        0.031967,
+        0.025874,
+        0.023177,
+        0.02149,
+        0.020465,
+        0.019682,
+        0.019198,
+        0.018776,
+        0.018463,
+        0.018257,
+        0.018038,
+        0.017913,
+        0.017797
+      ],
+      "batch 32 at 0.035, order 1": [
+        0.031967,
+        0.022178,
+        0.019507,
+        0.018593,
+        0.018033,
+        0.017775,
+        0.017522,
+        0.017368,
+        0.017293,
+        0.017192,
+        0.017118,
+        0.017079,
+        0.017008
+      ],
+      "batch 32 at 0.035, order 2": [
+        0.031212,
+        0.021998,
+        0.019429,
+        0.018532,
+        0.01916,
+        0.018106,
+        0.017738,
+        0.017566,
+        0.017463,
+        0.017339,
+        0.017259,
+        0.017207,
+        0.017156
+      ]
+    },
+    "control_final": 0.017825,
+    "crossing_sequences": {
+      "order 1": 3200,
+      "order 2": 3840
+    },
+    "noise_floor": 0.000329
+  },
+  "rate_bracket": {
+    "note": "Final held-out loss after 7,680 sequences, fitted start, patient 01, two data orders. The formula rate for batch 8 (0.0098) comes from the gradient-descent rule of McCandlish et al.; 0.03 and 0.06 bracket it.",
+    "runs": [
+      {
+        "batch": 8,
+        "rate": 0.0098,
+        "order": 1,
+        "loss": 0.01745,
+        "label": "formula rate"
+      },
+      {
+        "batch": 8,
+        "rate": 0.0098,
+        "order": 2,
+        "loss": 0.01752,
+        "label": "formula rate"
+      },
+      {
+        "batch": 8,
+        "rate": 0.03,
+        "order": 1,
+        "loss": 0.01686,
+        "label": ""
+      },
+      {
+        "batch": 8,
+        "rate": 0.03,
+        "order": 2,
+        "loss": 0.01705,
+        "label": ""
+      },
+      {
+        "batch": 8,
+        "rate": 0.06,
+        "order": 1,
+        "loss": 0.11837,
+        "label": "diverged at update 883",
+        "diverged": true
+      },
+      {
+        "batch": 8,
+        "rate": 0.06,
+        "order": 2,
+        "loss": 0.01747,
+        "label": ""
+      },
+      {
+        "batch": 32,
+        "rate": 0.035,
+        "order": 1,
+        "loss": 0.01703,
+        "label": ""
+      },
+      {
+        "batch": 32,
+        "rate": 0.035,
+        "order": 2,
+        "loss": 0.01717,
+        "label": ""
+      },
+      {
+        "batch": 32,
+        "rate": 0.06,
+        "order": 1,
+        "loss": 0.01704,
+        "label": ""
+      },
+      {
+        "batch": 32,
+        "rate": 0.06,
+        "order": 2,
+        "loss": 0.01711,
+        "label": ""
+      },
+      {
+        "batch": 32,
+        "rate": 0.1,
+        "order": 1,
+        "loss": 0.01727,
+        "label": ""
+      },
+      {
+        "batch": 32,
+        "rate": 0.1,
+        "order": 2,
+        "loss": 0.02085,
+        "label": "held-out jump at the end"
+      },
+      {
+        "batch": 128,
+        "rate": 0.1,
+        "order": 1,
+        "loss": 0.01774,
+        "label": ""
+      },
+      {
+        "batch": 128,
+        "rate": 0.035,
+        "order": 1,
+        "loss": 0.0178,
+        "label": ""
+      }
+    ],
+    "horizon_runs": [
+      {
+        "batch": 8,
+        "rate": 0.03,
+        "beta2": 0.99975,
+        "order": 1,
+        "loss": 0.01694,
+        "against": 0.01686
+      },
+      {
+        "batch": 128,
+        "rate": 0.1,
+        "beta2": 0.996,
+        "order": 1,
+        "loss": 0.01852,
+        "against": 0.01774
+      }
+    ],
+    "noise_floor": 0.000139
+  },
+  "schedules": {
+    "note": "Held-out loss at matched tokens, fitted start, patient 01, data order 1. Every arm sees 7,680 sequences; wall time 88 to 89 minutes per run, the same for every arm.",
+    "sequences": [
+      640,
+      1920,
+      3840,
+      5760,
+      7680
+    ],
+    "curves": {
+      "fixed 128 at 0.1 (60 updates)": [
+        0.02857,
+        0.02205,
+        0.01917,
+        0.01817,
+        0.01774
+      ],
+      "fixed 32 at 0.035 (240 updates)": [
+        0.02215,
+        0.01875,
+        0.01753,
+        0.01723,
+        0.01703
+      ],
+      "fixed 8 at 0.03 (960 updates)": [
+        0.02055,
+        0.01865,
+        0.01746,
+        0.01703,
+        0.01686
+      ],
+      "schedule 8, 16, 32 at 0.035 (480 updates)": [
+        0.02064,
+        0.01923,
+        0.01732,
+        0.01712,
+        0.01706
+      ],
+      "schedule 4, 16, 32, 80, 160 at 0.035 (106 updates)": [
+        0.02214,
+        0.01982,
+        0.01898,
+        0.01848,
+        0.01817
+      ]
+    }
+  },
+  "accuracy_equal_packs": {
+    "note": "Development-panel accuracy, families weighted equally, mean over patients 01 and 05 and training seeds 42 and 43 (four runs per arm). Fitted start, 9,600 packs of 8,192 tokens, float32 master copies. Checkpoints before the end use three generation seeds; the end uses six.",
+    "packs": [
+      2400,
+      4800,
+      7200,
+      9600
+    ],
+    "arms": {
+      "keys and values, batch 40 (240 updates, rate 0.1)": [
+        0.654,
+        0.693,
+        0.696,
+        0.725
+      ],
+      "values only, batch 40": [
+        0.581,
+        0.636,
+        0.674,
+        0.692
+      ],
+      "keys and values, batch 10 (960 updates, rate 0.035)": [
+        0.643,
+        0.729,
+        0.773,
+        0.792
+      ],
+      "values only, batch 10": [
+        0.553,
+        0.704,
+        0.731,
+        0.767
+      ]
+    },
+    "paired": [
+      {
+        "comparison": "batch 10 vs batch 40, keys and values",
+        "effect": 0.067,
+        "low": 0.022,
+        "high": 0.115,
+        "pairs_up": 7,
+        "pairs": 8
+      },
+      {
+        "comparison": "batch 10 vs batch 40, values only",
+        "effect": 0.074,
+        "low": 0.031,
+        "high": 0.12
+      },
+      {
+        "comparison": "values only vs keys and values, batch 40",
+        "effect": -0.033,
+        "low": -0.084,
+        "high": 0.022
+      },
+      {
+        "comparison": "values only vs keys and values, batch 10",
+        "effect": -0.025,
+        "low": -0.066,
+        "high": 0.013
+      }
+    ]
+  },
+  "fp32": {
+    "note": "Patients 01 and 05, training seeds 42, 43, 44; 240 updates of 40 packs; development accuracy at update 240 over six generation seeds.",
+    "pairs": [
+      {
+        "pair": "Patient 01, seed 42",
+        "fp32": 0.773,
+        "bf16": 0.797
+      },
+      {
+        "pair": "Patient 01, seed 43",
+        "fp32": 0.78,
+        "bf16": 0.767
+      },
+      {
+        "pair": "Patient 01, seed 44",
+        "fp32": 0.803,
+        "bf16": 0.54
+      },
+      {
+        "pair": "Patient 05, seed 42",
+        "fp32": 0.69,
+        "bf16": 0.692
+      },
+      {
+        "pair": "Patient 05, seed 43",
+        "fp32": 0.756,
+        "bf16": 0.754
+      },
+      {
+        "pair": "Patient 05, seed 44",
+        "fp32": 0.751,
+        "bf16": 0.67
+      }
+    ],
+    "effect": 0.056,
+    "interval": [
+      0.023,
+      0.09
+    ],
+    "without_seed_44": -0.003,
+    "held_out_lower": "24 of 24 checkpoint comparisons, about 1%",
+    "erased_updates_bf16": "74% to 78%",
+    "erased_updates_fp32": "0.2% to 0.4%",
+    "memory_mib": [
+      280,
+      350
+    ]
+  },
+  "fitted_start_full_length": {
+    "note": "Two A100-PCIe-40GB, 2,048-token packing, batch 128, rate 0.1, 80 epochs; 20-question panel, three runs. Updates to full length: 1,130 / 1,041 / 933 / 800 for patients 01 / 03 / 05 / 06.",
+    "rows": [
+      {
+        "record": "01",
+        "native_240": null,
+        "fitted_240": 0.817,
+        "native_final": 0.767,
+        "fitted_final": 0.75,
+        "updates": 1130
+      },
+      {
+        "record": "03",
+        "native_240": 0.7,
+        "fitted_240": 0.75,
+        "native_final": 0.667,
+        "fitted_final": 0.7,
+        "updates": 1041
+      },
+      {
+        "record": "05",
+        "native_240": 0.6,
+        "fitted_240": 0.667,
+        "native_final": 0.633,
+        "fitted_final": 0.617,
+        "updates": 933
+      },
+      {
+        "record": "06",
+        "native_240": 0.583,
+        "fitted_240": 0.6,
+        "native_final": 0.65,
+        "fitted_final": 0.683,
+        "updates": 800
+      }
+    ],
+    "mean_gap_240_twelve_pairs": 0.044,
+    "mean_gap_final": 0.008
+  },
+  "cost": {
+    "note": "Wall-clock hours to train one cartridge, one GPU per cartridge. Ranges are measured endpoints; the H100 paper-length row is projected from the measured 28 seconds per update.",
+    "rows": [
+      {
+        "label": "A100 40GB · Qwen3-8B · paper length, 80 epochs (800 to 1,130 updates of 128)",
+        "low": 16.6,
+        "high": 23.5,
+        "basis": "measured 74.7 s per update"
+      },
+      {
+        "label": "H100 80GB · Qwen3-8B · paper length, 80 epochs",
+        "low": 6.2,
+        "high": 8.8,
+        "basis": "projected from 28 s per update"
+      },
+      {
+        "label": "A100 40GB · Qwen3-8B · 240 updates of 128 sequences",
+        "low": 5.0,
+        "high": 5.0,
+        "basis": "measured 74.7 s per update"
+      },
+      {
+        "label": "H100 80GB · Qwen3-8B · 240 updates of 128 sequences",
+        "low": 1.9,
+        "high": 1.9,
+        "basis": "measured, 112 minutes"
+      },
+      {
+        "label": "H100 80GB · Qwen3-8B · 240 updates of 40 packs of 8,192 tokens",
+        "low": 2.2,
+        "high": 2.2,
+        "basis": "measured, 130 minutes"
+      },
+      {
+        "label": "H100 80GB · Qwen3-14B · 1,440 updates of 32 sequences",
+        "low": 4.1,
+        "high": 4.2,
+        "basis": "measured 10.3 to 10.6 s per update"
+      },
+      {
+        "label": "H200 141GB · Seed-OSS-36B · same recipe",
+        "low": 8.8,
+        "high": 9.0,
+        "basis": "measured 22.0 to 22.4 s per update"
+      }
+    ]
+  },
+  "optimizer": {
+    "note": "AdamW against SOAP on a Qwen3-0.6B cartridge, patient 02, 300 matched steps, identical start and data order, one A100.",
+    "adamw_step_share": 0.0004,
+    "soap_step_share": 0.0108,
+    "soap_wall_penalty": 0.004,
+    "soap_loss_at_matched_steps": "worse"
+  }
+}
+</script>
+    </main>
+    <footer class="site-footer page-width">
+      <a href="index.html">knlp research</a>
+      <p>Results through December 7, 2026 · Page written December 15, 2026</p>
+    </footer>
+  </body>
+</html>

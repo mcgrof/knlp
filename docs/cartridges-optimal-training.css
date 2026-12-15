@@ -1,0 +1,129 @@
+:root {
+  --s1: #3987e5;
+  --s2: #d95926;
+  --s3: #199e70;
+  --s4: #c98500;
+  --s5: #d55181;
+}
+@media print {
+  :root {
+    --s1: #2a78d6;
+    --s2: #eb6834;
+    --s3: #1baf7a;
+    --s4: #eda100;
+    --s5: #e87ba4;
+  }
+}
+.hero-copy strong {
+  color: var(--ink);
+}
+.fig-card {
+  margin: 30px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 22px 22px 14px;
+  background: var(--surface);
+}
+.fig-card figcaption {
+  margin-bottom: 10px;
+}
+.fig-card figcaption strong {
+  display: block;
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+.fig-card figcaption span {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.fig {
+  display: block;
+  font-family: inherit;
+}
+.fig-card .note {
+  margin-top: 12px;
+}
+.prose {
+  max-width: 860px;
+  display: grid;
+  gap: 16px;
+  color: #c6cfdd;
+}
+.prose strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.prose + .fig-card,
+.prose + .table-scroll,
+.fig-card + .prose,
+.table-scroll + .prose {
+  margin-top: 28px;
+}
+.finding-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 18px;
+  margin-top: 28px;
+}
+.finding-grid article {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px 22px;
+}
+.finding-grid strong {
+  display: block;
+  font-size: 1.6rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--mint);
+}
+.finding-grid span {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+.equation {
+  font-family: "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 0.95rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 18px;
+  color: var(--ink);
+}
+.table-scroll table {
+  min-width: 640px;
+}
+tbody th {
+  text-align: left;
+  color: var(--ink);
+}
+.ref-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 16px;
+  max-width: 900px;
+}
+.ref-list li {
+  border-left: 2px solid var(--line);
+  padding-left: 18px;
+  color: #c6cfdd;
+  font-size: 0.95rem;
+}
+.ref-list li strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.ref-list li a {
+  color: var(--mint);
+}
+@media (max-width: 700px) {
+  .fig-card {
+    padding: 14px 10px 8px;
+  }
+}

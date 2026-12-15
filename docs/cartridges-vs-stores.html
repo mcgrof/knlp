@@ -22,7 +22,7 @@
       >
       <nav aria-label="On this page">
         <a href="#comparison">Methods</a><a href="#chart">Results</a
-        ><a href="#compute">Build cost</a><a href="#evidence">Sources</a>
+        ><a href="#compute">Build cost</a><a href="#readers">Readers</a><a href="#evidence">Sources</a>
       </nav>
     </header>
     <main id="main" class="page-width">
@@ -1186,6 +1186,201 @@
           </div>
         </details>
       </section>
+      <section class="section" id="readers" aria-labelledby="readers-title">
+        <div class="section-heading">
+          <p class="eyebrow">Scaling across readers</p>
+          <h2 id="readers-title">Four readers, eight to thirty-six billion parameters.</h2>
+          <p>
+            The same four records, the same questions and the same store
+            recipe were run on four readers. Three have a trained cartridge
+            to compare against. The chart puts every store on one axis, the
+            store's budget as a multiple of the cartridge's 16-bit bytes, so
+            the readers can be read side by side. On gpt-oss-20b the
+            reference is a cartridge-sized 17 MB budget, because no
+            cartridge was trained for it.
+          </p>
+        </div>
+        <figure class="fig-card" aria-labelledby="readers-t">
+          <figcaption>
+            <strong>KVzip+ store accuracy against budget, four readers</strong>
+            <span>
+              Mean accuracy over the four records. Lines are the selected
+              store at each budget. Hollow squares are the trained cartridges,
+              coded at 0.385 and 16-bit at 1.0. Short dashes at the right edge
+              are each reader's whole-record accuracy.
+            </span>
+          </figcaption>
+          <!-- fig:readers -->
+<svg viewBox="0 0 900 460" width="100%" height="auto" role="img" aria-labelledby="readers-t readers-d" class="fig">
+<title id="readers-t">Store accuracy against budget on four readers</title>
+<desc id="readers-d">Line chart on a log budget axis. The two Qwen readers reach their whole-record accuracy by 0.77 times the cartridge's bytes; Seed-OSS-36B does the same at 0.77 after a steep rise from 0.385. gpt-oss-20b stays near its no-record level up to 1 times the bytes and only approaches the whole record at 4 times. Hollow squares mark the trained cartridges where one exists.</desc>
+<line x1="78" y1="390.0" x2="790" y2="390.0" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="394.0" text-anchor="end" fill="var(--muted)" font-size="12" >30%</text>
+<line x1="78" y1="338.4" x2="790" y2="338.4" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="342.4" text-anchor="end" fill="var(--muted)" font-size="12" >40%</text>
+<line x1="78" y1="286.8" x2="790" y2="286.8" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="290.8" text-anchor="end" fill="var(--muted)" font-size="12" >50%</text>
+<line x1="78" y1="235.2" x2="790" y2="235.2" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="239.2" text-anchor="end" fill="var(--muted)" font-size="12" >60%</text>
+<line x1="78" y1="183.5" x2="790" y2="183.5" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="187.5" text-anchor="end" fill="var(--muted)" font-size="12" >70%</text>
+<line x1="78" y1="131.9" x2="790" y2="131.9" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="135.9" text-anchor="end" fill="var(--muted)" font-size="12" >80%</text>
+<line x1="78" y1="80.3" x2="790" y2="80.3" stroke="var(--line)" stroke-width="1"/>
+<text x="68.0" y="84.3" text-anchor="end" fill="var(--muted)" font-size="12" >90%</text>
+<line x1="129.5" y1="390" x2="129.5" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="129.5" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.2×</text>
+<line x1="246.8" y1="390" x2="246.8" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="246.8" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.385×</text>
+<line x1="293.6" y1="390" x2="293.6" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="293.6" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.5×</text>
+<line x1="370.9" y1="390" x2="370.9" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="370.9" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.77×</text>
+<line x1="417.7" y1="390" x2="417.7" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="417.7" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >1×</text>
+<line x1="541.8" y1="390" x2="541.8" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="541.8" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >2×</text>
+<line x1="665.9" y1="390" x2="665.9" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="665.9" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >4×</text>
+<line x1="738.5" y1="390" x2="738.5" y2="396" stroke="var(--line)" stroke-width="1"/>
+<text x="738.5" y="412.0" text-anchor="middle" fill="var(--muted)" font-size="12" >6×</text>
+<text x="434.0" y="446.0" text-anchor="middle" fill="var(--muted)" font-size="13" >Store budget as a multiple of the cartridge's 16-bit bytes (log)</text>
+<text x="16" y="230.0" text-anchor="middle" fill="var(--muted)" font-size="13" transform="rotate(-90 16 230.0)">Answer accuracy, four records</text>
+<polyline points="246.8,188.9 293.6,156.7 370.9,122.3" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="246.8" cy="188.9" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Qwen3-8B, KVzip+ store at 0.385× the cartridge bytes: 69.0%</title></circle>
+<circle cx="293.6" cy="156.7" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Qwen3-8B, KVzip+ store at 0.5× the cartridge bytes: 75.2%</title></circle>
+<circle cx="370.9" cy="122.3" r="4.5" fill="var(--s1)" stroke="var(--surface)" stroke-width="2"><title>Qwen3-8B, KVzip+ store at 0.77× the cartridge bytes: 81.9%</title></circle>
+<rect x="240.8" y="172.2" width="12" height="12" rx="2" fill="var(--surface)" stroke="var(--s1)" stroke-width="2.5"><title>Qwen3-8B, trained cartridge at 0.385×: 71.0%</title></rect>
+<rect x="411.7" y="167.8" width="12" height="12" rx="2" fill="var(--surface)" stroke="var(--s1)" stroke-width="2.5"><title>Qwen3-8B, trained cartridge at 1×: 71.9%</title></rect>
+<line x1="750" y1="93.2" x2="790" y2="93.2" stroke="var(--s1)" stroke-width="3" stroke-dasharray="3 3"><title>Qwen3-8B, whole record: 87.5%</title></line>
+<polyline points="129.5,286.8 246.8,131.9 293.6,105.0 370.9,95.4 417.7,92.1" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="129.5" cy="286.8" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Qwen3-14B, KVzip+ store at 0.2× the cartridge bytes: 50.0%</title></circle>
+<circle cx="246.8" cy="131.9" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Qwen3-14B, KVzip+ store at 0.385× the cartridge bytes: 80.0%</title></circle>
+<circle cx="293.6" cy="105.0" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Qwen3-14B, KVzip+ store at 0.5× the cartridge bytes: 85.2%</title></circle>
+<circle cx="370.9" cy="95.4" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Qwen3-14B, KVzip+ store at 0.77× the cartridge bytes: 87.1%</title></circle>
+<circle cx="417.7" cy="92.1" r="4.5" fill="var(--s2)" stroke="var(--surface)" stroke-width="2"><title>Qwen3-14B, KVzip+ store at 1× the cartridge bytes: 87.7%</title></circle>
+<rect x="240.8" y="157.1" width="12" height="12" rx="2" fill="var(--surface)" stroke="var(--s2)" stroke-width="2.5"><title>Qwen3-14B, trained cartridge at 0.385×: 74.0%</title></rect>
+<rect x="411.7" y="150.7" width="12" height="12" rx="2" fill="var(--surface)" stroke="var(--s2)" stroke-width="2.5"><title>Qwen3-14B, trained cartridge at 1×: 75.2%</title></rect>
+<line x1="750" y1="94.3" x2="790" y2="94.3" stroke="var(--s2)" stroke-width="3" stroke-dasharray="3 3"><title>Qwen3-14B, whole record: 87.3%</title></line>
+<polyline points="246.8,350.3 370.9,366.3 417.7,337.4 541.8,174.8 665.9,130.9 738.5,140.7" fill="none" stroke="var(--s3)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="246.8" cy="350.3" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>gpt-oss-20b, KVzip+ store at 0.385× the cartridge bytes: 37.7%</title></circle>
+<circle cx="370.9" cy="366.3" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>gpt-oss-20b, KVzip+ store at 0.77× the cartridge bytes: 34.6%</title></circle>
+<circle cx="417.7" cy="337.4" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>gpt-oss-20b, KVzip+ store at 1× the cartridge bytes: 40.2%</title></circle>
+<circle cx="541.8" cy="174.8" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>gpt-oss-20b, KVzip+ store at 2× the cartridge bytes: 71.7%</title></circle>
+<circle cx="665.9" cy="130.9" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>gpt-oss-20b, KVzip+ store at 4× the cartridge bytes: 80.2%</title></circle>
+<circle cx="738.5" cy="140.7" r="4.5" fill="var(--s3)" stroke="var(--surface)" stroke-width="2"><title>gpt-oss-20b, KVzip+ store at 6× the cartridge bytes: 78.3%</title></circle>
+<line x1="750" y1="117.0" x2="790" y2="117.0" stroke="var(--s3)" stroke-width="3" stroke-dasharray="3 3"><title>gpt-oss-20b, whole record: 82.9%</title></line>
+<polyline points="246.8,257.9 293.6,139.7 370.9,97.4" fill="none" stroke="var(--s4)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="246.8" cy="257.9" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>Seed-OSS-36B, KVzip+ store at 0.385× the cartridge bytes: 55.6%</title></circle>
+<circle cx="293.6" cy="139.7" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>Seed-OSS-36B, KVzip+ store at 0.5× the cartridge bytes: 78.5%</title></circle>
+<circle cx="370.9" cy="97.4" r="4.5" fill="var(--s4)" stroke="var(--surface)" stroke-width="2"><title>Seed-OSS-36B, KVzip+ store at 0.77× the cartridge bytes: 86.7%</title></circle>
+<rect x="240.8" y="149.7" width="12" height="12" rx="2" fill="var(--surface)" stroke="var(--s4)" stroke-width="2.5"><title>Seed-OSS-36B, trained cartridge at 0.385×: 75.4%</title></rect>
+<rect x="411.7" y="141.9" width="12" height="12" rx="2" fill="var(--surface)" stroke="var(--s4)" stroke-width="2.5"><title>Seed-OSS-36B, trained cartridge at 1×: 76.9%</title></rect>
+<line x1="750" y1="101.0" x2="790" y2="101.0" stroke="var(--s4)" stroke-width="3" stroke-dasharray="3 3"><title>Seed-OSS-36B, whole record: 86.0%</title></line>
+<text x="796.0" y="121.0" text-anchor="start" fill="var(--ink)" font-size="10" >82.9% gpt-oss-20b</text>
+<text x="796.0" y="105.0" text-anchor="start" fill="var(--ink)" font-size="10" >86.0% Seed-OSS-36B</text>
+<text x="796.0" y="92.0" text-anchor="start" fill="var(--ink)" font-size="10" >87.3% Qwen3-14B</text>
+<text x="796.0" y="79.0" text-anchor="start" fill="var(--ink)" font-size="10" >87.5% Qwen3-8B</text>
+<line x1="86" y1="18" x2="104" y2="18" stroke="var(--s1)" stroke-width="3"/>
+<text x="110.0" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >Qwen3-8B</text>
+<line x1="169.2" y1="18" x2="187.2" y2="18" stroke="var(--s2)" stroke-width="3"/>
+<text x="193.2" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >Qwen3-14B</text>
+<line x1="258.79999999999995" y1="18" x2="276.79999999999995" y2="18" stroke="var(--s3)" stroke-width="3"/>
+<text x="282.8" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >gpt-oss-20b</text>
+<line x1="361.19999999999993" y1="18" x2="379.19999999999993" y2="18" stroke="var(--s4)" stroke-width="3"/>
+<text x="385.2" y="22.0" text-anchor="start" fill="var(--ink)" font-size="12" >Seed-OSS-36B</text>
+<line x1="86" y1="36" x2="104" y2="36" stroke="var(--muted)" stroke-width="3"/>
+<text x="110.0" y="40.0" text-anchor="start" fill="var(--ink)" font-size="12" >squares: trained cartridges; dashes at right: whole record</text>
+</svg>
+<!-- /fig:readers -->
+        </figure>
+        <div class="table-scroll" role="region" tabindex="0" aria-label="Scaling across readers">
+          <table>
+            <caption>Per-reader sizes, build work and the budget at which the store first matches the trained cartridge. Bytes are for patient 01.</caption>
+            <thead>
+              <tr>
+                <th scope="col">Reader</th>
+                <th scope="col">Whole record, 16-bit cache</th>
+                <th scope="col">Cartridge, 16-bit and coded</th>
+                <th scope="col">Store build per record</th>
+                <th scope="col">Cartridge build per record</th>
+                <th scope="col">Store matches cartridge at</th>
+                <th scope="col">Store matches whole record at</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Qwen3-8B</th>
+                <td>not recorded</td>
+                <td>90.7 MB · 35.0 MB</td>
+                <td>one prefill and one repeat pass</td>
+                <td>about 2 GPU-hours on an H100 (240 updates)</td>
+                <td>0.385× (tie), leads from 0.77×</td>
+                <td>not reached by 0.77× (81.9% against 87.5%)</td>
+              </tr>
+              <tr>
+                <th scope="row">Qwen3-14B</th>
+                <td>2,010 MB</td>
+                <td>100.8 MB · 38.8 MB</td>
+                <td>22 to 35 GPU-seconds on an H100</td>
+                <td>4.8 to 5.1 GPU-hours on an H100</td>
+                <td>0.385× (tie), leads from 0.5×</td>
+                <td>0.77× (77 MB, 26 times smaller)</td>
+              </tr>
+              <tr>
+                <th scope="row">gpt-oss-20b</th>
+                <td>290 MB of useful cache (574 MB with the sliding windows)</td>
+                <td>no cartridge; 17 MB reference</td>
+                <td>31 to 34 GPU-seconds on an H100</td>
+                <td>not trained</td>
+                <td>no cartridge</td>
+                <td>4× (77 MB, 3.8 times smaller)</td>
+              </tr>
+              <tr>
+                <th scope="row">Seed-OSS-36B</th>
+                <td>3,224 MB</td>
+                <td>151.7 MB · 58.5 MB</td>
+                <td>46 to 78 GPU-seconds on an H200</td>
+                <td>10.2 to 10.6 GPU-hours on an H200</td>
+                <td>between 0.385× and 0.5× against KVzip+; the repeat-pass store ties at 0.385×</td>
+                <td>0.77× (124 MB, 26 times smaller)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="prose readers-prose">
+          <p>
+            <strong>On the three dense readers the store saturates by 0.77
+            times the cartridge's bytes</strong>, at 26 times less memory than
+            the whole record on 14B and 36B, after costing seconds instead of
+            hours. The crossing moves with the reader: at the coded
+            cartridge's bytes the store ties on Qwen3-8B and Qwen3-14B and
+            loses on Seed-OSS-36B, where it needs 0.5 times the bytes. The
+            cartridge's one win is on the largest reader and holds against
+            the KVzip+ scorer only; the plain repeat-pass store of the same
+            size, built in 46 seconds, ties it.
+          </p>
+          <p>
+            <strong>gpt-oss-20b is the exception, and it is a structural
+            one.</strong> Half of its layers attend through a sliding window,
+            so most of the record's cache is never read at answer time and a
+            cartridge-sized selection keeps too little of what is. Its store
+            reads like no record up to one times the reference budget and
+            only approaches the whole record at four times, 77 MB of a
+            290 MB useful cache. That is a saving of 3.8 times against 26 on
+            Qwen3-14B. Whether a trained cartridge does better on this reader
+            is open; no trainer port exists for it.
+          </p>
+          <p>
+            Build work scales with the reader as expected: a store costs 22
+            to 78 GPU-seconds per record from 14B to 36B, a cartridge 4.8 to
+            10.6 GPU-hours, about 500 to 800 times more. How that training
+            cost was brought down, and why the recipe uses a batch of 32
+            instead of the paper's 128, is on the
+            <a href="cartridges-optimal-training.html">compute-optimal training page</a>.
+          </p>
+        </div>
+      </section>
       <section class="section" id="method" aria-labelledby="method-title">
         <div class="section-heading">
           <p class="eyebrow">Scope and method</p>
@@ -1351,7 +1546,7 @@
       <a href="index.html">knlp research</a>
       <p>
         Presentation reviewed December 7, 2026 · Seed-OSS-36B added December
-        8, 2026 · Experiment scope shown with results
+        8, 2026 · Cross-reader section added December 15, 2026 · Experiment scope shown with results
       </p>
     </footer>
     <script id="comparison-records" type="application/json">

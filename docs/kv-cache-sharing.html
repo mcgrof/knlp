@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>KV-cache sharing: which ideas survive a retest?</title>
-<meta name="description" content="Retests of cross-model KV-cache reuse, including Swarm Telepathy, and a separate test of factual-state transfer with Plato’s Key.">
+<meta name="description" content="Retests of cross-model KV-cache reuse, including Swarm Telepathy, a separate test of factual-state transfer with Plato’s Key, and a test of the same rotation on whole attention caches for six model pairs.">
 <link rel="canonical" href="https://knlp.io/kv-cache-sharing.html">
 <style>
 :root{
@@ -37,7 +37,7 @@ section{padding:54px 0;border-top:1px solid var(--line)}.sub{color:var(--muted);
 </head>
 <body>
 <header><nav aria-label="Page navigation">
-<a class="logo" href="./">knlp</a><span class="spacer"></span><a href="#efforts">the ideas</a><a href="#evidence">results</a><a href="#rarecache">RaReCache</a><a href="#mot">MoT</a><a href="#swat">Swarm Telepathy</a><a href="#platos-key">Plato’s Key</a><a href="#next">next questions</a><a href="#reproduce">try the code</a>
+<a class="logo" href="./">knlp</a><span class="spacer"></span><a href="#efforts">the ideas</a><a href="#evidence">results</a><a href="#rarecache">RaReCache</a><a href="#mot">MoT</a><a href="#swat">Swarm Telepathy</a><a href="#platos-key">Plato’s Key</a><a href="#platos-cache">cache rotation</a><a href="#next">next questions</a><a href="#reproduce">try the code</a>
 </nav></header>
 <main>
 <div class="hero">
@@ -175,6 +175,140 @@ section{padding:54px 0;border-top:1px solid var(--line)}.sub{color:var(--muted);
 </tbody></table></div>
 <p>Of 21,595 unique CounterFact prompts screened, 1,331 were answered exactly by both base models. That left 820 training facts, 110 validation pairs and 87 held-out pairs. Compared with a shuffled fit, the rotation added 13.8 percentage points forward and 18.4 points in reverse. The paired 95% intervals were +5.7 to +23.0 and +9.2 to +27.6 points. The receiver’s own subject state remained the stronger control in both directions.</p>
 <p>Choosing layers by neighbor overlap landed within one successful swap of choosing them by validation transfer accuracy in both directions. The differences are unresolved on this sample. The authors observed a substantial loss from neighbor-based selection on their fact set and depth grid. The different fact sets, models and choices of layers matter when testing whether geometry predicts a functional swap.</p>
+</section>
+
+<section id="platos-cache">
+<h2>Can the same rotation carry a whole attention cache?</h2>
+<p class="sub">Plato’s Key moves one hidden state at one token. A serving system needs the whole prefix cache, every key and value of every layer. We fitted the same centered rotation and scale per layer on 32,768 paired rows and applied it to a sender’s entire cache for six directed pairs of base models, then let the recipient decode from it. The question was whether the map preserves enough for exact record lookup, with registered margins of 0.10 nats per token of excess loss. <strong>All six directions miss.</strong></p>
+<div class="table-wrap" style="padding:18px 18px 8px">
+<!-- fig:platos-cache -->
+<svg viewBox="0 0 900 668" width="100%" height="auto" role="img" aria-labelledby="platos-cache-t platos-cache-d" class="fig">
+<title id="platos-cache-t">A rotation does not carry an attention cache between models</title>
+<desc id="platos-cache-d">Dot plot of the excess next-token loss of a translated attention cache for six directed model pairs at two prefix lengths, with paired bootstrap intervals. Every value is above the registered margin of 0.10 nats per token; the smallest is 0.149 for Llama 8B to 3B. Record lookups with the translated cache are 0 to 22 of 256 against 238 to 256 for the native cache.</desc>
+<line x1="200.0" y1="70" x2="200.0" y2="598" stroke="var(--line)" stroke-width="1"/>
+<text x="200.0" y="620.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0</text>
+<line x1="292.2" y1="70" x2="292.2" y2="598" stroke="var(--line)" stroke-width="1"/>
+<text x="292.2" y="620.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0.5</text>
+<line x1="384.4" y1="70" x2="384.4" y2="598" stroke="var(--line)" stroke-width="1"/>
+<text x="384.4" y="620.0" text-anchor="middle" fill="var(--muted)" font-size="12" >1</text>
+<line x1="476.6" y1="70" x2="476.6" y2="598" stroke="var(--line)" stroke-width="1"/>
+<text x="476.6" y="620.0" text-anchor="middle" fill="var(--muted)" font-size="12" >1.5</text>
+<line x1="568.8" y1="70" x2="568.8" y2="598" stroke="var(--line)" stroke-width="1"/>
+<text x="568.8" y="620.0" text-anchor="middle" fill="var(--muted)" font-size="12" >2</text>
+<line x1="660.9" y1="70" x2="660.9" y2="598" stroke="var(--line)" stroke-width="1"/>
+<text x="660.9" y="620.0" text-anchor="middle" fill="var(--muted)" font-size="12" >2.5</text>
+<line x1="753.1" y1="70" x2="753.1" y2="598" stroke="var(--line)" stroke-width="1"/>
+<text x="753.1" y="620.0" text-anchor="middle" fill="var(--muted)" font-size="12" >3</text>
+<text x="495.0" y="654.0" text-anchor="middle" fill="var(--muted)" font-size="13" >Excess loss of the translated cache, nats per token (lower is better)</text>
+<line x1="218.4" y1="62" x2="218.4" y2="598" stroke="var(--text)" stroke-width="1" stroke-dasharray="4 4" opacity="0.7"/>
+<text x="223.4" y="58.0" text-anchor="start" fill="var(--text)" font-size="11" >registered margin 0.1</text>
+<text x="190.0" y="90.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Qwen2.5-7B → 1.5B</text>
+<text x="190.0" y="105.0" text-anchor="end" fill="var(--muted)" font-size="11" >512 tokens · native 253/256</text>
+<line x1="700.6" y1="85.0" x2="728.0" y2="85.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="713.9" cy="85.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-7B → 1.5B at 512 tokens, rotation: excess loss 2.787 [2.715, 2.864], retrieval 0/256</title></circle>
+<line x1="654.1" y1="99.0" x2="685.8" y2="99.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="669.8" cy="99.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-7B → 1.5B at 512 tokens, ridge map: excess loss 2.548 [2.463, 2.635], retrieval 1/256</title></circle>
+<text x="738.0" y="96.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 0 · 1 of 256</text>
+<text x="190.0" y="134.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Qwen2.5-7B → 1.5B</text>
+<text x="190.0" y="149.0" text-anchor="end" fill="var(--muted)" font-size="11" >2,048 tokens · native 238/256</text>
+<line x1="704.5" y1="129.0" x2="733.6" y2="129.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="719.0" cy="129.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-7B → 1.5B at 2,048 tokens, rotation: excess loss 2.815 [2.736, 2.894], retrieval 0/256</title></circle>
+<line x1="626.1" y1="143.0" x2="658.2" y2="143.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="641.8" cy="143.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-7B → 1.5B at 2,048 tokens, ridge map: excess loss 2.396 [2.311, 2.485], retrieval 0/256</title></circle>
+<text x="743.6" y="140.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 0 · 0 of 256</text>
+<text x="190.0" y="178.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Qwen2.5-1.5B → 7B</text>
+<text x="190.0" y="193.0" text-anchor="end" fill="var(--muted)" font-size="11" >512 tokens · native 256/256</text>
+<line x1="445.6" y1="173.0" x2="462.9" y2="173.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="454.3" cy="173.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-1.5B → 7B at 512 tokens, rotation: excess loss 1.379 [1.332, 1.426], retrieval 3/256</title></circle>
+<line x1="441.7" y1="187.0" x2="465.7" y2="187.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="453.7" cy="187.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-1.5B → 7B at 512 tokens, ridge map: excess loss 1.376 [1.311, 1.441], retrieval 0/256</title></circle>
+<text x="475.7" y="184.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 3 · 0 of 256</text>
+<text x="190.0" y="222.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Qwen2.5-1.5B → 7B</text>
+<text x="190.0" y="237.0" text-anchor="end" fill="var(--muted)" font-size="11" >2,048 tokens · native 254/256</text>
+<line x1="449.8" y1="217.0" x2="468.8" y2="217.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="459.6" cy="217.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-1.5B → 7B at 2,048 tokens, rotation: excess loss 1.408 [1.355, 1.458], retrieval 0/256</title></circle>
+<line x1="449.8" y1="231.0" x2="475.8" y2="231.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="462.7" cy="231.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-1.5B → 7B at 2,048 tokens, ridge map: excess loss 1.425 [1.355, 1.496], retrieval 0/256</title></circle>
+<text x="485.8" y="228.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 0 · 0 of 256</text>
+<text x="190.0" y="266.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Llama-3.1-8B → 3.2-3B</text>
+<text x="190.0" y="281.0" text-anchor="end" fill="var(--muted)" font-size="11" >512 tokens · native 256/256</text>
+<line x1="224.3" y1="261.0" x2="230.8" y2="261.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="227.5" cy="261.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.1-8B → 3.2-3B at 512 tokens, rotation: excess loss 0.149 [0.132, 0.167], retrieval 22/256</title></circle>
+<line x1="222.1" y1="275.0" x2="228.2" y2="275.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="225.1" cy="275.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.1-8B → 3.2-3B at 512 tokens, ridge map: excess loss 0.136 [0.120, 0.153], retrieval 30/256</title></circle>
+<text x="240.8" y="272.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 22 · 30 of 256</text>
+<text x="190.0" y="310.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Llama-3.1-8B → 3.2-3B</text>
+<text x="190.0" y="325.0" text-anchor="end" fill="var(--muted)" font-size="11" >2,048 tokens · native 256/256</text>
+<line x1="238.0" y1="305.0" x2="245.7" y2="305.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="241.7" cy="305.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.1-8B → 3.2-3B at 2,048 tokens, rotation: excess loss 0.226 [0.206, 0.248], retrieval 3/256</title></circle>
+<line x1="232.6" y1="319.0" x2="239.3" y2="319.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="236.0" cy="319.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.1-8B → 3.2-3B at 2,048 tokens, ridge map: excess loss 0.195 [0.177, 0.213], retrieval 5/256</title></circle>
+<text x="255.7" y="316.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 3 · 5 of 256</text>
+<text x="190.0" y="354.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Llama-3.2-3B → 3.1-8B</text>
+<text x="190.0" y="369.0" text-anchor="end" fill="var(--muted)" font-size="11" >512 tokens · native 256/256</text>
+<line x1="235.6" y1="349.0" x2="245.7" y2="349.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="240.4" cy="349.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.2-3B → 3.1-8B at 512 tokens, rotation: excess loss 0.219 [0.193, 0.248], retrieval 1/256</title></circle>
+<line x1="231.7" y1="363.0" x2="241.7" y2="363.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="236.5" cy="363.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.2-3B → 3.1-8B at 512 tokens, ridge map: excess loss 0.198 [0.172, 0.226], retrieval 19/256</title></circle>
+<text x="255.7" y="360.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 1 · 19 of 256</text>
+<text x="190.0" y="398.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Llama-3.2-3B → 3.1-8B</text>
+<text x="190.0" y="413.0" text-anchor="end" fill="var(--muted)" font-size="11" >2,048 tokens · native 255/256</text>
+<line x1="243.5" y1="393.0" x2="253.5" y2="393.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="248.3" cy="393.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.2-3B → 3.1-8B at 2,048 tokens, rotation: excess loss 0.262 [0.236, 0.290], retrieval 0/256</title></circle>
+<line x1="240.0" y1="407.0" x2="250.0" y2="407.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="244.8" cy="407.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.2-3B → 3.1-8B at 2,048 tokens, ridge map: excess loss 0.243 [0.217, 0.271], retrieval 0/256</title></circle>
+<text x="263.5" y="404.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 0 · 0 of 256</text>
+<text x="190.0" y="442.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Qwen2.5-7B → Llama-3.1-8B</text>
+<text x="190.0" y="457.0" text-anchor="end" fill="var(--muted)" font-size="11" >512 tokens · native 256/256</text>
+<line x1="281.7" y1="437.0" x2="294.4" y2="437.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="287.9" cy="437.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-7B → Llama-3.1-8B at 512 tokens, rotation: excess loss 0.477 [0.443, 0.512], retrieval 0/256</title></circle>
+<line x1="290.9" y1="451.0" x2="303.6" y2="451.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="297.0" cy="451.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-7B → Llama-3.1-8B at 512 tokens, ridge map: excess loss 0.526 [0.493, 0.562], retrieval 0/256</title></circle>
+<text x="313.6" y="448.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 0 · 0 of 256</text>
+<text x="190.0" y="486.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Qwen2.5-7B → Llama-3.1-8B</text>
+<text x="190.0" y="501.0" text-anchor="end" fill="var(--muted)" font-size="11" >2,048 tokens · native 255/256</text>
+<line x1="304.4" y1="481.0" x2="318.4" y2="481.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="311.4" cy="481.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-7B → Llama-3.1-8B at 2,048 tokens, rotation: excess loss 0.604 [0.566, 0.642], retrieval 0/256</title></circle>
+<line x1="311.7" y1="495.0" x2="325.7" y2="495.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="318.7" cy="495.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Qwen2.5-7B → Llama-3.1-8B at 2,048 tokens, ridge map: excess loss 0.644 [0.606, 0.682], retrieval 0/256</title></circle>
+<text x="335.7" y="492.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 0 · 0 of 256</text>
+<text x="190.0" y="530.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Llama-3.1-8B → Qwen2.5-7B</text>
+<text x="190.0" y="545.0" text-anchor="end" fill="var(--muted)" font-size="11" >512 tokens · native 256/256</text>
+<line x1="408.9" y1="525.0" x2="429.0" y2="525.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="419.0" cy="525.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.1-8B → Qwen2.5-7B at 512 tokens, rotation: excess loss 1.188 [1.133, 1.242], retrieval 0/256</title></circle>
+<line x1="388.1" y1="539.0" x2="409.4" y2="539.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="398.9" cy="539.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.1-8B → Qwen2.5-7B at 512 tokens, ridge map: excess loss 1.079 [1.020, 1.136], retrieval 0/256</title></circle>
+<text x="439.0" y="536.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 0 · 0 of 256</text>
+<text x="190.0" y="574.0" text-anchor="end" fill="var(--text)" font-size="12" font-weight="600" >Llama-3.1-8B → Qwen2.5-7B</text>
+<text x="190.0" y="589.0" text-anchor="end" fill="var(--muted)" font-size="11" >2,048 tokens · native 254/256</text>
+<line x1="417.7" y1="569.0" x2="438.4" y2="569.0" stroke="var(--blue)" stroke-width="2" opacity="0.8"/>
+<circle cx="428.1" cy="569.0" r="4.5" fill="var(--blue)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.1-8B → Qwen2.5-7B at 2,048 tokens, rotation: excess loss 1.237 [1.181, 1.293], retrieval 0/256</title></circle>
+<line x1="401.2" y1="583.0" x2="422.4" y2="583.0" stroke="var(--mot)" stroke-width="2" opacity="0.8"/>
+<circle cx="411.8" cy="583.0" r="4.5" fill="var(--mot)" stroke="var(--card2)" stroke-width="2"><title>Llama-3.1-8B → Qwen2.5-7B at 2,048 tokens, ridge map: excess loss 1.149 [1.091, 1.206], retrieval 0/256</title></circle>
+<text x="448.4" y="580.0" text-anchor="start" fill="var(--text)" font-size="11" >lookup 0 · 0 of 256</text>
+<line x1="86" y1="30" x2="104" y2="30" stroke="var(--blue)" stroke-width="3"/>
+<text x="110.0" y="34.0" text-anchor="start" fill="var(--text)" font-size="12" >centered rotation and scale (Plato's Key)</text>
+<line x1="380.40000000000003" y1="30" x2="398.40000000000003" y2="30" stroke="var(--mot)" stroke-width="3"/>
+<text x="404.4" y="34.0" text-anchor="start" fill="var(--text)" font-size="12" >ridge map, development-selected</text>
+</svg>
+<!-- /fig:platos-cache -->
+</div>
+<div class="grid3" style="margin-top:18px">
+<div class="card rule warn"><strong>Lookup fails everywhere</strong><p>With the native cache the recipient retrieves 238 to 256 of 256 locked records. With the translated cache it retrieves 0 to 3 in ten of twelve cells; the best cell is Llama 8B to 3B at 512 tokens with 22 of 256, and that falls to 3 at 2,048 tokens. All shuffled maps retrieve 0.</p></div>
+<div class="card rule info"><strong>Some next-token information survives</strong><p>Every translated cache beats its shuffled control on natural text; the shuffled maps cost 4.4 to 5.5 nats per token on the Qwen pair against 2.8 for the fitted rotation. The smallest excess loss is 0.149 nats per token, still above the 0.10 margin. A ridge map chosen on development data is not consistently better.</p></div>
+<div class="card rule good"><strong>Direction matters more than geometry</strong><p>Qwen 1.5B to 7B halves the excess loss of 7B to 1.5B, yet the two directions share the same neighbor-overlap statistic. Which tensor hurts more also flips: replacing keys alone costs more than values on Qwen 7B to 1.5B and less on Qwen to Llama. Mapping quality depends on which model consumes the cache.</p></div>
+</div>
+<div class="table-wrap" style="margin-top:18px"><table>
+<caption>Native geometry of each pair, median over the fixed-depth layers on the first 2,048 paired rows. mKNN is shared ten-neighbor membership; CKA compares pairwise geometry after centering. The Llama pair has the most shared geometry and the smallest loss, but both Llama models share eight key-value heads and a pruning lineage, so the comparison cannot isolate geometry.</caption>
+<thead><tr><th>Pair</th><th>K mKNN</th><th>V mKNN</th><th>K CKA</th><th>V CKA</th><th>Smallest rotation excess loss</th></tr></thead>
+<tbody>
+<tr><th scope="row">Qwen2.5-7B ↔ 1.5B</th><td>0.474</td><td>0.433</td><td>0.786</td><td>0.596</td><td>1.379 nats per token</td></tr>
+<tr><th scope="row">Llama-3.1-8B ↔ 3.2-3B</th><td>0.646</td><td>0.595</td><td>0.909</td><td>0.786</td><td>0.149</td></tr>
+<tr><th scope="row">Qwen2.5-7B → Llama-3.1-8B</th><td>0.443</td><td>0.372</td><td>0.748</td><td>0.561</td><td>0.477</td></tr>
+<tr><th scope="row">Llama-3.1-8B → Qwen2.5-7B</th><td>0.422</td><td>0.358</td><td>0.733</td><td>0.531</td><td>1.188</td></tr>
+</tbody></table></div>
+<p>Two mechanics findings came with the result. Fitting the rotation on keys after the rotary position encoding matched the pre-encoding fit inside the training positions and broke beyond them: 3.767 against 2.637 nats per token on a fresh suffix past position 2,000, so a portable content-key recipe should apply the recipient’s own rotary encoding. And the map is cheap: capture took 10 seconds, the fit 5 seconds, and translating a resident cache 8 to 9 milliseconds against 14 to 19 milliseconds for the recipient’s native prefix at 512 and 2,048 tokens on one GPU. Cost was never the problem; fidelity is. A float32 pilot showed that precision is not the cause either.</p>
+<p class="note"><strong>What this closes and what it leaves open:</strong> a closed-form rotation of the kind that moves a factual state does not move a usable cache, on these six pairs at these lengths. The open route is a learned map, compared against the rotation as its initialization and against a cold start at matched data, steps and seeds, with the key-versus-value diagnostics above as the measures. The native-geometry campaign that asks whether better models make that map cheaper uses separate evidence.</p>
 </section>
 
 <section id="transfer-comparison">

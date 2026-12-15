@@ -364,3 +364,58 @@
     font-size: 0.82rem;
   }
 }
+
+:root {
+  --s1: #3987e5;
+  --s2: #d95926;
+  --s3: #199e70;
+  --s4: #c98500;
+  --s5: #d55181;
+}
+.fig-card {
+  margin: 30px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 22px 22px 14px;
+  background: var(--surface);
+}
+.fig-card figcaption {
+  margin-bottom: 10px;
+}
+.fig-card figcaption strong {
+  display: block;
+  font-size: 1.05rem;
+  font-weight: 650;
+}
+.fig-card figcaption span {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.88rem;
+  color: var(--muted);
+}
+.fig {
+  display: block;
+  font-family: inherit;
+}
+.fig-card + .table-scroll {
+  margin-top: 28px;
+}
+.readers-prose {
+  max-width: 860px;
+  display: grid;
+  gap: 16px;
+  margin-top: 28px;
+  color: #c6cfdd;
+}
+.readers-prose strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+#readers tbody th {
+  text-align: left;
+  color: var(--ink);
+}
+#readers td {
+  text-align: left;
+  font-size: 0.88rem;
+}
