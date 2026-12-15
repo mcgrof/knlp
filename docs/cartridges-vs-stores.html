@@ -1541,6 +1541,196 @@
           >
         </div>
       </section>
+<script id="reader-records" type="application/json">
+{
+  "reviewed": "2026-12-15",
+  "metric": "Mean answer accuracy over the four LongHealth records, 80 questions, six sampled answers per question, the reader's own reasoning on",
+  "budget": "Store budget as a multiple of the 16-bit trained cartridge's bytes on the same reader. gpt-oss-20b has no trained cartridge; its reference is a cartridge-sized 17 MB store budget.",
+  "readers": [
+    {
+      "name": "Qwen3-8B",
+      "none": 0.4167,
+      "whole": 0.875,
+      "whole_mb": null,
+      "store": [
+        [
+          0.385,
+          0.6896
+        ],
+        [
+          0.5,
+          0.7521
+        ],
+        [
+          0.77,
+          0.8187
+        ]
+      ],
+      "cartridge": [
+        [
+          0.385,
+          0.7104
+        ],
+        [
+          1.0,
+          0.7188
+        ]
+      ],
+      "cartridge_mb": [
+        34.96,
+        90.69
+      ],
+      "store_build": "one prefill and one repeat pass",
+      "cartridge_build": "about 2 GPU-hours on an H100 (240 updates), 5 on an A100",
+      "crossing": "0.5",
+      "verdict": "store ties the coded cartridge at its bytes, leads by 10 points from 0.77"
+    },
+    {
+      "name": "Qwen3-14B",
+      "none": 0.4688,
+      "whole": 0.8729,
+      "whole_mb": 2010,
+      "store": [
+        [
+          0.2,
+          0.5
+        ],
+        [
+          0.385,
+          0.8
+        ],
+        [
+          0.5,
+          0.8521
+        ],
+        [
+          0.77,
+          0.8708
+        ],
+        [
+          1.0,
+          0.8771
+        ]
+      ],
+      "cartridge": [
+        [
+          0.385,
+          0.7396
+        ],
+        [
+          1.0,
+          0.7521
+        ]
+      ],
+      "cartridge_mb": [
+        38.84,
+        100.76
+      ],
+      "store_build": "22 to 35 GPU-seconds on an H100",
+      "cartridge_build": "4.8 to 5.1 GPU-hours on an H100",
+      "crossing": "0.385",
+      "verdict": "store ties the cartridge at equal bytes, leads from 0.5, matches the whole record at 0.77 (77 MB against 2.01 GB)"
+    },
+    {
+      "name": "gpt-oss-20b",
+      "none": 0.352,
+      "whole": 0.829,
+      "whole_mb": 290,
+      "store": [
+        [
+          0.385,
+          0.377
+        ],
+        [
+          0.77,
+          0.346
+        ],
+        [
+          1.0,
+          0.402
+        ],
+        [
+          2.0,
+          0.717
+        ],
+        [
+          4.0,
+          0.802
+        ],
+        [
+          6.0,
+          0.783
+        ]
+      ],
+      "cartridge": [],
+      "cartridge_mb": [],
+      "store_build": "31 to 34 GPU-seconds on an H100",
+      "cartridge_build": "no trainer port; not trained",
+      "crossing": "none below 4×",
+      "verdict": "cartridge-sized stores read like no record; the store reaches the record at 4× (77 MB of 290 MB), a factor of 3.8 against 26 on Qwen3-14B"
+    },
+    {
+      "name": "Seed-OSS-36B",
+      "none": 0.454,
+      "whole": 0.86,
+      "whole_mb": 3224,
+      "store": [
+        [
+          0.385,
+          0.556
+        ],
+        [
+          0.5,
+          0.785
+        ],
+        [
+          0.77,
+          0.867
+        ]
+      ],
+      "cartridge": [
+        [
+          0.385,
+          0.754
+        ],
+        [
+          1.0,
+          0.769
+        ]
+      ],
+      "cartridge_mb": [
+        58.5,
+        151.7
+      ],
+      "store_build": "46 to 78 GPU-seconds on an H200",
+      "cartridge_build": "10.2 to 10.6 GPU-hours on an H200",
+      "crossing": "0.385 to 0.5",
+      "verdict": "coded cartridge beats the KVzip+ store at equal bytes (+19.8 points) but ties the repeat-pass store; the store ties the whole record at 0.77 (124 MB against 3.22 GB)"
+    }
+  ],
+  "repeat_pass": {
+    "note": "A store scored by one repeat pass instead of KVzip+ reconstruction, where it was run at the coded cartridge's bytes.",
+    "Qwen3-8B": [
+      [
+        0.5,
+        0.7229
+      ]
+    ],
+    "gpt-oss-20b": [
+      [
+        0.77,
+        0.542
+      ]
+    ],
+    "Seed-OSS-36B": [
+      [
+        0.385,
+        0.721
+      ]
+    ]
+  }
+}
+</script>
     </main>
     <footer class="site-footer page-width">
       <a href="index.html">knlp research</a>
