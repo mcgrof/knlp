@@ -468,6 +468,325 @@ make mot-author-attribution-eval \
 </div>
 <p class="fine" style="margin-top:15px">This page contains static aggregate values. It does not load private data or machine-readable experiment artifacts.</p>
 </section>
+<script id="cache-rotation-records" type="application/json">
+{
+  "reviewed": "2026-12-15",
+  "test": "The centered rotation and scale of Plato's Key, fitted per layer on 32,768 paired rows, applied to every attention key and value of a sender's prefix cache and read by the recipient. Six directed pairs of base models, two nominal prefix lengths, 256 locked natural-text articles for loss and 256 locked record lists for exact lookup, paired document bootstrap 95% intervals.",
+  "margin": 0.1,
+  "cells": [
+    {
+      "direction": "Qwen2.5-7B → 1.5B",
+      "prefix": 512,
+      "native": 253,
+      "rotation": {
+        "nll": 2.787,
+        "interval": [
+          2.715,
+          2.864
+        ],
+        "kl": 2.836,
+        "retrieval": 0
+      },
+      "ridge": {
+        "nll": 2.548,
+        "interval": [
+          2.463,
+          2.635
+        ],
+        "retrieval": 1
+      }
+    },
+    {
+      "direction": "Qwen2.5-7B → 1.5B",
+      "prefix": 2048,
+      "native": 238,
+      "rotation": {
+        "nll": 2.815,
+        "interval": [
+          2.736,
+          2.894
+        ],
+        "kl": 2.803,
+        "retrieval": 0
+      },
+      "ridge": {
+        "nll": 2.396,
+        "interval": [
+          2.311,
+          2.485
+        ],
+        "retrieval": 0
+      }
+    },
+    {
+      "direction": "Qwen2.5-1.5B → 7B",
+      "prefix": 512,
+      "native": 256,
+      "rotation": {
+        "nll": 1.379,
+        "interval": [
+          1.332,
+          1.426
+        ],
+        "kl": 1.4,
+        "retrieval": 3
+      },
+      "ridge": {
+        "nll": 1.376,
+        "interval": [
+          1.311,
+          1.441
+        ],
+        "retrieval": 0
+      }
+    },
+    {
+      "direction": "Qwen2.5-1.5B → 7B",
+      "prefix": 2048,
+      "native": 254,
+      "rotation": {
+        "nll": 1.408,
+        "interval": [
+          1.355,
+          1.458
+        ],
+        "kl": 1.422,
+        "retrieval": 0
+      },
+      "ridge": {
+        "nll": 1.425,
+        "interval": [
+          1.355,
+          1.496
+        ],
+        "retrieval": 0
+      }
+    },
+    {
+      "direction": "Llama-3.1-8B → 3.2-3B",
+      "prefix": 512,
+      "native": 256,
+      "rotation": {
+        "nll": 0.149,
+        "interval": [
+          0.132,
+          0.167
+        ],
+        "kl": 0.195,
+        "retrieval": 22
+      },
+      "ridge": {
+        "nll": 0.136,
+        "interval": [
+          0.12,
+          0.153
+        ],
+        "retrieval": 30
+      }
+    },
+    {
+      "direction": "Llama-3.1-8B → 3.2-3B",
+      "prefix": 2048,
+      "native": 256,
+      "rotation": {
+        "nll": 0.226,
+        "interval": [
+          0.206,
+          0.248
+        ],
+        "kl": 0.273,
+        "retrieval": 3
+      },
+      "ridge": {
+        "nll": 0.195,
+        "interval": [
+          0.177,
+          0.213
+        ],
+        "retrieval": 5
+      }
+    },
+    {
+      "direction": "Llama-3.2-3B → 3.1-8B",
+      "prefix": 512,
+      "native": 256,
+      "rotation": {
+        "nll": 0.219,
+        "interval": [
+          0.193,
+          0.248
+        ],
+        "kl": 0.227,
+        "retrieval": 1
+      },
+      "ridge": {
+        "nll": 0.198,
+        "interval": [
+          0.172,
+          0.226
+        ],
+        "retrieval": 19
+      }
+    },
+    {
+      "direction": "Llama-3.2-3B → 3.1-8B",
+      "prefix": 2048,
+      "native": 255,
+      "rotation": {
+        "nll": 0.262,
+        "interval": [
+          0.236,
+          0.29
+        ],
+        "kl": 0.266,
+        "retrieval": 0
+      },
+      "ridge": {
+        "nll": 0.243,
+        "interval": [
+          0.217,
+          0.271
+        ],
+        "retrieval": 0
+      }
+    },
+    {
+      "direction": "Qwen2.5-7B → Llama-3.1-8B",
+      "prefix": 512,
+      "native": 256,
+      "rotation": {
+        "nll": 0.477,
+        "interval": [
+          0.443,
+          0.512
+        ],
+        "kl": 0.502,
+        "retrieval": 0
+      },
+      "ridge": {
+        "nll": 0.526,
+        "interval": [
+          0.493,
+          0.562
+        ],
+        "retrieval": 0
+      }
+    },
+    {
+      "direction": "Qwen2.5-7B → Llama-3.1-8B",
+      "prefix": 2048,
+      "native": 255,
+      "rotation": {
+        "nll": 0.604,
+        "interval": [
+          0.566,
+          0.642
+        ],
+        "kl": 0.606,
+        "retrieval": 0
+      },
+      "ridge": {
+        "nll": 0.644,
+        "interval": [
+          0.606,
+          0.682
+        ],
+        "retrieval": 0
+      }
+    },
+    {
+      "direction": "Llama-3.1-8B → Qwen2.5-7B",
+      "prefix": 512,
+      "native": 256,
+      "rotation": {
+        "nll": 1.188,
+        "interval": [
+          1.133,
+          1.242
+        ],
+        "kl": 1.226,
+        "retrieval": 0
+      },
+      "ridge": {
+        "nll": 1.079,
+        "interval": [
+          1.02,
+          1.136
+        ],
+        "retrieval": 0
+      }
+    },
+    {
+      "direction": "Llama-3.1-8B → Qwen2.5-7B",
+      "prefix": 2048,
+      "native": 254,
+      "rotation": {
+        "nll": 1.237,
+        "interval": [
+          1.181,
+          1.293
+        ],
+        "kl": 1.257,
+        "retrieval": 0
+      },
+      "ridge": {
+        "nll": 1.149,
+        "interval": [
+          1.091,
+          1.206
+        ],
+        "retrieval": 0
+      }
+    }
+  ],
+  "shuffled_controls": "All shuffled maps retrieved 0 of 256 in every cell; their excess loss on the Qwen 7B to 1.5B pair ranged from 4.36 to 5.51 nats per token.",
+  "geometry": [
+    {
+      "pair": "Qwen2.5-7B ↔ 1.5B",
+      "k_mknn": 0.474,
+      "v_mknn": 0.433,
+      "k_cka": 0.786,
+      "v_cka": 0.596
+    },
+    {
+      "pair": "Llama-3.1-8B ↔ 3.2-3B",
+      "k_mknn": 0.646,
+      "v_mknn": 0.595,
+      "k_cka": 0.909,
+      "v_cka": 0.786
+    },
+    {
+      "pair": "Qwen2.5-7B → Llama-3.1-8B",
+      "k_mknn": 0.443,
+      "v_mknn": 0.372,
+      "k_cka": 0.748,
+      "v_cka": 0.561
+    },
+    {
+      "pair": "Llama-3.1-8B → Qwen2.5-7B",
+      "k_mknn": 0.422,
+      "v_mknn": 0.358,
+      "k_cka": 0.733,
+      "v_cka": 0.531
+    }
+  ],
+  "rope": {
+    "note": "Excess loss on 32 development prompts when the rotation is fitted on keys before or after the rotary position encoding.",
+    "pre_512": 2.954,
+    "post_512": 2.935,
+    "pre_2048": 2.637,
+    "post_2048": 3.767
+  },
+  "timing": {
+    "capture_s": 10.29,
+    "fit_s": 4.7,
+    "translate_ms_512": 8.2,
+    "translate_ms_2048": 9.27,
+    "native_prefix_ms_512": 13.7,
+    "native_prefix_ms_2048": 19.26
+  }
+}
+</script>
 </main>
 <footer>knlp · KV-cache sharing research · papers, retests, and the questions still open</footer>
 </body>
