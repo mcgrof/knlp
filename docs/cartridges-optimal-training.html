@@ -82,7 +82,8 @@
           </div>
           <p class="scope">The smaller batch processed tokens at about the same rate. In a <a href="#full-length">separate comparison with 80-epoch runs</a>, it often reached the final score with fewer tokens. We need a test with a target set in advance to measure the time saving. <a href="#replicate">Run the comparison on your GPU →</a></p>
           <div class="path-links" aria-label="Related experiments">
-            <a href="#start">How we fitted the starting cache</a>
+            <a href="#start">Fitted starts</a>
+            <a href="latent-compaction.html">Latent Compaction results</a>
             <a href="kvzip-variants.html">KVzip and KVzap results</a>
             <a href="cartridges-vs-stores.html">Cartridges vs. stores</a>
             <a href="tiering-cartridges.html">When to train</a>
@@ -766,7 +767,7 @@ make cas-pair</code></pre>
             <h3 id="start-title">Fitting the starting cache helped in seven of eight pairs</h3>
             <p>Both runs in each pair started with the record’s first tokens. In one, we adapted the first stage of Chen et al.’s <a href="https://arxiv.org/abs/2610.20582">Latent Compaction</a>. Before training, we adjusted each layer’s keys and values to reproduce the attention output from the full record.</p>
             <p>At batch 32 and 1,440 updates, the fitted start gained <strong>6.4 percentage points</strong> on average across two scoring methods. The separate 80-epoch test at batch 128 showed a 0.8-point gap. Fitting takes extra time.</p>
-            <p>Both starts kept the same number of slots in each head. We used the first tokens in both to isolate what fitting added. <a href="https://arxiv.org/abs/2505.23416">KVzip</a> tackles a different part of the problem. It ranks which cells to keep.</p>
+            <p>We also <a href="latent-compaction.html">tested the full two-stage Latent Compaction method</a>. It missed our 240-update accuracy target on one of two records. We kept the layer-by-layer fit and used our own trainer to refine the cache.</p>
           </article>
           <article id="precision">
             <h3 id="precision-title">FP32 lowered loss in all 24 comparisons</h3>
@@ -784,7 +785,7 @@ make cas-pair</code></pre>
         <aside id="selection" class="path-bridge" aria-labelledby="selection-title">
           <h3 id="selection-title">How much can we get from the original cache alone?</h3>
           <p>Fitting helped even when we began with the first tokens. That made us wonder what would happen if we picked the most useful cells from the entire record. Could we answer questions well enough to skip training?</p>
-          <p>In a separate Qwen3-8B experiment we combined KVzip+ rankings with cells that drew high attention and cells with diverse keys. Before fitting or training, that selection scored 75.6% on record 01 and 47.8% on record 05. The spread led us to <a href="kvzip-variants.html">compare KVzip, KVzip+, Fast KVzip and KVzap</a> across memory budgets.</p>
+          <p>In the <a href="latent-compaction.html#selection">Latent Compaction experiment</a> we combined KVzip+ rankings with cells that drew high attention and cells with diverse keys. Selection alone scored <strong>75% on record 01 and 49% on record 05</strong>. After both training stages, the scores were 63% and 60%. Each score counts <a href="latent-compaction.html#sampling">five distinct draws per question</a>. The spread led us to <a href="kvzip-variants.html">compare KVzip, KVzip+, Fast KVzip and KVzap</a> across memory budgets.</p>
           <p>We then <a href="cartridges-vs-stores.html">compared the selected stores with trained cartridges</a>. A store can serve questions while a popular document earns enough reuse to justify a training trial. <a href="tiering-cartridges.html#warm-start">Starting training from that saved store</a> could save work, but we have yet to measure the effect on time or quality.</p>
         </aside>
         <details class="methods">
@@ -833,7 +834,7 @@ make cas-pair</code></pre>
           <li><a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale</a><span>Hardalov et al. · 2606.04557 · <a href="https://podcast.do-not-panic.com/episodes/training-modular-kv-caches-at-scale/">Podcast</a> · <a href="https://podcast.do-not-panic.com/viz/2026-06-15-training-modular-kv-caches-at-scale-382577.html">Visualization</a></span></li>
           <li><a href="https://arxiv.org/abs/1812.06162">An Empirical Model of Large-Batch Training</a><span>McCandlish et al. · 1812.06162 · <a href="https://podcast.do-not-panic.com/episodes/gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training/">Podcast</a> · <a href="https://podcast.do-not-panic.com/viz/2026-10-30-gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training-5adba4.html">Visualization</a></span></li>
           <li><a href="https://arxiv.org/abs/2205.10287">On the SDEs and Scaling Rules for Adaptive Gradient Algorithms</a><span>Malladi et al. · 2205.10287</span></li>
-          <li><a href="https://arxiv.org/abs/2610.20582">Latent Compaction with Test-Time Training</a><span>Chen et al. · 2610.20582 · <a href="https://podcast.do-not-panic.com/episodes/latent-compaction-with-test-time-training-learning-compact-kv-caches/">Podcast</a> · <a href="https://podcast.do-not-panic.com/viz/2026-10-28-latent-compaction-with-test-time-training-learning-compact-kv-caches-5d2e3f.html">Visualization</a></span></li>
+          <li><a href="https://arxiv.org/abs/2610.20582">Latent Compaction with Test-Time Training</a><span>Chen et al. · 2610.20582 · <a href="latent-compaction.html">Our evaluation</a> · <a href="https://podcast.do-not-panic.com/episodes/latent-compaction-with-test-time-training-learning-compact-kv-caches/">Podcast</a> · <a href="https://podcast.do-not-panic.com/viz/2026-10-28-latent-compaction-with-test-time-training-learning-compact-kv-caches-5d2e3f.html">Visualization</a></span></li>
           <li><a href="https://arxiv.org/abs/2505.23416">KVzip</a><span>Kim et al. · 2505.23416 · <a href="https://podcast.do-not-panic.com/episodes/kvzip-for-query-agnostic-kv-cache-compression/">Podcast</a></span></li>
           <li><a href="https://arxiv.org/abs/2508.17032">Learned Structure in Cartridges</a><span>Diaz · 2508.17032 · <a href="https://podcast.do-not-panic.com/episodes/why-cartridge-works-keys-as-routers-in-kv-caches/">Podcast</a></span></li>
         </ul>

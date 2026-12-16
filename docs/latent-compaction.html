@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0e151f">
+    <title>What we kept from Latent Compaction | knlp</title>
+    <meta name="description" content="We tested Latent Compaction on two LongHealth records with Qwen3-8B. The full recipe gave mixed results. A simpler fitted start gained 4.4 points across 12 paired cartridge runs.">
+    <link rel="canonical" href="https://knlp.io/latent-compaction.html">
+    <link rel="stylesheet" href="kv-frontier.css">
+    <link rel="stylesheet" href="cartridge-path.css">
+    <link rel="stylesheet" href="latent-compaction.css">
+  </head>
+  <body class="study compaction">
+    <a class="skip-link" href="#main">Skip to results</a>
+    <header class="site-header page-width">
+      <a class="brand" href="index.html"><span aria-hidden="true">kn</span>knlp</a>
+      <nav aria-label="On this page">
+        <a href="#recipe">Method</a><a href="#changes">Tests</a><a href="#cost">Time</a><a href="#fitting">Fitted start</a><a href="#data">Data</a>
+      </nav>
+    </header>
+    <main id="main" class="page-width">
+      <section class="intro-copy">
+        <p class="eyebrow">Cartridge experiments · Qwen3-8B on LongHealth</p>
+        <h1>What we kept from<br><em>Latent Compaction</em></h1>
+        <p>We wanted to build a cartridge faster without losing answer accuracy. A cartridge is a small, trained cache that stands in for a long document. The full two-stage method missed our accuracy target on one of two records. <strong>In a separate four-record test, fitting the starting cache before ordinary cartridge training improved accuracy by <a href="#fitting">4.4 percentage points</a> on average across 12 paired runs.</strong></p>
+      </section>
+
+      <section id="selection" class="panel top-panel" aria-labelledby="selection-title">
+        <div class="heading-line">
+          <h2 id="selection-title">Training helped on one record and hurt on the other</h2>
+        </div>
+        <p>We compared two versions of the same cache on identical questions. One kept the selected entries as they were. The other went through both stages of training. The model weights stayed fixed.</p>
+        <div class="key">
+          <span class="contrast">Selection alone</span>
+          <span class="accent">Full Latent Compaction</span>
+        </div>
+        <div class="pair-row">
+          <div class="name">Record 01<small>12,297 tokens</small></div>
+          <div class="rails">
+            <div class="bar contrast"><i aria-hidden="true" style="--length:75%"></i><span><span class="sr-label">Selection alone </span>75%</span></div>
+            <div class="bar accent"><i aria-hidden="true" style="--length:63%"></i><span><span class="sr-label">Full method </span>63%</span></div>
+          </div>
+          <div class="diff warning">−12 points<small>12 fewer correct</small></div>
+        </div>
+        <div class="pair-row">
+          <div class="name">Record 05<small>10,111 tokens</small></div>
+          <div class="rails">
+            <div class="bar contrast"><i aria-hidden="true" style="--length:49%"></i><span><span class="sr-label">Selection alone </span>49%</span></div>
+            <div class="bar accent"><i aria-hidden="true" style="--length:60%"></i><span><span class="sr-label">Full method </span>60%</span></div>
+          </div>
+          <div class="diff accent">+11 points<small>11 more correct</small></div>
+        </div>
+        <p class="small chart-foot">Answer accuracy on a 0–100% scale. Each bar counts 20 questions × 5 distinct sampling seeds for one cache, 100 answers in all. The full method used training seed 401. <a href="#sampling">How we counted repeated evaluations</a></p>
+      </section>
+
+      <section class="part" id="recipe">
+        <p class="eyebrow">01 / The experiment</p>
+        <h2>Can a smaller cache reproduce what the model learned from a document?</h2>
+        <p>In <a href="https://arxiv.org/abs/2610.20582"><cite>Latent Compaction with Test-Time Training</cite></a>, Chen and colleagues use the model with the full document as a teacher. They train a smaller key-value (KV) cache to reproduce its behavior on prompts that don’t include the evaluation questions.</p>
+        <div class="paper-links">
+          <a href="https://arxiv.org/abs/2610.20582">arXiv 2610.20582 ↗</a>
+          <a href="https://podcast.do-not-panic.com/episodes/latent-compaction-with-test-time-training-learning-compact-kv-caches/">Podcast ↗</a>
+          <a href="https://podcast.do-not-panic.com/viz/2026-10-28-latent-compaction-with-test-time-training-learning-compact-kv-caches-5d2e3f.html">Visualization ↗</a>
+        </div>
+        <div class="three lined">
+          <article>
+            <span class="tagline">Initialization</span>
+            <h3>Choose entries</h3>
+            <p>Keep about three quarters of the slots for entries that <a href="kvzip-variants.html">KVzip+</a> ranks highly when reconstructing the document. Fill the rest with entries that attract attention or have diverse keys.</p>
+          </article>
+          <article>
+            <span class="tagline">Stage 1</span>
+            <h3>Fit each layer</h3>
+            <p>Hold the top-ranked entries fixed. Adjust the others so each layer reproduces the teacher’s attention output and the total attention weight before normalization. A learned bias can make an entry easier or harder to attend to.</p>
+          </article>
+          <article>
+            <span class="tagline">Stage 2</span>
+            <h3>Train the cache jointly</h3>
+            <p>Allow all entries to change. Train the cache across layers to predict the same next tokens as the teacher, including how much probability it assigns to the alternatives.</p>
+          </article>
+        </div>
+        <p class="note-box"><strong>Why test the first stage?</strong> On Phonebook Lookup with Qwen3-1.7B at 16× compression, the <a href="https://arxiv.org/html/2610.20582v1#S4.T2">paper’s Table 2</a> reports 80.7% accuracy with local fitting and 13.9% without it. We tested whether the benefit carried over to answering questions about patient records with Qwen3-8B at about 5% of the original cache slots.</p>
+      </section>
+
+      <section class="part" id="changes">
+        <p class="eyebrow">02 / Five changes to the recipe</p>
+        <h2>Skipping the first stage had opposite effects</h2>
+        <p>We kept the final training stage and changed one thing at a time. Skipping local fitting raised final accuracy by 8.3 points on record 01 and lowered it by 11.7 on record 05. Letting every entry change during fitting also gave opposite results.</p>
+        <div class="panel tests">
+          <h3>Change in final accuracy vs. the full method</h3>
+          <p class="small">Percentage points after stage 2. Bars extend left for a loss and right for a gain. Both columns run from −20 to +20.</p>
+          <div class="sheet">
+            <table class="effect">
+              <thead><tr><th scope="col">One change</th><th scope="col">Record 01</th><th scope="col">Record 05</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Self-Study prompts</th><td><div class="delta"><i aria-hidden="true" class="up" style="--bar:8.333%"></i><b>+3.3</b></div></td><td><div class="delta"><i aria-hidden="true" class="up" style="--bar:8.333%"></i><b>+3.3</b></div></td></tr>
+                <tr><th scope="row">No attention bias</th><td><div class="delta"><i aria-hidden="true" class="down" style="--bar:12.500%"></i><b>−5.0</b></div></td><td><div class="delta"><i aria-hidden="true" class="up" style="--bar:0.000%"></i><b>0.0</b></div></td></tr>
+                <tr><th scope="row">No normalization loss</th><td><div class="delta"><i aria-hidden="true" class="up" style="--bar:0.000%"></i><b>0.0</b></div></td><td><div class="delta"><i aria-hidden="true" class="down" style="--bar:16.667%"></i><b>−6.7</b></div></td></tr>
+                <tr><th scope="row">All entries trainable</th><td><div class="delta"><i aria-hidden="true" class="down" style="--bar:37.500%"></i><b>−15.0</b></div></td><td><div class="delta"><i aria-hidden="true" class="up" style="--bar:16.667%"></i><b>+6.7</b></div></td></tr>
+                <tr><th scope="row">Skip local fitting</th><td><div class="delta"><i aria-hidden="true" class="up" style="--bar:20.833%"></i><b>+8.3</b></div></td><td><div class="delta"><i aria-hidden="true" class="down" style="--bar:29.167%"></i><b>−11.7</b></div></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="small">All five variations used training seed 401. Each score uses the same three sampling seeds available for every variation. The full recipe scored 37/60 on both records with those three seeds.</p>
+        </div>
+        <p><strong>Changing the prompts helped a little on both records.</strong> Using the first turns from Self-Study conversations in place of generic prompts added two correct answers out of 60 on each. That 3.3-point change was smaller than the five-point margin we set for interpreting this small test.</p>
+        <details id="scores">
+          <summary>All seven runs per record before and after joint training</summary>
+          <div class="sheet">
+            <table class="stages">
+              <caption>Answer accuracy before → after stage 2. The last row begins with selection alone. Each run has 20 questions per record and three draws per question.</caption>
+              <thead><tr><th scope="col">Run</th><th scope="col">Record 01</th><th scope="col">Record 05</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Full recipe</th><td><span>56.7%</span> → <b>61.7%</b></td><td><span>55.0%</span> → <b>61.7%</b></td></tr>
+                <tr><th scope="row">Second training seed</th><td><span>56.7%</span> → <b>60.0%</b></td><td><span>58.3%</span> → <b>56.7%</b></td></tr>
+                <tr><th scope="row">Self-Study prompts</th><td><span>68.3%</span> → <b>65.0%</b></td><td><span>53.3%</span> → <b>65.0%</b></td></tr>
+                <tr><th scope="row">No attention bias</th><td><span>60.0%</span> → <b>56.7%</b></td><td><span>61.7%</span> → <b>61.7%</b></td></tr>
+                <tr><th scope="row">No normalization loss</th><td><span>68.3%</span> → <b>61.7%</b></td><td><span>58.3%</span> → <b>55.0%</b></td></tr>
+                <tr><th scope="row">All entries trainable</th><td><span>65.0%</span> → <b>46.7%</b></td><td><span>56.7%</span> → <b>68.3%</b></td></tr>
+                <tr><th scope="row">Skip local fitting</th><td><span>76.7%</span> → <b>70.0%</b></td><td><span>46.7%</span> → <b>50.0%</b></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Training seed 402 gave 60.0% and 56.7% after both stages. Only the full method had a second training seed. Stage 2 itself lowered accuracy in five of seven runs on record 01 and raised it in four of seven on record 05.</p>
+          <p>“No normalization loss” removes the penalty on the log of the total unnormalized attention weight. “All entries trainable” lets the KVzip+ entries change in stage 1. “No attention bias” keeps every added bias at zero throughout.</p>
+        </details>
+      </section>
+
+      <section id="cost" class="part">
+        <p class="eyebrow">03 / Preparation time</p>
+        <h2>A 20-minute build missed the accuracy target</h2>
+        <p>Our adoption rule required the full method to match or beat ordinary cartridge training at 240 updates on <strong>both</strong> records while taking less preparation time. On record 01 the full method answered 37 of 60 correctly, eight fewer than the 240-update cartridge. It cleared the record 05 reference by one answer.</p>
+        <div class="duet">
+          <article class="panel">
+            <h3>Where the 20 minutes went</h3>
+            <p class="small">Record 01 · One H100 · Training seed 401</p>
+            <div class="time-stack" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            <ul class="phase-list">
+              <li>Read and rank the cache <strong>6 s</strong></li>
+              <li>Generate teacher responses <strong>428 s</strong></li>
+              <li>Fit individual layers <strong>230 s</strong></li>
+              <li>Train jointly <strong>539 s</strong></li>
+            </ul>
+            <p class="small chart-foot">1,203 seconds of preparation, excluding model load and scoring. The record 05 run took 31.9 minutes while sharing a host with other jobs.</p>
+          </article>
+          <article>
+            <h3>Accuracy on the original test panel</h3>
+            <div class="sheet">
+              <table>
+                <caption>Correct answers out of 60. All checkpoints used H100 evaluation and sampling seeds 0–2.</caption>
+                <thead><tr><th scope="col">Method</th><th scope="col">01</th><th scope="col">05</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">Latent Compaction · full</th><td>37</td><td>37</td></tr>
+                  <tr><th scope="row">Ordinary · 120 updates</th><td>36</td><td>31</td></tr>
+                  <tr><th scope="row">Ordinary · 240 updates</th><td>45</td><td>36</td></tr>
+                  <tr><th scope="row">Fitted start · 120 updates</th><td>50</td><td>39</td></tr>
+                  <tr><th scope="row">Fitted start · 240 updates</th><td>50</td><td>41</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="small">Ordinary training took an estimated 56 minutes for 120 updates and 112 for 240, using 28 seconds per update. Those estimates assume the training conversations already exist. The fitted start added 16–19 minutes.</p>
+          </article>
+        </div>
+        <p>The full method answered more questions correctly than the 120-update baseline on both records in this first test. The 240-update target was harder. Different preparation steps and sparse checkpoints leave the time savings at matched accuracy unresolved.</p>
+      </section>
+
+      <section id="fitting" class="part">
+        <p class="eyebrow">04 / The part we adopted</p>
+        <h2>A simpler fitted start helped across four records</h2>
+        <p>We took the first tokens of the record, with an equal number of slots in every head. We adjusted each layer’s keys and values to reproduce the full cache’s attention, then ran our usual Self-Study training. This version skips KVzip+ selection, per-entry biases and the paper’s joint training stage.</p>
+        <div class="duet">
+          <article>
+            <h3>What happened at 240 updates?</h3>
+            <div class="sheet">
+              <table class="fitted">
+                <caption>Average over three training seeds. The last column gives percentage points gained by fitting.</caption>
+                <thead><tr><th scope="col">Record</th><th scope="col">First tokens</th><th scope="col">Fitted</th><th scope="col">Gain</th></tr></thead>
+                <tbody>
+                <tr><th scope="row">Record 01</th><td>77.8%</td><td>80.6%</td><td>+2.8</td></tr>
+                <tr><th scope="row">Record 03</th><td>72.2%</td><td>73.3%</td><td>+1.1</td></tr>
+                <tr><th scope="row">Record 05</th><td>61.7%</td><td>67.2%</td><td>+5.6</td></tr>
+                <tr><th scope="row">Record 06</th><td>65.0%</td><td>73.3%</td><td>+8.3</td></tr>
+                </tbody>
+                <tfoot><tr><th scope="row">All 12 pairs</th><td>69.2%</td><td>73.6%</td><td>+4.4</td></tr></tfoot>
+              </table>
+            </div>
+          </article>
+          <article class="panel">
+            <span class="tagline">Fitted start vs. first tokens</span>
+            <strong class="large accent">8 ahead · 2 tied · 2 behind</strong>
+            <p>We paired runs by record and training seed and used the same software for both arms. The average gain was 2.5 points at 120 updates and 4.4 at 240. Each of the two losses came down to one answer out of 60.</p>
+            <p>The first two runs suggested an 8.3-point gain on each record. With four records and three seeds per record, we saw a modest average gain. Sampling variation still makes the size of the benefit on any one record uncertain.</p>
+          </article>
+        </div>
+        <p class="note-box">This follow-up used batch 128 and a learning rate of 0.1. A <a href="cartridges-optimal-training.html#start">separate batch-32 experiment</a> measured a 6.4-point gain after 1,440 updates with a different scoring protocol. Neither experiment started training from a saved, quantized KVzip store.</p>
+      </section>
+
+      <section class="part" id="data">
+        <p class="eyebrow">05 / Evidence</p>
+        <h2>How we counted the answers</h2>
+        <p id="sampling">The opening chart draws on three evaluations of each saved cache. Each evaluation used three successive seeds. The sets overlapped, so we counted each question and sampling seed once per record and method.</p>
+        <div class="seed-map" aria-label="Overlapping sampling seeds across three evaluations">
+          <span>First evaluation</span><b>0</b><b>1</b><b>2</b><i></i><i></i>
+          <span>Second evaluation</span><i></i><b class="again">1</b><b class="again">2</b><b>3</b><i></i>
+          <span>Third evaluation</span><i></i><i></i><b class="again">2</b><b class="again">3</b><b>4</b>
+        </div>
+        <p class="small">Green marks a new sampling seed. Outlined numbers repeat earlier draws. Across two records and two methods, 320 of 720 saved responses repeated earlier samples exactly. The 400 remaining draws cover 40 different questions.</p>
+        <p>For the stage comparisons we used seeds 0, 1 and 2 throughout. This explains why the full method scores 61.7% on both records there and 63% and 60% in the opening chart. More draws measure sampling variation on the same questions. We need more documents to know how broadly the result holds.</p>
+        <details id="protocol">
+          <summary>Evaluation settings, controls and code</summary>
+          <p>We adapted the authors’ implementation to our prompt layout and matched the logical cartridge budget. Record 01 averaged 615 slots per head and record 05 averaged 506. Individual heads could differ. Equal slot counts do not guarantee equal file sizes or GPU memory use.</p>
+          <p>The full run used 480 generic prompts and up to 24 greedy teacher tokens each. We fitted each layer for 1,000 updates at a learning rate of 0.003 and trained jointly for 1,000 updates at 0.0001. Qwen3-8B used thinking mode, temperature 0.6 and an answer limit of 4,096 tokens. Every question stays in the denominator, including unfinished answers.</p>
+          <p>Our adapter and ordinary evaluator picked the same next token on all five zero-bias check prompts. The initial 240-update targets were 65% and 60% on different GPU types. We scored the original controls again on H100s for the comparison above. Record 01 rose to 75% and record 05 stayed at 60%. The method missed the first record’s target either way.</p>
+          <p>The later fitted-start comparison used training seeds 42, 43 and 44. We retrained the controls on matching software. Each score in its CSV counts 60 answers. The four-record test isolates the effect of fitting. Only records 01 and 05 went through full Latent Compaction.</p>
+          <p class="sources">
+            <a href="https://github.com/thunlp/latent-compaction/tree/81cfd4b3f30f820fb5f76451cb0f6385e0ac9510">Authors’ code</a>
+            <a href="https://github.com/mcgrof/knlp/blob/main/research/cartridges_cas/scripts/cas_lc_fit.py">Two-stage trainer</a>
+            <a href="https://github.com/mcgrof/knlp/blob/main/research/cartridges_cas/scripts/cas_lc_panel.py">Panel evaluator</a>
+            <a href="https://github.com/mcgrof/knlp/blob/main/research/cartridges_cas/scripts/cas_value_fit.py">Fitted start</a>
+          </p>
+        </details>
+        <div class="toolbar">
+          <a class="file" href="data/latent-compaction.csv" download>Stage scores by sampling seed ↓ CSV</a>
+          <a class="file" href="data/latent-compaction-fitted-start.csv" download>12 training pairs ↓ CSV</a>
+        </div>
+        <div class="duet">
+          <a class="big-link" href="cartridges-optimal-training.html#start"><strong>How we train cartridges →</strong><span>See how initialization, batch size and training time affected accuracy.</span></a>
+          <a class="big-link" href="kvzip-variants.html"><strong>How much can selection do alone? →</strong><span>Compare KVzip, KVzip+, Fast KVzip and KVzap across four models.</span></a>
+        </div>
+      </section>
+    </main>
+    <footer class="page-width site-footer"><a href="index.html">knlp research</a><a href="#main">Back to top ↑</a></footer>
+  </body>
+</html>
