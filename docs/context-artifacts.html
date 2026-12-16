@@ -12,7 +12,7 @@
 </style>
 </head>
 <body>
-<nav aria-label="Page navigation"><div class="nav-inner"><a class="brand" href="index.html">knlp</a><a href="learned_prefix_caches.html">Learned Prefix Caches</a><a href="#mapped-results">Current results</a><a href="#architecture">Architecture</a><a href="#sharing">Sharing</a><a href="#reproduce">Run it</a><a href="#checkpoint-results">Author checkpoint</a><a href="#comparison">REFRAG comparison</a><a href="memorilla-vs-cartridges.html">Memorilla vs Cartridges</a><a href="#sources">Sources</a></div></nav>
+<nav aria-label="Page navigation"><div class="nav-inner"><a class="brand" href="index.html">knlp</a><a href="learned_prefix_caches.html">Learned Prefix Caches</a><a href="cartridges.html">Cartridges</a><a href="#mapped-results">Current results</a><a href="#architecture">Architecture</a><a href="#sharing">Sharing</a><a href="#reproduce">Run it</a><a href="#checkpoint-results">Author checkpoint</a><a href="#comparison">REFRAG comparison</a><a href="memorilla-vs-cartridges.html">Memorilla vs Cartridges</a><a href="#sources">Sources</a></div></nav>
 <header class="wrap">
 <div class="eyebrow">Context reuse · checkpoint inference · October 2026</div>
 <h1>Reusable context,<br>typed by its consumer.</h1>
@@ -26,7 +26,7 @@
 <div class="eyebrow">01 / The shared contract</div><h2>Separate storage from model execution.</h2>
 <p>A context artifact is a versioned tensor payload plus the information needed to use it correctly. Its immutable ID binds the payload digest, representation, producer, and compatible consumers. File location and working-copy residency can change while that semantic identity stays fixed.</p>
 <div class="grid">
-<article class="card"><h3>Learned prefix</h3><code>prefix_kv</code><p>Per-layer key and value tensors for a particular model. Preserve exact logical positions, layer/head geometry, rotary-position settings, dtype, layout, and padding.</p></article>
+<article class="card"><h3>Learned prefix</h3><code>prefix_kv</code><p>A <a href="cartridges.html#infrastructure">document cartridge</a> stores per-layer key and value tensors for a particular model. Preserve exact logical positions, layer/head geometry, rotary-position settings, dtype, layout, and padding.</p></article>
 <article class="card"><h3>Document collection</h3><code>document_embeddings</code><p>Vectors produced by a pinned encoder and preprocessing pipeline. One collection contains a vector for each assigned text entry; different questions can reuse it. A compatible memory reader consumes these vectors. They do not enter the decoder’s key/value cache directly.</p></article>
 <article class="card"><h3>Soft memory tokens</h3><code>input_embeddings</code><p>Vectors in the decoder’s input space. Bind their reader, collection, question, prompt placement, and positions. Prefill must still turn the assembled input into layer-specific key/value state.</p></article>
 </div>

@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Learned Prefix Caches: Cartridges, ReasonCACHE, and PI | knlp</title>
+  <title>Learned Prefix Caches | Shared infrastructure for context artifacts | knlp</title>
+  <meta name="description" content="How Cartridges, ReasonCACHE and skill prefixes share a learned KV interface, and how knlp organizes reusable context artifacts for serving.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -113,7 +114,7 @@
     }
 
     .hero {
-      min-height: clamp(680px, 82vh, 860px);
+      min-height: 0;
       display: grid;
       align-items: center;
       padding: 72px 0 44px;
@@ -147,7 +148,7 @@
     h1 {
       margin: 0;
       max-width: 860px;
-      font-size: 96px;
+      font-size: clamp(54px, 6.3vw, 82px);
       line-height: 0.94;
       letter-spacing: 0;
     }
@@ -199,8 +200,8 @@
     }
 
     .branch-visual {
-      min-height: 500px;
-      position: relative;
+      display: grid;
+      gap: 14px;
       border: 1px solid var(--line);
       border-radius: 8px;
       background:
@@ -208,52 +209,42 @@
         linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px),
         linear-gradient(145deg, rgba(32, 209, 196, 0.12), rgba(167, 139, 250, 0.07) 48%, rgba(17, 23, 34, 0.96));
       background-size: 28px 28px, 28px 28px, auto;
-      overflow: hidden;
-      padding: 28px;
-    }
-    .trunk {
-      position: absolute;
-      left: 50%;
-      top: 54px;
-      bottom: 72px;
-      width: 3px;
-      background: linear-gradient(var(--cyan), var(--green));
-      opacity: 0.72;
+      padding: clamp(16px, 2vw, 26px);
     }
     .tree-node {
-      position: absolute;
-      width: min(270px, calc(50% - 44px));
-      min-height: 86px;
+      position: relative;
+      padding: 14px 18px;
       border: 1px solid var(--line);
       border-radius: 8px;
-      background: rgba(8, 11, 18, 0.70);
-      padding: 12px;
-      box-shadow: 0 18px 55px rgba(0, 0, 0, 0.24);
+      background: rgba(8, 11, 18, 0.78);
+      overflow-wrap: anywhere;
     }
-    .tree-node::after {
+    .tree-node.center {
+      border-color: rgba(32, 209, 196, 0.50);
+      background: #0b1b22;
+    }
+    .tree-node + .tree-node { margin-left: 36px; }
+    .tree-node + .tree-node::before {
       content: "";
       position: absolute;
-      top: 42px;
-      height: 2px;
-      background: var(--line2);
+      left: -20px;
+      width: 19px;
+      top: -16px;
+      bottom: 50%;
+      border-left: 2px solid var(--cyan);
+      border-bottom: 2px solid var(--cyan);
+      border-bottom-left-radius: 5px;
+      opacity: .64;
     }
-    .tree-node.left { left: 24px; }
-    .tree-node.left::after { right: -58px; width: 58px; }
-    .tree-node.right { right: 24px; }
-    .tree-node.right::after { left: -58px; width: 58px; }
-    .tree-node.center {
-      left: 50%;
-      transform: translateX(-50%);
-      top: 26px;
-      width: min(320px, calc(100% - 48px));
-      min-height: 72px;
-      text-align: center;
-      border-color: rgba(32, 209, 196, 0.50);
+    .tree-node + .tree-node:not(:last-child)::after {
+      content: "";
+      position: absolute;
+      left: -20px;
+      top: calc(50% - 6px);
+      bottom: -1px;
+      border-left: 2px solid var(--cyan);
+      opacity: .64;
     }
-    .tree-node.center::after { display: none; }
-    .tree-node.cartridges { top: 148px; }
-    .tree-node.reason { top: 262px; }
-    .tree-node.arci { top: 376px; }
     .tree-node h3 {
       margin: 0 0 4px;
       font-size: 15px;
@@ -461,13 +452,9 @@
       .grid.cols-4 {
         grid-template-columns: 1fr 1fr;
       }
-      h1 { font-size: 70px; }
+      h1 { font-size: 58px; }
       h2 { font-size: 42px; }
       .hero-lede { font-size: 22px; }
-      .branch-visual { min-height: 560px; }
-      .tree-node {
-        width: min(260px, calc(50% - 38px));
-      }
     }
 
     @media (max-width: 720px) {
@@ -490,26 +477,14 @@
       h2 { font-size: 34px; }
       .hero-lede { font-size: 19px; }
       .metric .value { font-size: 32px; }
-      .branch-visual { min-height: 760px; padding: 18px; }
-      .trunk { left: 18px; top: 112px; bottom: 48px; }
-      .tree-node,
-      .tree-node.center {
-        left: 42px;
-        right: 16px;
-        width: auto;
-        transform: none;
-        text-align: left;
-      }
-      .tree-node.center { top: 18px; }
-      .tree-node.cartridges { top: 132px; }
-      .tree-node.reason { top: 256px; }
-      .tree-node.arci { top: 382px; }
-      .tree-node.left::after,
-      .tree-node.right::after {
-        left: -24px;
-        right: auto;
-        width: 24px;
-      }
+    }
+    .hero-sub a, .tree-node a { color: var(--cyan); text-underline-offset: 3px; }
+    .hero .eyebrow { line-height: 1.45; }
+    .hero .actions a { text-align: center; }
+    @media (max-width: 720px) {
+      .site-nav { position: static; }
+      .hero .actions .button { flex: 1 1 146px; padding: 9px 10px; }
+      .hero h1 { font-size: clamp(2.5rem, 10.4vw, 3.6rem); }
     }
   </style>
 </head>
@@ -522,6 +497,7 @@
       </a>
       <div class="nav-links">
         <a class="active" href="#top"><i class="fa-solid fa-layer-group"></i> LPC</a>
+        <a href="cartridges.html">Cartridges</a>
         <a href="#taxonomy">Taxonomy</a>
         <a href="#arci">PI</a>
         <a href="#results">Pilot Results</a>
@@ -535,28 +511,28 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
-          <div class="eyebrow">Cartridges / ReasonCACHE / PI</div>
-          <h1><span>Learned Prefix Caches</span><br>are the shared object.</h1>
+          <div class="eyebrow">Shared infrastructure for context artifacts</div>
+          <h1><span>Learned Prefix Caches</span></h1>
           <p class="hero-lede">
-            Cartridges, ReasonCACHE, skill caches, and document caches all
-            attach learned layer-wise KV prefixes to a frozen model. The real
-            difference is how training behavior is induced.
+            A document, a skill or a reasoning pattern can become a reusable
+            set of keys and values that a model reads before the prompt.
           </p>
           <p class="hero-sub">
-            KNLP uses Learned Prefix Cache (LPC) for the common artifact and
-            Prefix Induction (PI) for the bridge process that turns raw
-            documents, skill files, and demonstrations into trainable traces.
+            <a href="cartridges.html">Cartridges</a> encode documents this way. They share a prefix interface with reasoning caches. The
+            <a href="context-artifacts.html#architecture">context artifact catalog</a>
+            handles identity, compatibility and storage for several kinds of memory.
+            A serving engine can attach a prefix directly. A memory reader first turns document embeddings into input tokens.
           </p>
           <div class="actions">
+            <a class="button primary" href="cartridges.html">
+              <i class="fa-solid fa-box-archive" aria-hidden="true"></i> Cartridges overview →
+            </a>
             <a class="button" href="context-artifacts.html">Context artifacts &amp; Memorilla</a>
-            <a class="button primary" href="#results">
-              <i class="fa-solid fa-chart-line"></i> Pilot results
+            <a class="button" href="#results">
+              <i class="fa-solid fa-chart-line" aria-hidden="true"></i> Pilot results
             </a>
             <a class="button" href="reasoncache.html">
-              <i class="fa-solid fa-bolt"></i> ReasonCACHE page
-            </a>
-            <a class="button" href="cartridges_visualization.html">
-              <i class="fa-solid fa-box-archive"></i> Cartridges page
+              <i class="fa-solid fa-bolt" aria-hidden="true"></i> ReasonCACHE
             </a>
             <a class="button" href="cas.html">
               <i class="fa-solid fa-boxes-stacked"></i> Cartridges at Scale
@@ -568,26 +544,25 @@
         </div>
 
         <div class="branch-visual" aria-label="Learned prefix cache branch diagram">
-          <div class="trunk"></div>
           <div class="tree-node center">
             <span class="tag">common mechanism</span>
             <h3>Learned Prefix Cache</h3>
-            <p>Layer-wise learned K/V prefix, frozen backbone, prompt starts after the virtual prefix.</p>
+            <p>The model reads learned keys and values in each layer before it reads the prompt. Its weights stay fixed.</p>
           </div>
-          <div class="tree-node left cartridges">
+          <div class="tree-node">
             <span class="tag">documents</span>
-            <h3>Cartridges</h3>
-            <p>Raw corpus &rarr; SS-PI &rarr; context distillation &rarr; document prefix cache.</p>
+            <h3><a href="cartridges.html">Cartridges →</a></h3>
+            <p>Train a prefix on practice questions about a document.</p>
           </div>
-          <div class="tree-node right reason">
+          <div class="tree-node">
             <span class="tag">reasoning</span>
-            <h3>ReasonCACHE</h3>
-            <p>Curated reasoning traces &rarr; next-token or prefix training &rarr; reasoning prefix cache.</p>
+            <h3><a href="reasoncache.html">ReasonCACHE →</a></h3>
+            <p>Train a prefix on worked examples of reasoning.</p>
           </div>
-          <div class="tree-node left arci">
-            <span class="tag">bridge</span>
-            <h3>AR-PI</h3>
-            <p>Raw skills or documents &rarr; active-reading traces &rarr; KL or NTP &rarr; induced prefix cache.</p>
+          <div class="tree-node">
+            <span class="tag">skills and documents</span>
+            <h3><a href="#arci">Active reading →</a></h3>
+            <p>Generate examples as the model reads, then use them to train a prefix.</p>
           </div>
         </div>
       </div>
@@ -598,12 +573,12 @@
         <div class="section-head">
           <div>
             <div class="section-kicker">Taxonomy</div>
-            <h2>The mechanism is not the missing piece.</h2>
+            <h2>How a source becomes a learned prefix</h2>
           </div>
           <p>
-            The cleaner decomposition is source material, prefix induction,
-            training objective, and learned prefix cache. That separates the
-            research question from the serving primitive.
+            Prefix Induction (PI) turns documents, skills or demonstrations
+            into examples for training. The training objective determines
+            what the resulting Learned Prefix Cache (LPC) learns to do.
           </p>
         </div>
 
@@ -1366,7 +1341,7 @@
       <div>
         <a href="reasoncache.html">ReasonCACHE</a>
         &nbsp;/&nbsp;
-        <a href="cartridges_visualization.html">Cartridges</a>
+        <a href="cartridges.html">Cartridges</a>
         &nbsp;/&nbsp;
         <a href="peft_evolution.html">PEFT evolution</a>
         &nbsp;/&nbsp;

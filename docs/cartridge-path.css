@@ -1,4 +1,4 @@
-/* The four linked document-memory studies share navigation and chart colors. */
+/* The linked document-memory studies share navigation and chart colors. */
 :root {
   --blue: #9cbefc;
   --body-copy: #ced9e8;
@@ -183,3 +183,14 @@
 .study #capacity { margin-top: 12px; }
 .study .large { overflow-wrap: anywhere; }
 .study .panel > .chart-foot { max-width: none; }
+
+.cart-crumb { display: flex; align-items: center; gap: 14px; }
+.cart-crumb a + a {
+  padding-left: 14px; border-left: 1px solid var(--edge);
+  font-size: .94rem; color: var(--mint); text-decoration: none; font-weight: 600;
+}
+.cart-crumb a + a:hover { text-decoration: underline; }
+@media (max-width: 790px) {
+  .site-header:has(.cart-crumb) { align-items: flex-start; flex-direction: column; gap: 14px; }
+  .cart-crumb + nav { flex-wrap: wrap; gap: 6px 14px; }
+}
