@@ -173,7 +173,12 @@ def hline(ax, v, label, color=None, dash="4 4", at="right"):
         f'<line x1="{ax.px0}" y1="{y:.1f}" x2="{ax.px1}" y2="{y:.1f}" '
         f'stroke="{color}" stroke-width="1" stroke-dasharray="{dash}" opacity="0.7"/>'
     ]
-    if label:
+    if label and at == "margin":
+        lines = [label] if isinstance(label, str) else list(label)
+        y0 = y + 4 - 6 * (len(lines) - 1)
+        for i, line in enumerate(lines):
+            out.append(text(ax.px1 + 8, y0 + 12 * i, line, size=11, fill=T["ink"]))
+    elif label:
         x = ax.px1 if at == "right" else ax.px0 + 6
         out.append(
             text(
@@ -293,7 +298,7 @@ def fig_cost(d):
         "cost",
         "Hours to train one cartridge",
         "Horizontal bars of wall-clock hours per cartridge on one GPU. The "
-        "paper-length recipe takes 16.6 to 23.5 hours on an A100 and a projected "
+        "Cartridges at Scale recipe takes 16.6 to 23.5 hours on an A100 and a projected "
         "6.2 to 8.8 hours on an H100; the 240-update recipe takes 5.0 hours on an "
         "A100 and 1.9 to 2.2 hours on an H100; the 14B reader takes 4.1 to 4.2 "
         "hours on an H100 and the 36B reader 8.8 to 9.0 hours on an H200.",
@@ -314,8 +319,10 @@ def fig_noise(d):
         "resolution 100 to 400</title></rect>"
     ]
     body += grid_y(ax, [1, 2, 5, 10, 20, 50, 100, 200, 500], lambda v: f"{v:g}")
-    body += hline(ax, cb["center"], "critical batch, about 200")
-    body += hline(ax, ns["recipe_batch"], "the recipe's batch, 128")
+    body += hline(ax, cb["center"], ("critical batch", "about 200"), at="margin")
+    body += hline(
+        ax, ns["recipe_batch"], ("Cartridges at Scale", "batch, 128"), at="margin"
+    )
     body += axis_x(
         ax,
         range(len(cats)),
@@ -365,7 +372,7 @@ def fig_noise(d):
         "Gradient noise scale of cartridge training on four patient records",
         "Line chart on a log axis. From update 60 to the end the Adam-preconditioned "
         "noise scale of all four patients stays between 56 and 345 sequences, around "
-        "a shaded band from 100 to 400 with the recipe's batch of 128 just below its "
+        "a shaded band from 100 to 400 with the Cartridges at Scale batch of 128 just below its "
         "center of 200. At the start the native scale is 2 to 3 sequences and the "
         "fitted start 7 to 10.",
         body,
