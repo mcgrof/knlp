@@ -4,36 +4,83 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0e151f" />
-    <title>Training KV cartridges with fewer tokens | knlp</title>
-    <meta name="description" content="On four LongHealth records, a smaller training batch improved Qwen3-8B answer scores with one-third fewer training tokens. Compare three budgets and see how training loss differs from answer quality." />
+    <title>Cartridge accuracy and training time | knlp</title>
+    <meta name="description" content="With Qwen3-8B on LongHealth, our smaller-batch settings improved accuracy on four records at equal tokens. On H100, time to the same answer accuracy varied by run." />
     <link rel="canonical" href="https://knlp.io/cartridges-optimal-training.html" />
     <link rel="stylesheet" href="kv-frontier.css" />
     <link rel="stylesheet" href="cartridges-optimal-training.css" />
   </head>
   <body>
-    <a class="skip-link" href="#main">Skip to results</a>
+    <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header page-width">
       <a class="brand" href="index.html"><span aria-hidden="true">kn</span>knlp</a>
       <nav aria-label="On this page">
         <a href="#quality">Accuracy</a>
-        <a href="#matched">Time</a>
+        <a href="#answers">Time</a>
+        <a href="#replicate">Run the test</a>
         <a href="#recipe">Settings</a>
-        <a href="#theory">Why it works</a>
         <a href="#sources">Sources</a>
       </nav>
     </header>
     <main id="main" class="page-width">
       <section id="conclusion" aria-labelledby="headline">
         <div class="intro">
-          <div>
-            <p class="eyebrow">KV cache <span>/</span> Cartridge training</p>
-            <h1 id="headline">Better answers with<br /><em>a third fewer tokens.</em></h1>
-          </div>
+          <p class="eyebrow">KV cache research <span>/</span> Qwen3-8B on LongHealth</p>
+          <h1 id="headline">Cartridge training <em>time and accuracy</em></h1>
+          <p class="goal">We set out to improve answer accuracy and reduce the time it takes to train a cartridge. Our 80-epoch baseline would take an estimated <a href="#cost">16.6–23.4 hours</a> per patient record on one A100.</p>
           <div class="lead">
-            <p>A <strong>cartridge</strong> is a small, trained KV cache that stands in for a document. We trained one per LongHealth record, then asked Qwen3-8B to answer questions using the cartridge in place of the record.</p>
-            <p><strong>Batch 32 beat batch 128 on all four records</strong> with 30,720 packed training sequences instead of 46,080.</p>
+            <p>In <cite>Cartridges</cite>, Eyuboglu and colleagues showed how to train a small key-value cache to stand in for a long document. The model can then answer questions without reading the document again.</p>
+            <p>We adapted the method in Hardalov et al.’s <cite>Cartridges at Scale</cite> to train one cartridge at a time. The paper used a global batch of 128 sequences. Our trainer reads one sequence at a time, so we could update the cartridge more often at little extra cost.</p>
+            <p>To choose a batch size, we measured the <a href="#theory">gradient noise scale</a> as proposed by McCandlish and colleagues. For a fitted cache, it suggested diminishing returns beyond 7–10 sequences at the start of training. We tested smaller batches with a lower learning rate and more warmup steps.</p>
           </div>
+          <aside class="reading" aria-labelledby="reading-title">
+            <h2 id="reading-title">Papers behind the experiment</h2>
+            <ul>
+              <li>
+                <span>Eyuboglu et al. · 2025</span>
+                <cite>Cartridges</cite>
+                <div class="paper-links">
+                  <a href="https://arxiv.org/abs/2506.06266">arXiv 2506.06266</a>
+                  <a href="https://podcast.do-not-panic.com/episodes/cartridge-efficient-in-context-learning-via-distillation/" aria-label="Cartridges podcast">Podcast</a>
+                </div>
+              </li>
+              <li>
+                <span>Hardalov et al. · 2026</span>
+                <cite>Cartridges at Scale</cite>
+                <div class="paper-links">
+                  <a href="https://arxiv.org/abs/2606.04557">arXiv 2606.04557</a>
+                  <a href="https://podcast.do-not-panic.com/episodes/training-modular-kv-caches-at-scale/" aria-label="Cartridges at Scale podcast">Podcast</a>
+                  <a href="https://podcast.do-not-panic.com/viz/2026-06-15-training-modular-kv-caches-at-scale-382577.html" aria-label="Cartridges at Scale visualization">Visualization</a>
+                </div>
+              </li>
+              <li>
+                <span>McCandlish, Kaplan, Amodei and the OpenAI Dota Team · 2018</span>
+                <cite>An Empirical Model of Large-Batch Training</cite>
+                <div class="paper-links">
+                  <a href="https://arxiv.org/abs/1812.06162">arXiv 1812.06162</a>
+                  <a href="https://podcast.do-not-panic.com/episodes/gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training/" aria-label="Gradient noise scale podcast">Podcast</a>
+                  <a href="https://podcast.do-not-panic.com/viz/2026-10-30-gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training-5adba4.html" aria-label="Gradient noise scale visualization">Visualization</a>
+                </div>
+              </li>
+            </ul>
+          </aside>
         </div>
+        <section class="outcomes" aria-labelledby="outcomes-title">
+          <h2 id="outcomes-title">Accuracy improved. Time savings remain uncertain.</h2>
+          <div class="result-list">
+            <a href="#quality">
+              <span class="metric-label">Answer accuracy · A100 · Four records</span>
+              <strong>74.3% → 79.1%</strong>
+              <span>With the same number of training tokens, the batch-32 settings beat batch 128 on all four records. We used one training seed. With a third fewer tokens, batch 32 still averaged 79.6%.</span>
+            </a>
+            <a href="#answers">
+              <span class="metric-label">Time to the same accuracy · H100 · Two records</span>
+              <strong>Earlier in 1 of 4 pairs</strong>
+              <span>Batch 10 reached batch 40’s final score in 95 minutes versus 128 in one pair. Both batches reached it at the same checkpoint in two pairs. Batch 10 missed it in the fourth.</span>
+            </a>
+          </div>
+          <p class="scope">The smaller batch processed tokens at about the same rate. In a <a href="#full-length">separate comparison with 80-epoch runs</a>, it often reached the final score with fewer tokens. We need a test with a target set in advance to measure the time saving. <a href="#replicate">Run the comparison on your GPU →</a></p>
+        </section>
         <div class="explorer" id="quality">
           <div class="plot-heading-row">
             <h2 id="quality-title">Answer accuracy by record</h2>
@@ -41,10 +88,10 @@
           </div>
           <fieldset class="budget">
             <legend class="visually-hidden">Training tokens for batch 32 relative to batch 128</legend>
-            <input type="radio" name="budget" value="third" id="budget-third" checked />
-            <label for="budget-third">⅓ fewer tokens</label>
-            <input type="radio" name="budget" value="equal" id="budget-equal" />
+            <input type="radio" name="budget" value="equal" id="budget-equal" checked />
             <label for="budget-equal">Equal tokens</label>
+            <input type="radio" name="budget" value="third" id="budget-third" />
+            <label for="budget-third">⅓ fewer tokens</label>
             <input type="radio" name="budget" value="half" id="budget-half" />
             <label for="budget-half">Half the tokens</label>
             <div class="panes" aria-live="polite">
@@ -212,11 +259,11 @@
               </div>
             </div>
           </fieldset>
-          <p class="explainer"><strong>How far can we cut?</strong> With a third fewer training tokens, all four scores rose. Halving a shorter budget lowered three of four scores. We still don’t know the best stopping point.</p>
+          <p class="explainer"><strong>Cutting the token budget in half hurt accuracy.</strong> In a shorter test, batch 32 trained on 15,360 sequences and batch 128 trained on 30,720. Batch 32 scored lower on three of the four records.</p>
         </div>
         <details class="methods">
           <summary>How we scored the four records <span>All checkpoints</span></summary>
-          <p>Each row compares runs with the same record, fitted starting cache and training seed (42). We changed the batch, peak learning rate and schedule together. The average weights each record equally. With one training seed and different question sets, the mean describes these runs only.</p>
+          <p>Each row compares runs with the same record, fitted starting cache and training seed (42). We changed the batch, peak learning rate and warmup together, so the gain applies to that combination. Each record counts equally in the mean. With one training seed and different question sets, the mean describes these runs only.</p>
           <p>For records 01 and 05 we asked 32 and 31 questions, respectively. We averaged three generations per question, then averaged within each fact family and weighted the 25 and 26 families equally. For 03 and 06 we averaged six runs of a 20-question test. These are development scores. A different seed could change close results.</p>
           <div class="scroll" role="region" tabindex="0" aria-label="Accuracy at each checkpoint">
             <table>
@@ -238,109 +285,52 @@
         </details>
       </section>
 
-      <section id="matched" class="chapter" aria-labelledby="matched-title">
-        <p class="eyebrow">01 <span>/</span> Training time</p>
-        <h2 id="matched-title">Where the 2.0–2.4× speedup holds</h2>
-        <p class="deck">On one RTX 4090, batch 32 reached a target loss in 44–53 minutes. Batch 128 took 106 minutes. This short test measured how well the cartridge copied the model’s answers on <strong>one record</strong>. It did not test whether those answers were correct.</p>
+      <section id="answers" class="chapter" aria-labelledby="answers-title">
+        <p class="eyebrow">01 <span>/</span> Training time on H100</p>
+        <h2 id="answers-title">Batch 10 reached the target first in one pair</h2>
+        <p class="deck">We ran two training seeds on each of two records. Each pair had its own target, the final answer accuracy of batch 40. We checked both batches every 2,400 packs and compared the first checkpoint at or above that score.</p>
         <div class="duo">
           <figure class="panel">
-            <figcaption>Minutes to the same loss <small>Record 01 · RTX 4090 · lower is better</small></figcaption>
-            <!-- fig:speedup -->
-<svg viewBox="0 0 500 162" width="100%" height="auto" role="img" aria-labelledby="speedup-t speedup-d" class="fig">
-<title id="speedup-t">Time to the common loss target</title>
-<desc id="speedup-d">128 · order 1 took 106.2 minutes. 32 · order 1 took 44.3 minutes. 32 · order 2 took 53.0 minutes.</desc>
-<text x="1.0" y="19.0" text-anchor="start" fill="var(--muted)" font-size="16" font-weight="500" >Batch</text>
-<text x="497.0" y="19.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >Minutes</text>
-<text x="1.0" y="57.0" text-anchor="start" fill="var(--ink)" font-size="17" font-weight="500" >128 · order 1</text>
-<rect x="126" y="44" width="286" height="16" rx="5" fill="var(--line)"/>
-<rect x="126" y="44" width="286.00" height="16" rx="5" fill="var(--large)"/>
-<text x="497.0" y="58.0" text-anchor="end" fill="var(--large)" font-size="19" font-weight="650" >106.2</text>
-<text x="1.0" y="100.0" text-anchor="start" fill="var(--ink)" font-size="17" font-weight="500" >32 · order 1</text>
-<rect x="126" y="87" width="286" height="16" rx="5" fill="var(--line)"/>
-<rect x="126" y="87" width="119.36" height="16" rx="5" fill="var(--small)"/>
-<text x="497.0" y="101.0" text-anchor="end" fill="var(--small)" font-size="19" font-weight="650" >44.3</text>
-<text x="1.0" y="143.0" text-anchor="start" fill="var(--ink)" font-size="17" font-weight="500" >32 · order 2</text>
-<rect x="126" y="130" width="286" height="16" rx="5" fill="var(--line)"/>
-<rect x="126" y="130" width="142.76" height="16" rx="5" fill="var(--small)"/>
-<text x="497.0" y="144.0" text-anchor="end" fill="var(--small)" font-size="19" font-weight="650" >53.0</text>
+            <figcaption>Minutes to first reach the target <small>Same record and seed in each pair · lower is better</small></figcaption>
+            <!-- fig:timing -->
+<svg viewBox="0 0 500 270" width="100%" height="auto" role="img" aria-labelledby="timing-t timing-d" class="fig">
+<title id="timing-t">H100 minutes to match answer accuracy</title>
+<desc id="timing-d">01 / 42 batch 10 first matched at 95.3 minutes. Batch 40 first matched at 127.6 minutes. 01 / 43 batch 10 first matched at 63.5 minutes. Batch 40 first matched at 63.4 minutes. 05 / 42 batch 10 first matched at 62.1 minutes. Batch 40 first matched at 61.8 minutes. 05 / 43 batch 10 did not match the target in 125.2 minutes. Batch 40 first matched at 124.0 minutes.</desc>
+<text x="1.0" y="19.0" text-anchor="start" fill="var(--muted)" font-size="16" font-weight="500" >Record / seed</text>
+<text x="497.0" y="19.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >Batch 10</text>
+<text x="1.0" y="63.0" text-anchor="start" fill="var(--ink)" font-size="17" font-weight="650" >01 / 42</text>
+<line x1="125.00" y1="47.00" x2="273.69" y2="47.00" stroke="var(--small)" stroke-width="10"/>
+<text x="281.7" y="53.0" text-anchor="start" fill="var(--small)" font-size="16" font-weight="650" >95.3</text>
+<text x="498.0" y="63.0" text-anchor="end" fill="var(--small)" font-size="16" font-weight="600" >Earlier</text>
+<line x1="125.00" y1="68.00" x2="323.98" y2="68.00" stroke="var(--large)" stroke-width="10"/>
+<text x="332.0" y="74.0" text-anchor="start" fill="var(--large)" font-size="16" font-weight="650" >127.6</text>
+<line x1="1.00" y1="87.00" x2="498.00" y2="87.00" stroke="var(--line)" stroke-width="1"/>
+<text x="1.0" y="122.0" text-anchor="start" fill="var(--ink)" font-size="17" font-weight="650" >01 / 43</text>
+<line x1="125.00" y1="106.00" x2="224.10" y2="106.00" stroke="var(--small)" stroke-width="10"/>
+<text x="232.1" y="112.0" text-anchor="start" fill="var(--small)" font-size="16" font-weight="650" >63.5</text>
+<text x="498.0" y="122.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="600" >Same check</text>
+<line x1="125.00" y1="127.00" x2="223.93" y2="127.00" stroke="var(--large)" stroke-width="10"/>
+<text x="231.9" y="133.0" text-anchor="start" fill="var(--large)" font-size="16" font-weight="650" >63.4</text>
+<line x1="1.00" y1="146.00" x2="498.00" y2="146.00" stroke="var(--line)" stroke-width="1"/>
+<text x="1.0" y="181.0" text-anchor="start" fill="var(--ink)" font-size="17" font-weight="650" >05 / 42</text>
+<line x1="125.00" y1="165.00" x2="221.84" y2="165.00" stroke="var(--small)" stroke-width="10"/>
+<text x="229.8" y="171.0" text-anchor="start" fill="var(--small)" font-size="16" font-weight="650" >62.1</text>
+<text x="498.0" y="181.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="600" >Same check</text>
+<line x1="125.00" y1="186.00" x2="221.36" y2="186.00" stroke="var(--large)" stroke-width="10"/>
+<text x="229.4" y="192.0" text-anchor="start" fill="var(--large)" font-size="16" font-weight="650" >61.8</text>
+<line x1="1.00" y1="205.00" x2="498.00" y2="205.00" stroke="var(--line)" stroke-width="1"/>
+<text x="1.0" y="240.0" text-anchor="start" fill="var(--ink)" font-size="17" font-weight="650" >05 / 43</text>
+<text x="124.0" y="230.0" text-anchor="start" fill="var(--warn)" font-size="16" font-weight="600" >Target missed</text>
+<text x="498.0" y="239.0" text-anchor="end" fill="var(--warn)" font-size="19" font-weight="500" >—</text>
+<line x1="125.00" y1="245.00" x2="318.37" y2="245.00" stroke="var(--large)" stroke-width="10"/>
+<text x="326.4" y="251.0" text-anchor="start" fill="var(--large)" font-size="16" font-weight="650" >124.0</text>
 </svg>
-<!-- /fig:speedup -->
-            <p>At equal tokens, each run took about 106 minutes. The smaller batch saved time by reaching the target earlier. Processing each sequence still took about 0.83 seconds.</p>
+<!-- /fig:timing -->
+            <div class="legend"><span class="small">Batch 10</span><span class="large">Batch 40</span></div>
+            <p>In both middle rows, the batches first reached the target at 4,800 packs. On record 05 with seed 43, batch 10 still fell short at 9,600 packs.</p>
           </figure>
           <figure class="panel">
-            <figcaption>Held-out loss by sequences seen <small>From sequence 1,920 · dashed lines show the second shuffle</small></figcaption>
-            <!-- fig:matched -->
-<svg viewBox="0 0 500 261" width="100%" height="auto" role="img" aria-labelledby="matched-t matched-d" class="fig">
-<title id="matched-t">Held-out loss by packed sequences seen</title>
-<desc id="matched-d">From 1,920 sequences onward. Batch 32 first clears 0.017825 at 3,200 and 3,840 sequences. The second order uses dashed lines.</desc>
-<line x1="72.00" y1="211.00" x2="468.00" y2="211.00" stroke="var(--line)" stroke-width="1"/>
-<text x="62.0" y="216.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >0.017</text>
-<line x1="72.00" y1="164.00" x2="468.00" y2="164.00" stroke="var(--line)" stroke-width="1"/>
-<text x="62.0" y="169.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >0.019</text>
-<line x1="72.00" y1="117.00" x2="468.00" y2="117.00" stroke="var(--line)" stroke-width="1"/>
-<text x="62.0" y="122.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >0.021</text>
-<line x1="72.00" y1="70.00" x2="468.00" y2="70.00" stroke="var(--line)" stroke-width="1"/>
-<text x="62.0" y="75.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >0.023</text>
-<text x="72.0" y="247.0" text-anchor="middle" fill="var(--muted)" font-size="16" font-weight="500" >1,920</text>
-<text x="204.0" y="247.0" text-anchor="middle" fill="var(--muted)" font-size="16" font-weight="500" >3,840</text>
-<text x="336.0" y="247.0" text-anchor="middle" fill="var(--muted)" font-size="16" font-weight="500" >5,760</text>
-<text x="468.0" y="247.0" text-anchor="middle" fill="var(--muted)" font-size="16" font-weight="500" >7,680</text>
-<line x1="72.00" y1="191.61" x2="468.00" y2="191.61" stroke="var(--accent)" stroke-width="2" stroke-dasharray="5 4"/>
-<polyline points="72.0,101.8 116.0,130.6 160.0,150.4 204.0,163.8 248.0,171.7 292.0,175.5 336.0,178.6 380.0,184.6 424.0,187.9 468.0,191.6" fill="none" stroke="var(--large)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
-<polyline points="72.0,55.1 116.0,99.7 160.0,128.4 204.0,145.6 248.0,158.2 292.0,167.0 336.0,173.2 380.0,177.7 424.0,181.2 468.0,183.9" fill="none" stroke="var(--large)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
-<polyline points="72.0,173.6 116.0,186.7 160.0,192.8 204.0,198.7 248.0,202.4 292.0,204.1 336.0,206.5 380.0,208.2 424.0,209.1 468.0,210.8" fill="none" stroke="var(--small)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="160.0" cy="192.8" r="6" fill="var(--small)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1 · 3,200 packs · 0.017775</title></circle>
-<polyline points="72.0,175.0 116.0,160.2 160.0,185.0 204.0,193.7 248.0,197.7 292.0,200.1 336.0,203.0 380.0,204.9 424.0,206.1 468.0,207.3" fill="none" stroke="var(--small)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
-<circle cx="204.0" cy="193.7" r="6" fill="var(--surface)" stroke="var(--small)" stroke-width="2"><title>batch 32 at 0.035, order 2 · 3,840 packs · 0.017738</title></circle>
-</svg>
-<!-- /fig:matched -->
-            <div class="legend"><span class="large">Batch 128</span><span class="small">Batch 32</span><span class="target">Target 0.017825</span></div>
-          </figure>
-        </div>
-        <details class="methods">
-          <summary>How we timed the loss threshold <span>Five runs</span></summary>
-          <p>We set the target to the final distillation loss of the first batch-128 run after 7,680 sequences. We checked 192 held-out rows every 640 sequences. We shuffled the training data two ways. The two batch-32 runs first reached the target at 3,200 and 3,840 sequences and stayed below it. Times run from launch to the logged training step just before evaluation. The true crossing could be earlier between checkpoints.</p>
-          <p>Changing the data order also changes how the held-out rows are packed. With its own batch-128 target of 0.018154, order 2 reaches the threshold at 3,200 sequences. The lower learning rate alone didn’t explain the gain. At batch 128 and 0.035, the first order needed all 7,680 sequences to reach the common target.</p>
-          <div class="scroll" role="region" tabindex="0" aria-label="Loss checkpoints">
-            <table>
-              <caption>Held-out loss at all checkpoints. The last column changes the learning rate only for batch 128.</caption>
-              <thead><tr><th scope="col">Sequences</th><th scope="col">128 · order 1</th><th scope="col">32 · order 1</th><th scope="col">128 · order 2</th><th scope="col">32 · order 2</th><th scope="col">128 · low rate</th></tr></thead>
-              <tbody>
-                <tr><th scope="row">0</th><td>0.031967</td><td>0.031967</td><td>0.031212</td><td>0.031212</td><td>0.031967</td></tr>
-                <tr><th scope="row">640</th><td>0.028053</td><td>0.022178</td><td>0.039645</td><td>0.021998</td><td>0.025874</td></tr>
-                <tr><th scope="row">1,280</th><td>0.024008</td><td>0.019507</td><td>0.027308</td><td>0.019429</td><td>0.023177</td></tr>
-                <tr><th scope="row">1,920</th><td>0.021646</td><td>0.018593</td><td>0.023632</td><td>0.018532</td><td>0.021490</td></tr>
-                <tr><th scope="row">2,560</th><td>0.020422</td><td>0.018033</td><td>0.021736</td><td>0.019160</td><td>0.020465</td></tr>
-                <tr><th scope="row">3,200</th><td>0.019580</td><td>0.017775</td><td>0.020513</td><td>0.018106</td><td>0.019682</td></tr>
-                <tr><th scope="row">3,840</th><td>0.019010</td><td>0.017522</td><td>0.019783</td><td>0.017738</td><td>0.019198</td></tr>
-                <tr><th scope="row">4,480</th><td>0.018674</td><td>0.017368</td><td>0.019247</td><td>0.017566</td><td>0.018776</td></tr>
-                <tr><th scope="row">5,120</th><td>0.018509</td><td>0.017293</td><td>0.018872</td><td>0.017463</td><td>0.018463</td></tr>
-                <tr><th scope="row">5,760</th><td>0.018380</td><td>0.017192</td><td>0.018607</td><td>0.017339</td><td>0.018257</td></tr>
-                <tr><th scope="row">6,400</th><td>0.018125</td><td>0.017118</td><td>0.018415</td><td>0.017259</td><td>0.018038</td></tr>
-                <tr><th scope="row">7,040</th><td>0.017982</td><td>0.017079</td><td>0.018268</td><td>0.017207</td><td>0.017913</td></tr>
-                <tr><th scope="row">7,680</th><td>0.017825</td><td>0.017008</td><td>0.018154</td><td>0.017156</td><td>0.017797</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p>In a separate short A100 test, records 01 and 05 both reached their own batch-128 target by 3,840 sequences at batch 32. Record 05 rose above it at 7,040 before recovering. A single crossing can be temporary.</p>
-        </details>
-        <aside class="caution">
-          <h3>Does that halve an 80-epoch run?</h3>
-          <p>We don’t know. The 80-epoch experiment compared two ways to initialize the cartridge, both at batch 128. No full-length comparison has established a 2× saving at equal answer quality on an A100 or H100.</p>
-        </aside>
-      </section>
-
-      <section id="answers" class="chapter" aria-labelledby="answers-title">
-        <p class="eyebrow">02 <span>/</span> A second accuracy test</p>
-        <div class="split">
-          <div>
-            <h2 id="answers-title">The smaller batch also helped with longer sequences</h2>
-            <p>On H100s we trained with 8,192-token packs. We reduced the batch from 40 packs to 10 and trained both keys and values. Both batch sizes processed 9,600 packs per run in about 2.1 hours.</p>
-            <p class="lift">+6.7 <span>percentage points</span></p>
-            <p>Mean accuracy rose from <strong>72.5% to 79.2%</strong>. In three of four paired runs, the smaller batch reached the larger batch’s final score in half to three-quarters of the time. The fourth fell short.</p>
-          </div>
-          <figure class="panel">
-            <figcaption>Answer accuracy by packs seen <small>H100 · two records × two training seeds</small></figcaption>
+            <figcaption>Mean answer accuracy <small>Training packs of 8,192 tokens · both keys and values trained</small></figcaption>
             <!-- fig:accuracy -->
 <svg viewBox="0 0 500 270" width="100%" height="auto" role="img" aria-labelledby="accuracy-t accuracy-d" class="fig">
 <title id="accuracy-t">H100 development accuracy by packs seen</title>
@@ -375,33 +365,118 @@
 <text x="410.0" y="63.4" text-anchor="start" fill="var(--small)" font-size="20" font-weight="700" >79.2%</text>
 </svg>
 <!-- /fig:accuracy -->
-            <p>Each point averages four training runs. The final score uses six generation seeds. Earlier scores use three.</p>
+            <p>At 9,600 packs, mean accuracy rose from <strong>72.5% to 79.2%</strong>. We averaged four runs, with three generation seeds at early checkpoints and six at the end.</p>
           </figure>
         </div>
+        <p class="scope">Batch 10 reached the target in 50–75% of the scheduled training time in three pairs and held it at the next check. Batch 40 also hit its target halfway through two of those runs. These targets come from completed runs. Choosing a stopping point in advance remains an open question.</p>
         <details class="methods">
-          <summary>Which runs improved? <span>Paired scores and uncertainty</span></summary>
-          <p>We used the same 32 and 31 development questions as in the A100 test on records 01 and 05. With both keys and values trainable, the 95% interval for the gain was <strong>+2.2 to +11.5 points</strong>. We resampled fact families within records 10,000 times. This interval measures variation across question families within the two records. It cannot tell us how much results will vary on new records.</p>
-          <div class="scroll" role="region" tabindex="0" aria-label="H100 score differences">
+          <summary>Accuracy at each checkpoint and final scores <span>Paired scores and uncertainty</span></summary>
+          <p>We scored every checkpoint with the same three generation seeds. The first match can be temporary. On record 05 with seed 42, batch 40 slipped below the target at 7,200 packs while batch 10 stayed above it. On record 01 with seed 43, both stayed at or above the target.</p>
+          <div class="scroll" role="region" tabindex="0" aria-label="Accuracy at four H100 checkpoints">
             <table>
-              <caption>Final accuracy and first sustained match to the batch-40 score</caption>
-              <thead><tr><th scope="col">Record / seed</th><th scope="col">Batch 40</th><th scope="col">Batch 10</th><th scope="col">Change</th><th scope="col">Time used</th></tr></thead>
+              <caption>Timing test by packs processed. Bold marks the first score at or above the target.</caption>
+              <thead><tr><th scope="col">Record / seed</th><th scope="col">Batch</th><th scope="col">Target</th><th scope="col">2,400</th><th scope="col">4,800</th><th scope="col">7,200</th><th scope="col">9,600</th></tr></thead>
               <tbody>
-                <tr><th scope="row">01 / 42</th><td>77.3%</td><td>83.0%</td><td>+5.7 pts</td><td>75%</td></tr>
-                <tr><th scope="row">01 / 43</th><td>68.0%</td><td>81.3%</td><td>+13.3 pts</td><td>50%</td></tr>
-                <tr><th scope="row">05 / 42</th><td>69.0%</td><td>80.1%</td><td>+11.1 pts</td><td>50%</td></tr>
-                <tr><th scope="row">05 / 43</th><td>75.6%</td><td>72.2%</td><td>−3.4 pts</td><td>No match</td></tr>
+                <tr><th scope="row">01 / 42</th><td>40</td><td>78.7%</td><td>73.3%</td><td>70.7%</td><td>73.3%</td><td><strong>78.7%</strong></td></tr>
+                <tr><th scope="row">01 / 42</th><td>10</td><td>78.7%</td><td>75.3%</td><td>72.7%</td><td><strong>85.3%</strong></td><td>83.3%</td></tr>
+                <tr><th scope="row">01 / 43</th><td>40</td><td>66.7%</td><td>63.3%</td><td><strong>66.7%</strong></td><td>68.0%</td><td>66.7%</td></tr>
+                <tr><th scope="row">01 / 43</th><td>10</td><td>66.7%</td><td>61.3%</td><td><strong>82.0%</strong></td><td>78.0%</td><td>81.3%</td></tr>
+                <tr><th scope="row">05 / 42</th><td>40</td><td>69.9%</td><td>62.8%</td><td><strong>73.1%</strong></td><td>69.2%</td><td>69.9%</td></tr>
+                <tr><th scope="row">05 / 42</th><td>10</td><td>69.9%</td><td>64.7%</td><td><strong>71.2%</strong></td><td>72.4%</td><td>79.5%</td></tr>
+                <tr><th scope="row">05 / 43</th><td>40</td><td>76.3%</td><td>62.2%</td><td>66.7%</td><td>67.9%</td><td><strong>76.3%</strong></td></tr>
+                <tr><th scope="row">05 / 43</th><td>10</td><td>76.3%</td><td>55.8%</td><td>65.6%</td><td>73.5%</td><td>71.2%</td></tr>
               </tbody>
             </table>
           </div>
-          <p>For time to a match, we compared three generation seeds at every checkpoint, including the endpoint, and required the score to hold at the next checkpoint. The final accuracy columns use all six seeds.</p>
-          <p>Training only the values gave four more positive small-batch comparisons. That accounts for seven wins in eight across both training methods. With both keys and values trainable, the count is three of four.</p>
+          <p>We used the same 32 and 31 development questions as in the A100 test on records 01 and 05. With both keys and values trainable, the 95% interval for the gain was <strong>+2.2 to +11.5 points</strong>. We resampled fact families within records 10,000 times. This interval measures variation across question families within the two records. It cannot tell us how much results will vary on new records.</p>
+          <div class="scroll" role="region" tabindex="0" aria-label="H100 score differences">
+            <table>
+              <caption>Final accuracy after 9,600 packs, averaged over six generation seeds</caption>
+              <thead><tr><th scope="col">Record / seed</th><th scope="col">Batch 40</th><th scope="col">Batch 10</th><th scope="col">Change</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">01 / 42</th><td>77.3%</td><td>83.0%</td><td>+5.7 pts</td></tr>
+                <tr><th scope="row">01 / 43</th><td>68.0%</td><td>81.3%</td><td>+13.3 pts</td></tr>
+                <tr><th scope="row">05 / 42</th><td>69.0%</td><td>80.1%</td><td>+11.1 pts</td></tr>
+                <tr><th scope="row">05 / 43</th><td>75.6%</td><td>72.2%</td><td>−3.4 pts</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Times include training only. Fitting the starting cache and scoring the answers take additional time.</p>
+          <p>When we trained only the values, batch 10 scored higher at the end in four of four pairs. In three of those pairs, it also reached the target early and held it at the next checkpoint.</p>
         </details>
+        <article class="long-run" id="full-length">
+          <p class="eyebrow">A100 <span>/</span> 80-epoch comparison</p>
+          <h2>Shorter runs often matched the final score</h2>
+          <p class="deck">Batch 32 matched or exceeded the 80-epoch score in <strong>12 of 16 comparisons</strong> using <strong>32–45% of the training tokens</strong>. On record 05, one run fell 8.8 points short. We chose this comparison after the runs finished, so it gives us a reason to test early stopping.</p>
+          <div class="record-strip" aria-label="Batch 32 scores at or above the 80-epoch score by record">
+            <div><span>Record 01</span><strong>3 of 4</strong><span class="track" aria-hidden="true" style="--share:75%"></span></div>
+            <div><span>Record 03</span><strong>4 of 4</strong><span class="track" aria-hidden="true" style="--share:100%"></span></div>
+            <div><span>Record 05</span><strong>3 of 4</strong><span class="track" aria-hidden="true" style="--share:75%"></span></div>
+            <div><span>Record 06</span><strong>2 of 4</strong><span class="track" aria-hidden="true" style="--share:50%"></span></div>
+          </div>
+          <p>We compared two training seeds for each of two starting caches against one long run per start. The comparisons share baselines. Batch 128 may also have reached its final score early, so these token counts alone cannot establish a speedup.</p>
+          <details class="methods">
+            <summary>All 16 comparisons <span>Scores and token budgets</span></summary>
+            <p>Each short run used 1,440 updates of 32 sequences, or 46,080 sequences. The token share divides that budget by the batch-128 budget for the same record. Each sequence contains 2,048 tokens. Both the learning rate and the warmup changed with batch size.</p>
+            <div class="scroll" role="region" tabindex="0" aria-label="Accuracy relative to the long run">
+              <table>
+                <caption>✓ reached the 80-epoch score in that row. ↓ fell short.</caption>
+                <thead><tr><th scope="col">Record · start</th><th scope="col">Batch 128 steps</th><th scope="col">Token share</th><th scope="col">128 · 80 epochs</th><th scope="col">32 · seed 42</th><th scope="col">32 · seed 43</th></tr></thead>
+                <tbody>
+                <tr><th scope="row">01 · Direct</th><td>1,130</td><td>31.9%</td><td>86.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>90.7%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>88.7%</td></tr>
+                <tr><th scope="row">01 · Fitted</th><td>1,130</td><td>31.9%</td><td>89.3%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Below target, score </span>84.7%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>92.0%</td></tr>
+                <tr><th scope="row">03 · Direct</th><td>1,041</td><td>34.6%</td><td>66.7%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>67.5%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>71.7%</td></tr>
+                <tr><th scope="row">03 · Fitted</th><td>1,041</td><td>34.6%</td><td>70.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>75.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>77.5%</td></tr>
+                <tr><th scope="row">05 · Direct</th><td>933</td><td>38.6%</td><td>73.1%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>76.3%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Below target, score </span>64.3%</td></tr>
+                <tr><th scope="row">05 · Fitted</th><td>933</td><td>38.6%</td><td>76.9%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>86.5%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>84.0%</td></tr>
+                <tr><th scope="row">06 · Direct</th><td>800</td><td>45.0%</td><td>65.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>69.2%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Below target, score </span>57.5%</td></tr>
+                <tr><th scope="row">06 · Fitted</th><td>800</td><td>45.0%</td><td>68.3%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>70.0%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Below target, score </span>67.5%</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>For records 01 and 05, we used the v3 family scores with three generation seeds. For 03 and 06, we used the 20-question panel with three evaluations for the long runs and six for the short runs. Scoring all four long-run checkpoints for 03 and 06 six times would make the comparison more consistent.</p>
+            <p>The direct starts on all four records and fitted starts on 01 and 05 account for 9 of 12 matches. The fitted starts on 03 and 06 add 3 of 4. Both subsets use the same 1,440-update cutoff.</p>
+          </details>
+        </article>
+      </section>
+
+      <section id="replicate" class="chapter" aria-labelledby="replicate-title">
+        <p class="eyebrow">02 <span>/</span> Independent replication</p>
+        <h2 id="replicate-title">Help measure time to the same accuracy</h2>
+        <p class="deck">Run both settings on the same GPU. We especially need repeat runs on record 05, where changing the seed moved the short-run score by 12 points with a direct start. Results where either setting misses the target are just as useful.</p>
+        <div class="duo experiments">
+          <div>
+            <h3>1. Choose the training budget</h3>
+            <p>Start with the <a href="https://github.com/mcgrof/knlp/blob/main/research/cartridges_cas/BATCH_PAIR.md">setup and data instructions</a>. You’ll need Qwen3-8B, a CUDA GPU and one LongHealth self-study file. From the knlp checkout, choose one profile.</p>
+            <pre><code># 46,080 sequences per batch size
+make defconfig-cas-batch-short
+
+# For 80 epochs instead, use
+# make defconfig-cas-batch-80</code></pre>
+            <p>Budget tens of GPU-hours on an A100 for the full comparison. The short profile tests equal training budgets.</p>
+          </div>
+          <div>
+            <h3>2. Check the plan and run both settings</h3>
+            <p>Use a fresh output directory for each pair. The plan command uses no GPU. The next command trains and scores both cartridges in sequence.</p>
+            <pre><code>export PATIENT=patient_05 SEED=42
+export CUDA_VISIBLE_DEVICES=0
+export OUT_DIR="$PWD/pair-05-42"
+make cas-pair-plan
+make cas-pair</code></pre>
+            <p>Repeat with seed 43 and a new output directory. Keep the data, initialization and GPU fixed.</p>
+          </div>
+        </div>
+        <div class="protocol">
+          <h3>3. Share the complete comparison</h3>
+          <p>The proposed test checks the same 20 questions three times every 15,360 sequences. A setting qualifies when it reaches at least 75% accuracy at two consecutive checks. We record the time of the second check for each setting and count a missing confirmation as a miss. We chose 75% as a common target for this new test.</p>
+          <p>Review <code>summary.json</code> in the output directory and <a href="https://github.com/mcgrof/knlp/issues/new?title=Cartridge%20training%20comparison">share the summary in a knlp issue ↗</a>. Include your GPU, software versions, seed, elapsed times and scores, including misses. Keep records, generated answers and checkpoint files private.</p>
+        </div>
       </section>
 
       <section id="recipe" class="chapter" aria-labelledby="recipe-title">
         <p class="eyebrow">03 <span>/</span> Reproducing the comparisons</p>
-        <h2 id="recipe-title">Which settings should I use?</h2>
-        <p class="deck">For a single Qwen3-8B cartridge, we start with a fitted cache, train both keys and values and keep the batch fixed at <strong>32 sequences of 2,048 tokens</strong>. We use a peak learning rate of <strong>0.035</strong> and check answers after 960 updates. For the equal-token comparison, we continued to 1,440 updates.</p>
+        <h2 id="recipe-title">Our training settings for a single cartridge</h2>
+        <p class="deck">For our A100 comparison, we started with a <a href="#start">fitted cache</a>, trained both keys and values and kept the smaller batch fixed at <strong>32 sequences of 2,048 tokens</strong>. We used a peak learning rate of <strong>0.035</strong> and checked answers at 480, 960 and 1,440 updates.</p>
         <div class="scroll settings" role="region" tabindex="0" aria-label="Training settings by test">
           <table>
             <caption>Each pair lists the larger batch first and the smaller batch second. Warmup and run length count optimizer updates.</caption>
@@ -413,19 +488,19 @@
             </tbody>
           </table>
         </div>
-        <p class="note">The answer tests used a linear learning-rate schedule with a 5,000 → 20,000 update horizon. The A100 runs used BF16 parameters. The H100 runs kept FP32 master copies. The 20-update warmup belongs to the short loss test. The answer runs used an earlier scheduler that applied the peak rate to the first update before warmup. The loss test used the corrected scheduler.</p>
+        <p class="note">The answer tests used a linear learning-rate schedule over 5,000 updates for the larger batch and 20,000 for the smaller batch. The A100 runs used BF16 parameters. The H100 runs kept FP32 master copies. The 20-update warmup belongs to the short loss test. The answer runs used an earlier scheduler that applied the peak rate to the first update before warmup. The loss test used the corrected scheduler.</p>
         <div class="duo prose-pair">
           <div>
-            <h3>What the paper trained</h3>
+            <h3>The global batch in <cite>Cartridges at Scale</cite></h3>
             <p><a href="https://arxiv.org/pdf/2606.04557#page=15">Cartridges at Scale, Table 6</a> specifies a <strong>global</strong> batch of 128 packed sequences of 8,192 tokens, 80 epochs and a LongHealth peak rate of 0.1. The global batch can cover multiple cartridges.</p>
           </div>
           <div>
-            <h3>What we changed</h3>
-            <p>We keep the model weights frozen, train one cartridge per run and accumulate gradients one sequence at a time. Our batch counts sequences per update for that one record. The results apply to <a href="cas.html">our implementation</a>. They do not establish the optimal global batch for the published system.</p>
+            <h3>Our batch for a single record</h3>
+            <p>We keep the model weights frozen, train one cartridge per run and accumulate gradients one sequence at a time. Our batch counts sequences per update for that one record. These comparisons measure what worked in <a href="cas.html">our single-record implementation</a>. The optimal global batch for the published system remains open.</p>
           </div>
         </div>
         <details class="methods" id="cost">
-          <summary id="cost-title">How many GPU-hours per cartridge? <span>Measured and estimated</span></summary>
+          <summary id="cost-title">GPU-hours per cartridge <span>Measured and estimated</span></summary>
           <p>These times cover training alone. Question synthesis, initialization and scoring cost extra. These rows use different budgets and hardware. Only the first row times the four-record batch-32 accuracy runs directly.</p>
           <div class="scroll" role="region" tabindex="0" aria-label="GPU hours per run">
             <table>
@@ -435,7 +510,7 @@
                 <tr><th scope="row">Qwen3-8B / A100</th><td>32 × 1,440</td><td>7.34–7.53</td><td>Timed runs</td></tr>
                 <tr><th scope="row">Qwen3-8B / H100</th><td>128 × 240</td><td>1.87</td><td>Timed at 112 min</td></tr>
                 <tr><th scope="row">Qwen3-8B / A100</th><td>128 × 240</td><td>4.98</td><td>Estimate at 74.7 s/update</td></tr>
-                <tr><th scope="row">Qwen3-8B / A100</th><td>128 × 800–1,130</td><td>16.6–23.5</td><td>Estimate at 74.7 s/update</td></tr>
+                <tr><th scope="row">Qwen3-8B / A100</th><td>128 × 800–1,130</td><td>16.6–23.4</td><td>Estimate at 74.7 s/update</td></tr>
                 <tr><th scope="row">Qwen3-14B / H100</th><td>32 × 1,440</td><td>4.1–4.2</td><td>Estimate at 10.3–10.6 s/update</td></tr>
                 <tr><th scope="row">Seed-OSS-36B / H200</th><td>32 × 1,440</td><td>8.8–9.0</td><td>Estimate at 22.0–22.4 s/update</td></tr>
               </tbody>
@@ -448,7 +523,7 @@
         <p class="eyebrow">04 <span>/</span> Why batch size matters</p>
         <div class="split" id="noise">
           <div>
-            <h2 id="theory-title">Four times as many chances to learn</h2>
+            <h2 id="theory-title">Batch 32 gives four updates for every 128 sequences</h2>
             <p>After 128 sequences, a batch of 128 has updated the cache once. A batch of 32 has updated it four times. The frozen model does most of the work, so those extra updates cost very little in our training loop.</p>
             <p>Smaller batches produce noisier gradients. To estimate when averaging more examples helps, we measured the <a href="https://arxiv.org/abs/1812.06162">gradient noise scale</a>. At the start, we estimated 2–3 sequences for a cache initialized directly from the record and 7–10 for a fitted cache. Later, the estimates clustered around 200.</p>
           </div>
@@ -523,15 +598,73 @@
           </figure>
         </div>
         <details class="methods">
-          <summary>What did the noise scale predict?</summary>
+          <summary>Predicted and measured token savings for a target loss</summary>
           <p>We estimated the ratio of gradient variance to squared mean gradient using Adam’s per-coordinate scaling. Each checkpoint used 256 packed sequences and 16 jackknife groups. The four record medians from update 60 onward ranged from 181 to 242 sequences. We treated 100–400 as a rough range for the critical batch.</p>
           <p>In the model of McCandlish and colleagues, the number of examples needed to reach a loss grows in proportion to 1 + batch size / critical batch. At the critical batch, the model predicts twice the minimum examples and twice the minimum steps.</p>
           <p class="formula">(1 + 32 / 200) ÷ (1 + 128 / 200) ≈ <strong>0.71</strong></p>
-          <p>That predicts 71% of the tokens, or 58–82% across the rough range. The short RTX 4090 test needed 42–50%. The model got the direction right but underestimated the saving. It does not tell us when to stop for answer quality.</p>
+          <p>The model predicts that batch 32 would need 71% as many tokens to reach the same loss, or 58–82% across the estimated range. In a short experiment on record 01, it used 42–50%. Predicting when the cartridge will answer questions correctly requires a separate test.</p>
+        </details>
+        <details class="methods" id="matched">
+          <summary id="matched-title">How we tested the loss prediction on one record <span>RTX 4090 · Five runs</span></summary>
+          <p>Distillation loss measures how closely the cartridge reproduces the model’s predictions with the full record. We used this test to check the noise model. We did not score answers in these runs.</p>
+          <p>On a single RTX 4090, we processed one 2,048-token sequence at a time and accumulated gradients over 128 or 32 sequences before updating the cartridge. Either way, all 7,680 sequences took about 106 minutes.</p>
+          <p>We measured loss on 192 held-out rows every 640 sequences. Our target was 0.017825, the final loss of the first batch-128 run. With two different shuffles of the data, batch 32 reached that target after 3,200 and 3,840 sequences and stayed below it.</p>
+          <figure class="panel">
+            <figcaption>Held-out loss by sequences seen <small>From sequence 1,920 · dashed lines show the second shuffle</small></figcaption>
+            <!-- fig:matched -->
+<svg viewBox="0 0 500 261" width="100%" height="auto" role="img" aria-labelledby="matched-t matched-d" class="fig">
+<title id="matched-t">Held-out loss by packed sequences seen</title>
+<desc id="matched-d">From 1,920 sequences onward. Batch 32 first clears 0.017825 at 3,200 and 3,840 sequences. The second order uses dashed lines.</desc>
+<line x1="72.00" y1="211.00" x2="468.00" y2="211.00" stroke="var(--line)" stroke-width="1"/>
+<text x="62.0" y="216.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >0.017</text>
+<line x1="72.00" y1="164.00" x2="468.00" y2="164.00" stroke="var(--line)" stroke-width="1"/>
+<text x="62.0" y="169.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >0.019</text>
+<line x1="72.00" y1="117.00" x2="468.00" y2="117.00" stroke="var(--line)" stroke-width="1"/>
+<text x="62.0" y="122.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >0.021</text>
+<line x1="72.00" y1="70.00" x2="468.00" y2="70.00" stroke="var(--line)" stroke-width="1"/>
+<text x="62.0" y="75.0" text-anchor="end" fill="var(--muted)" font-size="16" font-weight="500" >0.023</text>
+<text x="72.0" y="247.0" text-anchor="middle" fill="var(--muted)" font-size="16" font-weight="500" >1,920</text>
+<text x="204.0" y="247.0" text-anchor="middle" fill="var(--muted)" font-size="16" font-weight="500" >3,840</text>
+<text x="336.0" y="247.0" text-anchor="middle" fill="var(--muted)" font-size="16" font-weight="500" >5,760</text>
+<text x="468.0" y="247.0" text-anchor="middle" fill="var(--muted)" font-size="16" font-weight="500" >7,680</text>
+<line x1="72.00" y1="191.61" x2="468.00" y2="191.61" stroke="var(--accent)" stroke-width="2" stroke-dasharray="5 4"/>
+<polyline points="72.0,101.8 116.0,130.6 160.0,150.4 204.0,163.8 248.0,171.7 292.0,175.5 336.0,178.6 380.0,184.6 424.0,187.9 468.0,191.6" fill="none" stroke="var(--large)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="72.0,55.1 116.0,99.7 160.0,128.4 204.0,145.6 248.0,158.2 292.0,167.0 336.0,173.2 380.0,177.7 424.0,181.2 468.0,183.9" fill="none" stroke="var(--large)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
+<polyline points="72.0,173.6 116.0,186.7 160.0,192.8 204.0,198.7 248.0,202.4 292.0,204.1 336.0,206.5 380.0,208.2 424.0,209.1 468.0,210.8" fill="none" stroke="var(--small)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="160.0" cy="192.8" r="6" fill="var(--small)" stroke="var(--surface)" stroke-width="2"><title>batch 32 at 0.035, order 1 · 3,200 packs · 0.017775</title></circle>
+<polyline points="72.0,175.0 116.0,160.2 160.0,185.0 204.0,193.7 248.0,197.7 292.0,200.1 336.0,203.0 380.0,204.9 424.0,206.1 468.0,207.3" fill="none" stroke="var(--small)" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="7 5"/>
+<circle cx="204.0" cy="193.7" r="6" fill="var(--surface)" stroke="var(--small)" stroke-width="2"><title>batch 32 at 0.035, order 2 · 3,840 packs · 0.017738</title></circle>
+</svg>
+<!-- /fig:matched -->
+            <div class="legend"><span class="large">Batch 128</span><span class="small">Batch 32</span><span class="target">Target 0.017825</span></div>
+          </figure>
+          <p>Shuffling also changes how the held-out rows are packed. Against its own batch-128 target of 0.018154, the second shuffle reached the threshold after 3,200 sequences. At batch 128, lowering the peak rate to 0.035 still required all 7,680 sequences to reach the common target.</p>
+          <div class="scroll" role="region" tabindex="0" aria-label="Loss checkpoints">
+            <table>
+              <caption>Held-out loss at all checkpoints. The last column changes the learning rate only for batch 128.</caption>
+              <thead><tr><th scope="col">Sequences</th><th scope="col">128 · order 1</th><th scope="col">32 · order 1</th><th scope="col">128 · order 2</th><th scope="col">32 · order 2</th><th scope="col">128 · low rate</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">0</th><td>0.031967</td><td>0.031967</td><td>0.031212</td><td>0.031212</td><td>0.031967</td></tr>
+                <tr><th scope="row">640</th><td>0.028053</td><td>0.022178</td><td>0.039645</td><td>0.021998</td><td>0.025874</td></tr>
+                <tr><th scope="row">1,280</th><td>0.024008</td><td>0.019507</td><td>0.027308</td><td>0.019429</td><td>0.023177</td></tr>
+                <tr><th scope="row">1,920</th><td>0.021646</td><td>0.018593</td><td>0.023632</td><td>0.018532</td><td>0.021490</td></tr>
+                <tr><th scope="row">2,560</th><td>0.020422</td><td>0.018033</td><td>0.021736</td><td>0.019160</td><td>0.020465</td></tr>
+                <tr><th scope="row">3,200</th><td>0.019580</td><td>0.017775</td><td>0.020513</td><td>0.018106</td><td>0.019682</td></tr>
+                <tr><th scope="row">3,840</th><td>0.019010</td><td>0.017522</td><td>0.019783</td><td>0.017738</td><td>0.019198</td></tr>
+                <tr><th scope="row">4,480</th><td>0.018674</td><td>0.017368</td><td>0.019247</td><td>0.017566</td><td>0.018776</td></tr>
+                <tr><th scope="row">5,120</th><td>0.018509</td><td>0.017293</td><td>0.018872</td><td>0.017463</td><td>0.018463</td></tr>
+                <tr><th scope="row">5,760</th><td>0.018380</td><td>0.017192</td><td>0.018607</td><td>0.017339</td><td>0.018257</td></tr>
+                <tr><th scope="row">6,400</th><td>0.018125</td><td>0.017118</td><td>0.018415</td><td>0.017259</td><td>0.018038</td></tr>
+                <tr><th scope="row">7,040</th><td>0.017982</td><td>0.017079</td><td>0.018268</td><td>0.017207</td><td>0.017913</td></tr>
+                <tr><th scope="row">7,680</th><td>0.017825</td><td>0.017008</td><td>0.018154</td><td>0.017156</td><td>0.017797</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>In a separate short A100 test, records 01 and 05 both reached their own batch-128 target by 3,840 sequences at batch 32. Record 05 rose above it at 7,040 before recovering. A single crossing can be temporary.</p>
         </details>
         <div class="duo experiments">
           <figure class="panel" id="rate">
-            <figcaption id="rate-title">Can we go below batch 32?<small>Final loss at 7,680 sequences · record 01 · A100</small></figcaption>
+            <figcaption id="rate-title">Batch 8 gave the lowest loss at a rate of 0.03<small>Final loss at 7,680 sequences · record 01 · A100</small></figcaption>
             <!-- fig:rate -->
 <svg viewBox="0 0 500 289" width="100%" height="auto" role="img" aria-labelledby="rate-t rate-d" class="fig">
 <title id="rate-t">Final held-out loss by learning rate</title>
@@ -576,7 +709,7 @@
             <p>Batch 8 at 0.03 gave the lowest loss in both orders. At 0.06 one run diverged. At batch 32, 0.035 and 0.06 performed similarly. We didn’t repeat the rate sweep at batch 16.</p>
           </figure>
           <figure class="panel" id="schedule">
-            <figcaption id="schedule-title">Should the batch grow?<small>Final loss at 7,680 sequences · record 01 · lower is better</small></figcaption>
+            <figcaption id="schedule-title">Growing the batch gave no advantage<small>Final loss at 7,680 sequences · record 01 · lower is better</small></figcaption>
             <!-- fig:sched -->
 <svg viewBox="0 0 500 250" width="100%" height="auto" role="img" aria-labelledby="sched-t sched-d" class="fig">
 <title id="sched-t">Final loss at fixed and growing batches</title>
@@ -620,22 +753,24 @@
 
       <section id="other" class="chapter" aria-labelledby="other-title">
         <p class="eyebrow">05 <span>/</span> Other experiments</p>
-        <h2 id="other-title">What else helped?</h2>
+        <h2 id="other-title">Initialization, precision and optimizer tests</h2>
         <div class="findings">
           <article id="start">
-            <h3 id="start-title">Fit the starting cache</h3>
-            <p>We fitted the initial cache to reproduce how the reader attends to each record. At batch 32 and 1,440 updates, this beat starting from the record’s first tokens in <strong>seven of eight pairs</strong>. The mean gain was 6.4 points across two different scoring methods. In the separate 80-epoch batch-128 test, the mean gap was only 0.8 points.</p>
+            <h3 id="start-title">Fitting the starting cache helped in seven of eight pairs</h3>
+            <p>Both runs in each pair started with the record’s first tokens. In one, we adapted the first stage of Chen et al.’s <a href="https://arxiv.org/abs/2610.20582">Latent Compaction</a>. Before training, we adjusted each layer’s keys and values to reproduce the attention output from the full record.</p>
+            <p>At batch 32 and 1,440 updates, the fitted start gained <strong>6.4 percentage points</strong> on average across two scoring methods. The separate 80-epoch test at batch 128 showed a 0.8-point gap. Fitting takes extra time.</p>
+            <p>We tested <a href="cartridges-vs-stores.html">KVzip+ selection</a> separately. It builds on <a href="https://arxiv.org/abs/2505.23416">KVzip</a> to rank which cache entries to keep. Here we held that choice fixed and tested the effect of fitting alone.</p>
           </article>
           <article id="precision">
-            <h3 id="precision-title">Keep an FP32 master copy</h3>
-            <p>Updating a higher-precision copy lowered held-out loss in <strong>24 of 24 checkpoint comparisons</strong> for 280–350 MiB extra memory. The 5.6-point accuracy gain depended on seed 44. Removing that seed left a 0.3-point deficit. We use FP32 when memory allows.</p>
+            <h3 id="precision-title">FP32 lowered loss in all 24 comparisons</h3>
+            <p>Keeping a higher-precision copy of the parameters cost an extra 280–350 MiB. The 5.6-point accuracy gain depended on seed 44. Removing that seed left a 0.3-point deficit. The accuracy effect varied by seed.</p>
           </article>
           <article>
-            <h3>Keep keys trainable</h3>
+            <h3>Freezing keys left the accuracy tradeoff unresolved</h3>
             <p>Freezing keys and training only the values cost 3.3 points at batch 40 and 2.5 points at batch 10 in the H100 test. Both intervals included zero and our three-point tolerance. We couldn’t establish that freezing preserves quality.</p>
           </article>
           <article>
-            <h3>Keep Adam for now</h3>
+            <h3>AdamW reached a lower loss than SOAP</h3>
             <p>On the smaller Qwen3-0.6B reader, SOAP took about 0.4% longer than AdamW and gave worse loss at the same step count. This was one 300-step comparison on record 02. We haven’t established how SOAP performs on the 8B reader.</p>
           </article>
         </div>
@@ -681,13 +816,13 @@
         </div>
         <h3>Research papers</h3>
         <ul class="papers">
-          <li><a href="https://arxiv.org/abs/2506.06266">Cartridges</a><span>Eyuboglu et al. · 2506.06266 · <a href="https://podcast.do-not-panic.com/episodes/cartridge-efficient-in-context-learning-via-distillation/">Audio</a></span></li>
-          <li><a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale</a><span>Hardalov et al. · 2606.04557 · <a href="https://podcast.do-not-panic.com/episodes/training-modular-kv-caches-at-scale/">Audio</a> · <a href="https://podcast.do-not-panic.com/viz/2026-06-15-training-modular-kv-caches-at-scale-382577.html">Visual guide</a></span></li>
-          <li><a href="https://arxiv.org/abs/1812.06162">An Empirical Model of Large-Batch Training</a><span>McCandlish et al. · 1812.06162 · <a href="https://podcast.do-not-panic.com/episodes/gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training/">Audio</a> · <a href="https://podcast.do-not-panic.com/viz/2026-10-30-gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training-5adba4.html">Visual guide</a></span></li>
+          <li><a href="https://arxiv.org/abs/2506.06266">Cartridges</a><span>Eyuboglu et al. · 2506.06266 · <a href="https://podcast.do-not-panic.com/episodes/cartridge-efficient-in-context-learning-via-distillation/">Podcast</a></span></li>
+          <li><a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale</a><span>Hardalov et al. · 2606.04557 · <a href="https://podcast.do-not-panic.com/episodes/training-modular-kv-caches-at-scale/">Podcast</a> · <a href="https://podcast.do-not-panic.com/viz/2026-06-15-training-modular-kv-caches-at-scale-382577.html">Visualization</a></span></li>
+          <li><a href="https://arxiv.org/abs/1812.06162">An Empirical Model of Large-Batch Training</a><span>McCandlish et al. · 1812.06162 · <a href="https://podcast.do-not-panic.com/episodes/gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training/">Podcast</a> · <a href="https://podcast.do-not-panic.com/viz/2026-10-30-gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training-5adba4.html">Visualization</a></span></li>
           <li><a href="https://arxiv.org/abs/2205.10287">On the SDEs and Scaling Rules for Adaptive Gradient Algorithms</a><span>Malladi et al. · 2205.10287</span></li>
-          <li><a href="https://arxiv.org/abs/2610.20582">Latent Compaction with Test-Time Training</a><span>Chen et al. · 2610.20582 · <a href="https://podcast.do-not-panic.com/episodes/latent-compaction-with-test-time-training-learning-compact-kv-caches/">Audio</a> · <a href="https://podcast.do-not-panic.com/viz/2026-10-28-latent-compaction-with-test-time-training-learning-compact-kv-caches-5d2e3f.html">Visual guide</a></span></li>
-          <li><a href="https://arxiv.org/abs/2505.23416">KVzip</a><span>Kim et al. · 2505.23416 · <a href="https://podcast.do-not-panic.com/episodes/kvzip-for-query-agnostic-kv-cache-compression/">Audio</a></span></li>
-          <li><a href="https://arxiv.org/abs/2508.17032">Learned Structure in Cartridges</a><span>Diaz · 2508.17032 · <a href="https://podcast.do-not-panic.com/episodes/why-cartridge-works-keys-as-routers-in-kv-caches/">Audio</a></span></li>
+          <li><a href="https://arxiv.org/abs/2610.20582">Latent Compaction with Test-Time Training</a><span>Chen et al. · 2610.20582 · <a href="https://podcast.do-not-panic.com/episodes/latent-compaction-with-test-time-training-learning-compact-kv-caches/">Podcast</a> · <a href="https://podcast.do-not-panic.com/viz/2026-10-28-latent-compaction-with-test-time-training-learning-compact-kv-caches-5d2e3f.html">Visualization</a></span></li>
+          <li><a href="https://arxiv.org/abs/2505.23416">KVzip</a><span>Kim et al. · 2505.23416 · <a href="https://podcast.do-not-panic.com/episodes/kvzip-for-query-agnostic-kv-cache-compression/">Podcast</a></span></li>
+          <li><a href="https://arxiv.org/abs/2508.17032">Learned Structure in Cartridges</a><span>Diaz · 2508.17032 · <a href="https://podcast.do-not-panic.com/episodes/why-cartridge-works-keys-as-routers-in-kv-caches/">Podcast</a></span></li>
         </ul>
         <p class="note">Related work from <a href="2026-10-stanford-cs312.html">our CS312 experiments</a> and the <a href="https://podcast.do-not-panic.com/">AI Post Transformers podcast</a>.</p>
       </section>
@@ -695,7 +830,7 @@
 {
   "reviewed": "2026-12-15",
   "reader": "Qwen3-8B, frozen; one trained KV prefix per LongHealth patient record",
-  "unit": "One sequence is a packed sequence of 2,048 tokens. The held-out loss is the trainer's distillation loss on the frozen 192-row development split of patient 01.",
+  "unit": "Each training sequence holds 2,048 tokens in the A100 and RTX 4090 comparisons or 8,192 in the H100 accuracy test. The held-out loss is the trainer's distillation loss on the frozen 192-row development split of patient 01.",
   "noise_scale": {
     "note": "Adam-preconditioned gradient noise scale B_adam in packed sequences of 2,048 tokens, native training from the first record tokens, measured on 256 sequences per checkpoint.",
     "checkpoints": [
@@ -1035,7 +1170,7 @@
     ]
   },
   "accuracy_equal_packs": {
-    "note": "H100. Fitted start, FP32 masters, 8,192 tokens per pack. Family-weighted development accuracy on 32 and 31 questions for records 01 and 05, training seeds 42 and 43. Three generation seeds for crossings, six at final evaluation. Peak rates 0.1 and 0.035. Warmup 200 and 800 updates for batches 40 and 10, respectively.",
+    "note": "H100. Fitted start, FP32 masters, 8,192 tokens per pack. Family-weighted development accuracy on 32 and 31 questions for records 01 and 05, training seeds 42 and 43. Three generation seeds for the timing curves, six for the final accuracy comparison. The timing chart compares first crossings on both arms. sustained_at and time_ratio compare batch 10 with the scheduled batch-40 endpoint and require confirmation at the next checkpoint. Peak rates 0.1 and 0.035. Warmup 200 and 800 updates for batches 40 and 10, respectively.",
     "packs": [
       2400,
       4800,
@@ -1114,7 +1249,13 @@
           0.8333333333333334
         ],
         "sustained_at": 7200,
-        "time_ratio": 0.7472323604193937
+        "time_ratio": 0.7472323604193937,
+        "baseline_curve": [
+          0.7333333333333333,
+          0.7066666666666667,
+          0.7333333333333333,
+          0.7866666666666666
+        ]
       },
       "p01_s43": {
         "target": 0.6666666666666666,
@@ -1125,7 +1266,13 @@
           0.8133333333333334
         ],
         "sustained_at": 4800,
-        "time_ratio": 0.4984170596889118
+        "time_ratio": 0.4984170596889118,
+        "baseline_curve": [
+          0.6333333333333333,
+          0.6666666666666666,
+          0.68,
+          0.6666666666666666
+        ]
       },
       "p05_s42": {
         "target": 0.6987179487179487,
@@ -1136,7 +1283,13 @@
           0.7948717948717948
         ],
         "sustained_at": 4800,
-        "time_ratio": 0.4998557427516395
+        "time_ratio": 0.4998557427516395,
+        "baseline_curve": [
+          0.6282051282051282,
+          0.7307692307692307,
+          0.6923076923076923,
+          0.6987179487179487
+        ]
       },
       "p05_s43": {
         "target": 0.7628205128205128,
@@ -1147,7 +1300,13 @@
           0.7115384615384616
         ],
         "sustained_at": null,
-        "time_ratio": null
+        "time_ratio": null,
+        "baseline_curve": [
+          0.6217948717948718,
+          0.6666666666666666,
+          0.6794871794871795,
+          0.7628205128205128
+        ]
       }
     },
     "kv_times_seconds": {
@@ -1258,6 +1417,68 @@
       280,
       350
     ]
+  },
+  "retrospective": {
+    "note": "Retrospective endpoint comparison. Each row lists batch 128 at 80 epochs, then batch 32 at 1440 updates with training seeds 42 and 43. Three generation seeds for v3. Panel repeats differ (3 for batch 128, 6 for batch 32). These comparisons share baselines.",
+    "batch32_sequences": 46080,
+    "records": {
+      "01": {
+        "steps128": 1130,
+        "scoring": "v3",
+        "direct": [
+          0.86,
+          0.907,
+          0.887
+        ],
+        "fitted": [
+          0.893,
+          0.847,
+          0.92
+        ]
+      },
+      "03": {
+        "steps128": 1041,
+        "scoring": "panel",
+        "direct": [
+          0.667,
+          0.675,
+          0.717
+        ],
+        "fitted": [
+          0.7,
+          0.75,
+          0.775
+        ]
+      },
+      "05": {
+        "steps128": 933,
+        "scoring": "v3",
+        "direct": [
+          0.731,
+          0.763,
+          0.643
+        ],
+        "fitted": [
+          0.769,
+          0.865,
+          0.84
+        ]
+      },
+      "06": {
+        "steps128": 800,
+        "scoring": "panel",
+        "direct": [
+          0.65,
+          0.692,
+          0.575
+        ],
+        "fitted": [
+          0.683,
+          0.7,
+          0.675
+        ]
+      }
+    }
   },
   "fitted_start_full_length": {
     "note": "Two A100-PCIe-40GB, 2,048-token packing, batch 128, rate 0.1, 80 epochs; 20-question panel, three runs. Updates to full length: 1,130 / 1,041 / 933 / 800 for patients 01 / 03 / 05 / 06.",

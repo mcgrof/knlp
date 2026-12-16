@@ -274,24 +274,53 @@ def fig_records(d, name, candidate, control):
     return svg(name, "Answer accuracy by record", " ".join(description), body, 500, 241)
 
 
-def fig_speedup(d):
-    run = d["matched_tokens"]
-    t = run["minutes"]
-    rows = [("128 · order 1", t["batch128"], LARGE)]
-    rows.extend((f"32 · order {i}", v, SMALL) for i, v in enumerate(t["batch32"], 1))
-    body = [label(1, 19, "Batch"), label(497, 19, "Minutes", anchor="end")]
+def fig_timing(d):
+    """Use the same first-crossing rule for both batches in each pair."""
+    runs = d["accuracy_equal_packs"]
+    times = runs["kv_times_seconds"]
+    end = str(runs["packs"][-1])
+    body = [label(1, 19, "Record / seed"), label(497, 19, "Batch 10", anchor="end")]
     desc = []
-    for i, (name, minutes, color) in enumerate(rows):
-        y = 52 + i * 43
-        desc.append(f"{name} took {minutes:.1f} minutes.")
+    for i, (pair, result) in enumerate(runs["kv_crossings"].items()):
+        record, seed = pair.split("_")
+        y = 57 + i * 59
+        def first_hit(curve):
+            return next((n for n, score in zip(runs["packs"], curve)
+                         if score >= result["target"]), None)
+
+        baseline_step = first_hit(result["baseline_curve"])
+        control = times[f"{record}_KV40_{seed}"][str(baseline_step)] / 60
+        candidate = times[f"{record}_KV10_{seed}"]
+        step = first_hit(result["curve"])
+        name = f"{record[1:]} / {seed[1:]}"
+        body.append(label(1, y + 6, name, T["ink"], size=17, weight=650))
+        if step is None:
+            desc.append(f"{name} batch 10 did not match the target in {candidate[end] / 60:.1f} minutes.")
+            body += [
+                label(124, y - 4, "Target missed", WARN, size=16, weight=600),
+                label(498, y + 5, "—", WARN, "end", 19),
+            ]
+        else:
+            minutes = candidate[str(step)] / 60
+            outcome = "Same check" if step == baseline_step else (
+                "Earlier" if step < baseline_step else "Later"
+            )
+            desc.append(f"{name} batch 10 first matched at {minutes:.1f} minutes.")
+            body += [
+                rule(125, y - 10, 125 + minutes * 1.56, y - 10, SMALL, 10),
+                label(133 + minutes * 1.56, y - 4, f"{minutes:.1f}", SMALL, size=16, weight=650),
+                label(498, y + 6, outcome, SMALL if step < baseline_step else T["muted"],
+                      "end", 16, 600),
+            ]
+        desc.append(f"Batch 40 first matched at {control:.1f} minutes.")
         body += [
-            label(1, y + 5, name, T["ink"], size=17),
-            f'<rect x="126" y="{y - 8}" width="286" height="16" rx="5" fill="{T["line"]}"/>',
-            f'<rect x="126" y="{y - 8}" width="{286 * minutes / t["batch128"]:.2f}" '
-            f'height="16" rx="5" fill="{color}"/>',
-            label(497, y + 6, f"{minutes:.1f}", color, "end", 19, 650),
+            rule(125, y + 11, 125 + control * 1.56, y + 11, LARGE, 10),
+            label(133 + control * 1.56, y + 17, f"{control:.1f}", LARGE, size=16, weight=650),
         ]
-    return svg("speedup", "Time to the common loss target", " ".join(desc), body, 500, 162)
+        if i < len(runs["kv_crossings"]) - 1:
+            body.append(rule(1, y + 30, 498, y + 30))
+    return svg("timing", "H100 minutes to match answer accuracy", " ".join(desc),
+               body, 500, 270)
 
 
 def fig_matched(d):
@@ -639,7 +668,7 @@ PAGES = [
         "page": DOCS / "cartridges-optimal-training.html",
         "block": "figure-data",
         "figures": {
-            "speedup": fig_speedup,
+            "timing": fig_timing,
             "third": lambda d: fig_records(d, "third", 1, 2),
             "equal": lambda d: fig_records(d, "equal", 2, 2),
             "half": lambda d: fig_records(d, "half", 0, 1),
