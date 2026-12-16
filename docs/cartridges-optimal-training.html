@@ -7,7 +7,7 @@
     <title>Cartridges: Compute-Optimal Training | knlp</title>
     <meta
       name="description"
-      content="How we cut the cost of training a cartridge, a trained KV-cache prefix that stands in for a document, below the Cartridges at Scale recipe of 80 epochs at batch 128: the gradient noise scale, the matched-token batch test, the rate bracket, growing-batch schedules, float32 masters, frozen keys and the fitted start, with the measured hours per cartridge on A100, H100 and H200 GPUs."
+      content="Cartridges, trained KV-cache prefixes that stand in for a document, train 2.0 to 2.4 times faster at batch 32 than at the batch 128 of Cartridges at Scale, measured with the gradient noise scale and a matched-token test: the gradient noise scale, the matched-token batch test, the rate bracket, growing-batch schedules, float32 masters, frozen keys and the fitted start, with the measured hours per cartridge on A100, H100 and H200 GPUs."
     />
     <link rel="canonical" href="https://knlp.io/cartridges-optimal-training.html" />
     <link rel="stylesheet" href="kv-frontier.css" />
@@ -30,37 +30,128 @@
       <section class="hero" id="conclusion" aria-labelledby="headline">
         <p class="eyebrow">Cartridges · compute-optimal training</p>
         <h1 id="headline">
-          Cartridges at Scale trains<br /><em>at four times the right batch.</em>
+          Cartridges train 2.0 to 2.4× faster<br /><em>at a quarter of the batch.</em>
         </h1>
         <p class="hero-copy">
           A cartridge is a small trained key-value prefix that stands in for a
-          long document in a model's context. Eyuboglu et al. introduced it in
+          long document in a model's context, introduced by Eyuboglu et al. in
           <a href="https://arxiv.org/abs/2506.06266">Cartridges</a>
-          (arXiv:2506.06266). Hardalov et al. set the training recipe we
-          reproduce in
+          (arXiv:2506.06266,
+          <a href="https://podcast.do-not-panic.com/episodes/cartridge-efficient-in-context-learning-via-distillation/">Audio Summary</a>).
+          Hardalov et al. set the recipe we reproduce in
           <a href="https://arxiv.org/abs/2606.04557">Cartridges at Scale</a>
-          (arXiv:2606.04557): one cartridge per LongHealth patient record,
-          80 epochs at a batch of 128 sequences and a peak learning rate of
-          0.1. Training one record that way took us
-          <strong>17 to 24 hours on an A100</strong>. We asked ourselves
-          whether the recipes in the original Cartridges paper and in
-          Cartridges at Scale were optimal for training a cartridge, and we
-          looked for grounded ways to answer that objectively. The source we
-          used is OpenAI's 2018 large-batch paper by McCandlish, Kaplan and
-          Amodei,
+          (arXiv:2606.04557,
+          <a href="https://podcast.do-not-panic.com/episodes/training-modular-kv-caches-at-scale/">Audio Summary</a>,
+          <a href="https://podcast.do-not-panic.com/viz/2026-06-15-training-modular-kv-caches-at-scale-382577.html">Visualization</a>):
+          one cartridge per LongHealth patient record, 80 epochs at a batch
+          of 128 sequences, which took us
+          <strong>17 to 24 hours per record on an A100</strong>. We asked
+          ourselves whether the recipes in those two papers were optimal for
+          training a cartridge, and looked for a grounded way to answer that.
+          The way we chose is the gradient noise scale of McCandlish, Kaplan
+          and Amodei,
           <a href="https://arxiv.org/abs/1812.06162">An Empirical Model of
-          Large-Batch Training</a> (arXiv:1812.06162). Its gradient noise
-          scale predicts the batch above which a task stops using its
-          tokens well, and that batch differs from task to task, so it had
-          to be measured on ours. Measured on four patient records, the
-          critical batch is about 200 sequences in the middle of training
-          and 2 to 10 at the start, so the batch of 128 was far too large
-          where it matters, and a matched-token test shows that
-          <strong>batch 32 reaches the batch-128 loss with half the
-          tokens</strong>. At equal tokens, batch 10 scores 6.7 points higher
-          on the answer panel than batch 40. Growing the batch during
-          training, freezing the keys and a second-order optimizer do not
-          help. Float32 master copies do, a little, and cost nothing.
+          Large-Batch Training</a> (arXiv:1812.06162,
+          <a href="https://podcast.do-not-panic.com/episodes/gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training/">Audio Summary</a>,
+          <a href="https://podcast.do-not-panic.com/viz/2026-10-30-gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training-5adba4.html">Visualization</a>),
+          measured on our own task because it differs from task to task.
+        </p>
+        <p class="hero-copy">
+          <strong>The answer is no.</strong> The critical batch is about 200
+          sequences in the middle of training and 2 to 10 at the start, so
+          batch 128 was far above it where it matters. At a quarter of the
+          batch, 32 instead of 128, a cartridge reaches the same held-out
+          loss with 0.42 to 0.50 of the tokens. This training loop pushes
+          sequences through the frozen reader one at a time, so wall time
+          per sequence is the same at every batch, and the saving in tokens
+          is a saving in hours: <strong>2.0 to 2.4 times less time to the
+          same loss on the same GPU</strong>. Spend the full budget instead
+          and the cartridge is better: at equal tokens, batch 10 scores
+          0.067 higher on the answer panel than batch 40.
+        </p>
+        <div class="finding-grid hero-grid">
+          <article>
+            <strong>2.0 to 2.4×</strong>
+            <span>less wall time to the batch-128 held-out loss, measured on
+            one RTX 4090: 1.77 h at batch 128, 0.74 to 0.89 h at batch 32</span>
+          </article>
+          <article>
+            <strong>A100: 5.0 h → 2.1 to 2.5 h</strong>
+            <span>per cartridge at the 240-update recipe, from the measured
+            74.7 s per batch-128 update</span>
+          </article>
+          <article>
+            <strong>H100: 1.9 h → 0.8 to 0.9 h</strong>
+            <span>per cartridge at the 240-update recipe, from the measured
+            112 minutes at batch 128</span>
+          </article>
+        </div>
+        <figure class="fig-card" aria-labelledby="speedup-t">
+          <figcaption>
+            <strong id="speedup-t">Hours to the same held-out loss, batch 128 against batch 32</strong>
+            <span>
+              One cartridge on one GPU. The RTX 4090 row is the matched-token
+              test itself, 7,680 sequences, where batch 32 reached the
+              batch-128 final loss at 0.42 to 0.50 of the tokens. The A100
+              and H100 rows are the 240-update recipe, using each GPU's
+              measured time per batch-128 update and the measured fact that
+              time per sequence does not change with the batch. The batch-32
+              bar runs to that 0.42 to 0.50 range.
+            </span>
+          </figcaption>
+          <!-- fig:speedup -->
+<svg viewBox="0 0 900 332" width="100%" height="auto" role="img" aria-labelledby="speedup-t speedup-d" class="fig">
+<title id="speedup-t">Hours to the same held-out loss at batch 128 and batch 32</title>
+<desc id="speedup-d">Paired horizontal bars per GPU. A100: 5.0 hours at batch 128 against 2.1 to 2.5 hours at batch 32. H100: 1.87 hours against 0.78 to 0.93. RTX 4090 at the test budget: 1.77 hours against 0.74 to 0.89. Every row is 2.0 to 2.4 times faster at batch 32.</desc>
+<line x1="250.0" y1="26" x2="250.0" y2="286" stroke="var(--line)" stroke-width="1"/>
+<text x="250.0" y="306.0" text-anchor="middle" fill="var(--muted)" font-size="12" >0 h</text>
+<line x1="319.2" y1="26" x2="319.2" y2="286" stroke="var(--line)" stroke-width="1"/>
+<text x="319.2" y="306.0" text-anchor="middle" fill="var(--muted)" font-size="12" >1 h</text>
+<line x1="388.5" y1="26" x2="388.5" y2="286" stroke="var(--line)" stroke-width="1"/>
+<text x="388.5" y="306.0" text-anchor="middle" fill="var(--muted)" font-size="12" >2 h</text>
+<line x1="457.7" y1="26" x2="457.7" y2="286" stroke="var(--line)" stroke-width="1"/>
+<text x="457.7" y="306.0" text-anchor="middle" fill="var(--muted)" font-size="12" >3 h</text>
+<line x1="526.9" y1="26" x2="526.9" y2="286" stroke="var(--line)" stroke-width="1"/>
+<text x="526.9" y="306.0" text-anchor="middle" fill="var(--muted)" font-size="12" >4 h</text>
+<line x1="596.2" y1="26" x2="596.2" y2="286" stroke="var(--line)" stroke-width="1"/>
+<text x="596.2" y="306.0" text-anchor="middle" fill="var(--muted)" font-size="12" >5 h</text>
+<line x1="665.4" y1="26" x2="665.4" y2="286" stroke="var(--line)" stroke-width="1"/>
+<text x="665.4" y="306.0" text-anchor="middle" fill="var(--muted)" font-size="12" >6 h</text>
+<text x="238.0" y="70.0" text-anchor="end" fill="var(--ink)" font-size="13" font-weight="600" >A100 40GB</text>
+<rect x="250" y="48" width="346.2" height="22" rx="4" fill="var(--s2)" opacity="0.9"><title>A100 40GB, batch 128: 5 h (measured 74.7 s per update, 240 updates)</title></rect>
+<text x="604.2" y="63.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 128 · 5 h</text>
+<rect x="250" y="76" width="144.2" height="22" rx="4" fill="var(--s1)" opacity="0.9"><title>A100 40GB, batch 32 to the same loss: 2.1 to 2.5 h</title></rect>
+<rect x="394.2" y="76" width="28.8" height="22" fill="var(--s1)" opacity="0.45"/>
+<text x="431.1" y="91.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 32 · 2.1 to 2.5 h</text>
+<text x="876.0" y="74.0" text-anchor="end" fill="var(--ink)" font-size="15" font-weight="700" >2.0 to 2.4× faster</text>
+<text x="238.0" y="154.0" text-anchor="end" fill="var(--ink)" font-size="13" font-weight="600" >H100 80GB</text>
+<rect x="250" y="132" width="129.5" height="22" rx="4" fill="var(--s2)" opacity="0.9"><title>H100 80GB, batch 128: 1.87 h (measured 112 minutes, 240 updates)</title></rect>
+<text x="387.5" y="147.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 128 · 1.87 h</text>
+<rect x="250" y="160" width="53.9" height="22" rx="4" fill="var(--s1)" opacity="0.9"><title>H100 80GB, batch 32 to the same loss: 0.78 to 0.94 h</title></rect>
+<rect x="303.9" y="160" width="10.8" height="22" fill="var(--s1)" opacity="0.45"/>
+<text x="322.7" y="175.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 32 · 0.78 to 0.94 h</text>
+<text x="876.0" y="158.0" text-anchor="end" fill="var(--ink)" font-size="15" font-weight="700" >2.0 to 2.4× faster</text>
+<text x="238.0" y="238.0" text-anchor="end" fill="var(--ink)" font-size="13" font-weight="600" >RTX 4090, test budget</text>
+<rect x="250" y="216" width="122.5" height="22" rx="4" fill="var(--s2)" opacity="0.9"><title>RTX 4090, test budget, batch 128: 1.77 h (measured, 7,680 sequences; batch-32 point measured directly)</title></rect>
+<text x="380.5" y="231.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 128 · 1.77 h</text>
+<rect x="250" y="244" width="51.1" height="22" rx="4" fill="var(--s1)" opacity="0.9"><title>RTX 4090, test budget, batch 32 to the same loss: 0.74 to 0.89 h</title></rect>
+<rect x="301.1" y="244" width="10.2" height="22" fill="var(--s1)" opacity="0.45"/>
+<text x="319.3" y="259.0" text-anchor="start" fill="var(--ink)" font-size="12" >batch 32 · 0.74 to 0.89 h</text>
+<text x="876.0" y="242.0" text-anchor="end" fill="var(--ink)" font-size="15" font-weight="700" >2.0 to 2.4× faster</text>
+</svg>
+<!-- /fig:speedup -->
+          <p class="note">
+            Not yet measured at the full 80-epoch length of Cartridges at
+            Scale, where the fitted-start gain also shrank. The 17 to 24 A100
+            hours becoming 8 to 12 is a projection; the halving above is the
+            measurement.
+          </p>
+        </figure>
+        <p class="hero-copy">
+          Growing the batch during training, freezing the keys and a
+          second-order optimizer do not help. Float32 master copies do, a
+          little, and cost nothing. The rest of this page is the evidence,
+          section by section.
         </p>
         <p class="hero-definition">
           Everything below is on <strong>Qwen3-8B</strong> with the
@@ -1020,7 +1111,7 @@
           <li><strong>Sam McCandlish, Jared Kaplan, Dario Amodei and the OpenAI Dota team, 2018.</strong> An Empirical Model of Large-Batch Training. <a href="https://arxiv.org/abs/1812.06162">arXiv:1812.06162</a>. The gradient noise scale, the token-versus-step model, the per-coordinate preconditioned form, and the finding that the scale varies by task and grows during training. (<a href="https://podcast.do-not-panic.com/episodes/gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training/">Audio summary</a>, <a href="https://podcast.do-not-panic.com/viz/2026-10-30-gradient-noise-scale-predicts-critical-batch-size-for-large-batch-training-5adba4.html">Visualization</a>)</li>
           <li><strong>Sadhika Malladi, Kaifeng Lyu, Abhishek Panigrahi and Sanjeev Arora, 2022.</strong> On the SDEs and Scaling Rules for Adaptive Gradient Algorithms. <a href="https://arxiv.org/abs/2205.10287">arXiv:2205.10287</a>. The square-root rule for Adam's rate and the batch-proportional rule for 1 − β₂ that the horizon control tests.</li>
           <li><strong>Sabri Eyuboglu et al., 2025.</strong> Cartridges: Lightweight and general-purpose long context representations via self-study. <a href="https://arxiv.org/abs/2506.06266">arXiv:2506.06266</a>. The cartridge primitive and the self-study training objective. (<a href="https://podcast.do-not-panic.com/episodes/cartridge-efficient-in-context-learning-via-distillation/">Audio summary</a>)</li>
-          <li><strong>Momchil Hardalov et al., 2026.</strong> Cartridges at Scale: Training Modular KV Caches over Large Document Collections. <a href="https://arxiv.org/abs/2606.04557">arXiv:2606.04557</a>. The LongHealth protocol our reproduction follows, with its batch of 128 sequences, 80 epochs and peak rate of 0.1; see <a href="cas.html">our CAS reproduction</a>. (<a href="https://podcast.do-not-panic.com/episodes/training-modular-kv-caches-at-scale/">Audio summary</a>)</li>
+          <li><strong>Momchil Hardalov et al., 2026.</strong> Cartridges at Scale: Training Modular KV Caches over Large Document Collections. <a href="https://arxiv.org/abs/2606.04557">arXiv:2606.04557</a>. The LongHealth protocol our reproduction follows, with its batch of 128 sequences, 80 epochs and peak rate of 0.1; see <a href="cas.html">our CAS reproduction</a>. (<a href="https://podcast.do-not-panic.com/episodes/training-modular-kv-caches-at-scale/">Audio summary</a>, <a href="https://podcast.do-not-panic.com/viz/2026-06-15-training-modular-kv-caches-at-scale-382577.html">Visualization</a>)</li>
           <li><strong>Yingfa Chen et al., 2026.</strong> Latent Compaction with Test-Time Training. <a href="https://arxiv.org/abs/2610.20582">arXiv:2610.20582</a>. The layer-by-layer fit that became the fitted start, and the selection-and-freeze step that motivated the frozen-key screen. (<a href="https://podcast.do-not-panic.com/episodes/latent-compaction-with-test-time-training-learning-compact-kv-caches/">Audio summary</a>, <a href="https://podcast.do-not-panic.com/viz/2026-10-28-latent-compaction-with-test-time-training-learning-compact-kv-caches-5d2e3f.html">Visualization</a>)</li>
           <li><strong>Jang-Hyun Kim et al., 2025.</strong> KVzip: Query-Agnostic KV Cache Compression with Context Reconstruction. <a href="https://arxiv.org/abs/2505.23416">arXiv:2505.23416</a>. The reconstruction-score selection that Latent Compaction builds on, and the basis of the untrained store in the <a href="cartridges-vs-stores.html">store comparison</a>. (<a href="https://podcast.do-not-panic.com/episodes/kvzip-for-query-agnostic-kv-cache-compression/">Audio summary</a>)</li>
           <li><strong>Maurizio Diaz, 2025.</strong> Learned Structure in Cartridges: Keys as Shareable Routers in Self-Studied Representations. <a href="https://arxiv.org/abs/2508.17032">arXiv:2508.17032</a>. The view of trained keys as routers that made freezing them a question worth a screen. (<a href="https://podcast.do-not-panic.com/episodes/why-cartridge-works-keys-as-routers-in-kv-caches/">Audio summary</a>)</li>
@@ -1526,6 +1617,16 @@
     ],
     "mean_gap_240_twelve_pairs": 0.044,
     "mean_gap_final": 0.008
+  },
+  "speedup": {
+    "note": "Hours to reach the batch-128 final held-out loss. Factor 2.0 to 2.4 measured on one RTX 4090 (1.77 h at batch 128; batch 32 reaches that loss at 3,200 to 3,840 of 7,680 sequences). A100 and H100 rows scale the measured batch-128 time of the 240-update recipe by the measured token fraction 0.4167 to 0.5.",
+    "fraction_low": 0.4167,
+    "fraction_high": 0.5,
+    "rows": [
+      {"gpu": "A100 40GB", "batch128": 5.0, "basis": "measured 74.7 s per update, 240 updates"},
+      {"gpu": "H100 80GB", "batch128": 1.87, "basis": "measured 112 minutes, 240 updates"},
+      {"gpu": "RTX 4090, test budget", "batch128": 1.77, "basis": "measured, 7,680 sequences; batch-32 point measured directly"}
+    ]
   },
   "cost": {
     "note": "Wall-clock hours to train one cartridge, one GPU per cartridge. Ranges are measured endpoints; the H100 Cartridges at Scale row is projected from the measured 28 seconds per update.",

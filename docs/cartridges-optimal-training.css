@@ -127,3 +127,12 @@ tbody th {
     padding: 14px 10px 8px;
   }
 }
+.hero .hero-grid {
+  margin-top: 26px;
+}
+.hero .fig-card {
+  margin-top: 24px;
+}
+.hero .fig-card + .hero-copy {
+  margin-top: 26px;
+}

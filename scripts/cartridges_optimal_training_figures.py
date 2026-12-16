@@ -250,6 +250,95 @@ def svg(ident, title, desc, body, width=W, height=H):
 # cartridges-optimal-training.html
 
 
+def fig_speedup(d):
+    sp = d["speedup"]
+    rows = sp["rows"]
+    flo, fhi = sp["fraction_low"], sp["fraction_high"]
+    top, group_h, bar_h = 34, 84, 22
+    height = top + group_h * len(rows) + 46
+    x0, x1 = 250, W - 200
+    xmax = 6.5
+    scale = lambda h: x0 + (h / xmax) * (x1 - x0)
+    body = []
+    for h in (0, 1, 2, 3, 4, 5, 6):
+        x = scale(h)
+        body.append(
+            f'<line x1="{x:.1f}" y1="{top - 8}" x2="{x:.1f}" '
+            f'y2="{top + group_h * len(rows)}" stroke="{T["line"]}" stroke-width="1"/>'
+        )
+        body.append(text(x, top + group_h * len(rows) + 20, f"{h} h", anchor="middle"))
+    for i, r in enumerate(rows):
+        gy = top + group_h * i
+        y1 = gy + 14
+        y2 = y1 + bar_h + 6
+        full = r["batch128"]
+        lo, hi = full * flo, full * fhi
+        body.append(
+            text(
+                x0 - 12,
+                gy + 36,
+                r["gpu"],
+                size=13,
+                anchor="end",
+                fill=T["ink"],
+                weight=600,
+            )
+        )
+        body.append(
+            f'<rect x="{x0}" y="{y1}" width="{scale(full) - x0:.1f}" height="{bar_h}" '
+            f'rx="4" fill="{T["series"][1]}" opacity="0.9"><title>{esc(r["gpu"])}, '
+            f'batch 128: {full:g} h ({esc(r["basis"])})</title></rect>'
+        )
+        body.append(
+            text(
+                scale(full) + 8,
+                y1 + 15,
+                f"batch 128 · {full:g} h",
+                size=12,
+                fill=T["ink"],
+            )
+        )
+        body.append(
+            f'<rect x="{x0}" y="{y2}" width="{scale(lo) - x0:.1f}" height="{bar_h}" '
+            f'rx="4" fill="{T["series"][0]}" opacity="0.9"><title>{esc(r["gpu"])}, '
+            f"batch 32 to the same loss: {lo:.2g} to {hi:.2g} h</title></rect>"
+        )
+        body.append(
+            f'<rect x="{scale(lo):.1f}" y="{y2}" width="{scale(hi) - scale(lo):.1f}" '
+            f'height="{bar_h}" fill="{T["series"][0]}" opacity="0.45"/>'
+        )
+        body.append(
+            text(
+                scale(hi) + 8,
+                y2 + 15,
+                f"batch 32 · {lo:.2g} to {hi:.2g} h",
+                size=12,
+                fill=T["ink"],
+            )
+        )
+        body.append(
+            text(
+                W - 24,
+                gy + 40,
+                f"{1/fhi:.1f} to {1/flo:.1f}× faster",
+                size=15,
+                anchor="end",
+                fill=T["ink"],
+                weight=700,
+            )
+        )
+    return svg(
+        "speedup",
+        "Hours to the same held-out loss at batch 128 and batch 32",
+        "Paired horizontal bars per GPU. A100: 5.0 hours at batch 128 against 2.1 to "
+        "2.5 hours at batch 32. H100: 1.87 hours against 0.78 to 0.93. RTX 4090 at "
+        "the test budget: 1.77 hours against 0.74 to 0.89. Every row is 2.0 to 2.4 "
+        "times faster at batch 32.",
+        body,
+        height=height,
+    )
+
+
 def fig_cost(d):
     rows = d["cost"]["rows"]
     top, row_h = 40, 52
@@ -778,6 +867,7 @@ PAGES = [
         "page": DOCS / "cartridges-optimal-training.html",
         "block": "figure-data",
         "figures": {
+            "speedup": fig_speedup,
             "cost": fig_cost,
             "noise": fig_noise,
             "matched": fig_matched,
