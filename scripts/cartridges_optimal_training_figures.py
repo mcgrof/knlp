@@ -35,8 +35,8 @@ DOCS = ROOT / "docs"
 W, H = 900, 460
 LEFT, RIGHT, TOP, BOTTOM = 78, 110, 70, 70
 
-# The knlp pages built on kv-frontier.css use --ink/--muted/--line and the
-# series colors defined by cartridges-optimal-training.css. The KV-cache
+# The knlp pages built on kv-frontier.css use --ink/--muted/--line and their
+# own series colors. The KV-cache
 # sharing page has its own inline palette.
 THEMES = {
     "frontier": {
@@ -166,33 +166,6 @@ def axis_y_label(ax, label):
     )
 
 
-def hline(ax, v, label, color=None, dash="4 4", at="right"):
-    color = color or T["ink"]
-    y = ax.y(v)
-    out = [
-        f'<line x1="{ax.px0}" y1="{y:.1f}" x2="{ax.px1}" y2="{y:.1f}" '
-        f'stroke="{color}" stroke-width="1" stroke-dasharray="{dash}" opacity="0.7"/>'
-    ]
-    if label and at == "margin":
-        lines = [label] if isinstance(label, str) else list(label)
-        y0 = y + 4 - 6 * (len(lines) - 1)
-        for i, line in enumerate(lines):
-            out.append(text(ax.px1 + 8, y0 + 12 * i, line, size=11, fill=T["ink"]))
-    elif label:
-        x = ax.px1 if at == "right" else ax.px0 + 6
-        out.append(
-            text(
-                x,
-                y - 6,
-                label,
-                size=11,
-                anchor="end" if at == "right" else "start",
-                fill=T["ink"],
-            )
-        )
-    return out
-
-
 def polyline(points, color, dashed=False, width=2):
     pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in points)
     dash = ' stroke-dasharray="7 5"' if dashed else ""
@@ -209,14 +182,6 @@ def marker(x, y, color, title, r=4.5, hollow=False):
         f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="{fill}" '
         f'stroke="{color if hollow else T["surface"]}" stroke-width="2">'
         f"<title>{esc(title)}</title></circle>"
-    )
-
-
-def triangle(x, y, color, title):
-    return (
-        f'<path d="M{x - 6:.1f},{y + 6:.1f} L{x:.1f},{y - 6:.1f} '
-        f'L{x + 6:.1f},{y + 6:.1f} Z" fill="{color}" stroke="{T["surface"]}" '
-        f'stroke-width="2"><title>{esc(title)}</title></path>'
     )
 
 
@@ -247,429 +212,225 @@ def svg(ident, title, desc, body, width=W, height=H):
 
 
 # ---------------------------------------------------------------------------
-# cartridges-optimal-training.html
+# Cartridge training. The small canvas keeps labels legible in a two-column
+# layout. The first set of charts shares one scale across all three budgets.
+SMALL = "var(--small)"
+LARGE = "var(--large)"
+WARN = "var(--warn)"
+ACCENT = "var(--accent)"
+
+
+def label(x, y, value, color=None, anchor="start", size=16, weight=500):
+    return text(x, y, value, size, anchor, color, weight)
+
+
+def rule(x1, y1, x2, y2, color=None, width=1, dash=""):
+    dashed = f' stroke-dasharray="{dash}"' if dash else ""
+    return (
+        f'<line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}" '
+        f'stroke="{color or T["line"]}" stroke-width="{width}"{dashed}/>'
+    )
+
+
+def square(x, y, color, title):
+    return (
+        f'<rect x="{x - 5:.2f}" y="{y - 5:.2f}" width="10" height="10" '
+        f'rx="1.5" fill="{color}"><title>{esc(title)}</title></rect>'
+    )
+
+
+def fig_records(d, name, candidate, control):
+    records = d["a100"]["records"]
+    budget = d["a100"]["sequences"]
+    body = [label(2, 19, "Record"), label(498, 19, "Δ pts", anchor="end")]
+
+    def x(v):
+        return 90 + (v - 0.60) * 920
+
+    for i in range(60, 91, 10):
+        pos = x(i / 100)
+        body += [label(pos, 19, f"{i}%", anchor="middle"), rule(pos, 34, pos, 235)]
+    description = [
+        f"Batch 32 at {budget[candidate]:,} sequences compared with "
+        f"batch 128 at {budget[control]:,} sequences."
+    ]
+    for i, (patient, rec) in enumerate(records.items()):
+        y = 59 + 50 * i
+        a, b = rec["128"][control], rec["32"][candidate]
+        offset = 6 if abs(x(a) - x(b)) < 13 else 0
+        diff = (b - a) * 100
+        change = f"{diff:+.1f}".replace("-", "−")
+        description.append(f"Record {patient} from {a:.1%} to {b:.1%}.")
+        body += [
+            label(4, y + 6, patient, T["ink"], size=18, weight=650),
+            rule(x(a), y + offset, x(b), y - offset, SMALL if b >= a else WARN, 3),
+            square(x(a), y + offset, LARGE, f"Batch 128 · {a:.2%}"),
+            marker(x(b), y - offset, SMALL, f"Batch 32 · {b:.2%}", 7),
+            label(498, y + 6, change, SMALL if b >= a else WARN, "end", 18, 650),
+        ]
+        for value, color, left in [(a, LARGE, a <= b), (b, SMALL, b < a)]:
+            body.append(label(x(value) + (-12 if left else 12), y + 6, f"{value:.1%}",
+                              color, "end" if left else "start", 17, 600))
+    return svg(name, "Answer accuracy by record", " ".join(description), body, 500, 241)
 
 
 def fig_speedup(d):
-    sp = d["speedup"]
-    rows = sp["rows"]
-    flo, fhi = sp["fraction_low"], sp["fraction_high"]
-    top, group_h, bar_h = 34, 84, 22
-    height = top + group_h * len(rows) + 46
-    x0, x1 = 250, W - 200
-    xmax = 6.5
-    scale = lambda h: x0 + (h / xmax) * (x1 - x0)
-    body = []
-    for h in (0, 1, 2, 3, 4, 5, 6):
-        x = scale(h)
-        body.append(
-            f'<line x1="{x:.1f}" y1="{top - 8}" x2="{x:.1f}" '
-            f'y2="{top + group_h * len(rows)}" stroke="{T["line"]}" stroke-width="1"/>'
-        )
-        body.append(text(x, top + group_h * len(rows) + 20, f"{h} h", anchor="middle"))
-    for i, r in enumerate(rows):
-        gy = top + group_h * i
-        y1 = gy + 14
-        y2 = y1 + bar_h + 6
-        full = r["batch128"]
-        lo, hi = full * flo, full * fhi
-        body.append(
-            text(
-                x0 - 12,
-                gy + 36,
-                r["gpu"],
-                size=13,
-                anchor="end",
-                fill=T["ink"],
-                weight=600,
-            )
-        )
-        body.append(
-            f'<rect x="{x0}" y="{y1}" width="{scale(full) - x0:.1f}" height="{bar_h}" '
-            f'rx="4" fill="{T["series"][1]}" opacity="0.9"><title>{esc(r["gpu"])}, '
-            f'batch 128: {full:g} h ({esc(r["basis"])})</title></rect>'
-        )
-        body.append(
-            text(
-                scale(full) + 8,
-                y1 + 15,
-                f"batch 128 · {full:g} h",
-                size=12,
-                fill=T["ink"],
-            )
-        )
-        body.append(
-            f'<rect x="{x0}" y="{y2}" width="{scale(lo) - x0:.1f}" height="{bar_h}" '
-            f'rx="4" fill="{T["series"][0]}" opacity="0.9"><title>{esc(r["gpu"])}, '
-            f"batch 32 to the same loss: {lo:.2g} to {hi:.2g} h</title></rect>"
-        )
-        body.append(
-            f'<rect x="{scale(lo):.1f}" y="{y2}" width="{scale(hi) - scale(lo):.1f}" '
-            f'height="{bar_h}" fill="{T["series"][0]}" opacity="0.45"/>'
-        )
-        body.append(
-            text(
-                scale(hi) + 8,
-                y2 + 15,
-                f"batch 32 · {lo:.2g} to {hi:.2g} h",
-                size=12,
-                fill=T["ink"],
-            )
-        )
-        body.append(
-            text(
-                W - 24,
-                gy + 40,
-                f"{1/fhi:.1f} to {1/flo:.1f}× faster",
-                size=15,
-                anchor="end",
-                fill=T["ink"],
-                weight=700,
-            )
-        )
-    return svg(
-        "speedup",
-        "Hours to the same held-out loss at batch 128 and batch 32",
-        "Paired horizontal bars per GPU. A100: 5.0 hours at batch 128 against 2.1 to "
-        "2.5 hours at batch 32. H100: 1.87 hours against 0.78 to 0.93. RTX 4090 at "
-        "the test budget: 1.77 hours against 0.74 to 0.89. Every row is 2.0 to 2.4 "
-        "times faster at batch 32.",
-        body,
-        height=height,
-    )
-
-
-def fig_cost(d):
-    rows = d["cost"]["rows"]
-    top, row_h = 40, 52
-    height = top + row_h * len(rows) + 50
-    x0, x1 = 330, W - 40
-    scale = lambda h: x0 + (h / 25.0) * (x1 - x0)
-    body = []
-    for h in (0, 5, 10, 15, 20, 25):
-        x = scale(h)
-        body.append(
-            f'<line x1="{x:.1f}" y1="{top - 10}" x2="{x:.1f}" '
-            f'y2="{top + row_h * len(rows)}" stroke="{T["line"]}" stroke-width="1"/>'
-        )
-        body.append(text(x, top + row_h * len(rows) + 20, f"{h} h", anchor="middle"))
-    for i, r in enumerate(rows):
-        y = top + row_h * i + row_h / 2
-        color = (
-            T["series"][0]
-            if "A100" in r["label"]
-            else (T["series"][2] if "H200" in r["label"] else T["series"][1])
-        )
-        lo, hi = r["low"], r["high"]
-        xa, xb = scale(lo), scale(max(hi, lo + 0.25))
-        body.append(
-            f'<rect x="{xa:.1f}" y="{y - 11:.1f}" width="{xb - xa:.1f}" '
-            f'height="22" rx="4" fill="{color}" opacity="0.9">'
-            f'<title>{esc(r["label"])}: {lo:g} to {hi:g} hours '
-            f'({esc(r["basis"])})</title></rect>'
-        )
-        label = r["label"].split(" · ")
-        body.append(
-            text(
-                x0 - 12,
-                y - 3,
-                " · ".join(label[:2]),
-                size=12,
-                anchor="end",
-                fill=T["ink"],
-                weight=600,
-            )
-        )
-        body.append(text(x0 - 12, y + 13, label[2], size=11, anchor="end"))
-        val = f"{lo:g} h" if lo == hi else f"{lo:g} to {hi:g} h"
-        body.append(text(xb + 8, y + 4, val, size=12, fill=T["ink"]))
-    return svg(
-        "cost",
-        "Hours to train one cartridge",
-        "Horizontal bars of wall-clock hours per cartridge on one GPU. The "
-        "Cartridges at Scale recipe takes 16.6 to 23.5 hours on an A100 and a projected "
-        "6.2 to 8.8 hours on an H100; the 240-update recipe takes 5.0 hours on an "
-        "A100 and 1.9 to 2.2 hours on an H100; the 14B reader takes 4.1 to 4.2 "
-        "hours on an H100 and the 36B reader 8.8 to 9.0 hours on an H200.",
-        body,
-        height=height,
-    )
-
-
-def fig_noise(d):
-    ns = d["noise_scale"]
-    cats = ["start"] + ns["checkpoints"]
-    ax = Axes(0, len(cats) - 1, 1, 500, ylog=True)
-    cb = ns["critical_batch"]
-    body = [
-        f'<rect x="{ax.px0}" y="{ax.y(cb["high"]):.1f}" width="{ax.px1 - ax.px0}" '
-        f'height="{ax.y(cb["low"]) - ax.y(cb["high"]):.1f}" fill="{T["series"][2]}" '
-        'opacity="0.12"><title>Critical batch: about 200 sequences, '
-        "resolution 100 to 400</title></rect>"
-    ]
-    body += grid_y(ax, [1, 2, 5, 10, 20, 50, 100, 200, 500], lambda v: f"{v:g}")
-    body += hline(ax, cb["center"], ("critical batch", "about 200"), at="margin")
-    body += hline(
-        ax, ns["recipe_batch"], ("Cartridges at Scale", "batch, 128"), at="margin"
-    )
-    body += axis_x(
-        ax,
-        range(len(cats)),
-        lambda i: cats[i],
-        "Training checkpoint (optimizer updates)",
-    )
-    body.append(axis_y_label(ax, "Gradient noise scale, packed sequences (log)"))
-    items = []
-    for i, (p, vals) in enumerate(ns["patients"].items()):
-        color = T["series"][i]
-        pts = [(ax.x(j + 1), ax.y(v)) for j, v in enumerate(vals)]
-        body.append(polyline(pts, color))
-        for j, (x, y) in enumerate(pts):
-            body.append(
-                marker(x, y, color, f"patient {p}, update {cats[j + 1]}: {vals[j]}")
-            )
-        items.append((color, f"patient {p}", False))
-    lo, hi = ns["native_start_range"]
-    x = ax.x(0)
-    body.append(
-        f'<line x1="{x:.1f}" y1="{ax.y(lo):.1f}" x2="{x:.1f}" y2="{ax.y(hi):.1f}" '
-        f'stroke="{T["ink"]}" stroke-width="6" stroke-linecap="round" opacity="0.8">'
-        f"<title>native start, all four patients: {lo} to {hi}</title></line>"
-    )
-    body.append(
-        text(x + 10, ax.y(2.5) + 4, "native start: 2 to 3", size=11, fill=T["ink"])
-    )
-    for p, v in ns["fitted_start"].items():
-        color = T["series"][list(ns["patients"]).index(p)]
-        body.append(
-            marker(
-                x, ax.y(v), color, f"fitted start, patient {p}: {v}", hollow=True, r=5.5
-            )
-        )
-    body.append(
-        text(
-            x + 10,
-            ax.y(8.2) + 4,
-            "fitted start: 7 to 10 (hollow)",
-            size=11,
-            fill=T["ink"],
-        )
-    )
-    body += legend(items)
-    return svg(
-        "noise",
-        "Gradient noise scale of cartridge training on four patient records",
-        "Line chart on a log axis. From update 60 to the end the Adam-preconditioned "
-        "noise scale of all four patients stays between 56 and 345 sequences, around "
-        "a shaded band from 100 to 400 with the Cartridges at Scale batch of 128 just below its "
-        "center of 200. At the start the native scale is 2 to 3 sequences and the "
-        "fitted start 7 to 10.",
-        body,
-    )
+    run = d["matched_tokens"]
+    t = run["minutes"]
+    rows = [("128 · order 1", t["batch128"], LARGE)]
+    rows.extend((f"32 · order {i}", v, SMALL) for i, v in enumerate(t["batch32"], 1))
+    body = [label(1, 19, "Batch"), label(497, 19, "Minutes", anchor="end")]
+    desc = []
+    for i, (name, minutes, color) in enumerate(rows):
+        y = 52 + i * 43
+        desc.append(f"{name} took {minutes:.1f} minutes.")
+        body += [
+            label(1, y + 5, name, T["ink"], size=17),
+            f'<rect x="126" y="{y - 8}" width="286" height="16" rx="5" fill="{T["line"]}"/>',
+            f'<rect x="126" y="{y - 8}" width="{286 * minutes / t["batch128"]:.2f}" '
+            f'height="16" rx="5" fill="{color}"/>',
+            label(497, y + 6, f"{minutes:.1f}", color, "end", 19, 650),
+        ]
+    return svg("speedup", "Time to the common loss target", " ".join(desc), body, 500, 162)
 
 
 def fig_matched(d):
-    m = d["matched_tokens"]
-    seqs = m["sequences"]
-    ax = Axes(0, 7680, 0.016, 0.032)
-    body = grid_y(ax, [0.016, 0.020, 0.024, 0.028, 0.032], lambda v: f"{v:.3f}")
-    body += axis_x(
-        ax,
-        [0, 1920, 3840, 5760, 7680],
-        lambda v: f"{v:,}",
-        "Packed sequences seen (equal tokens)",
-    )
-    body.append(axis_y_label(ax, "Held-out loss, patient 01 (lower is better)"))
-    body += hline(
-        ax, m["control_final"], f"batch 128 final: {m['control_final']:.6f}", at="left"
-    )
-    styles = {
-        "batch 128 at 0.1, order 1": (T["series"][0], False),
-        "batch 128 at 0.1, order 2": (T["series"][0], True),
-        "batch 128 at 0.035, order 1": (T["series"][3], False),
-        "batch 32 at 0.035, order 1": (T["series"][1], False),
-        "batch 32 at 0.035, order 2": (T["series"][1], True),
-    }
-    items = []
-    for name, vals in m["curves"].items():
-        color, dashed = styles[name]
-        pts = [(ax.x(s), ax.y(min(v, 0.032))) for s, v in zip(seqs, vals)]
-        body.append(polyline(pts, color, dashed))
-        for s, v, (x, yy) in zip(seqs, vals, pts):
-            body.append(
-                marker(x, yy, color, f"{name}, {s:,} sequences: {v:.6f}", r=3.5)
-            )
-        items.append((color, name, dashed))
-    for k, (order, s) in enumerate(m["crossing_sequences"].items()):
-        x = ax.x(s)
-        body.append(
-            f'<line x1="{x:.1f}" y1="{ax.py1}" x2="{x:.1f}" y2="{ax.py0}" '
-            f'stroke="{T["series"][1]}" stroke-width="1" stroke-dasharray="2 4" opacity="0.8"/>'
-        )
-        body.append(
-            text(
-                x + 5,
-                ax.py1 + 16 + 16 * k,
-                f"batch 32 reaches it at {s:,} ({order})",
-                size=11,
-                fill=T["ink"],
-            )
-        )
-    body += legend(items)
-    return svg(
-        "matched",
-        "Batch 32 reaches the batch-128 loss with half the tokens",
-        "Line chart of held-out loss against packed sequences seen. Both batch-32 "
-        "runs at rate 0.035 fall below the batch-128 final loss of 0.017825 at "
-        "3,200 and 3,840 sequences out of 7,680, and end at 0.017008 and 0.017156. "
-        "The batch-128 control at the low rate 0.035 only reaches that loss at the "
-        "very end, so the gain is a batch effect, not a rate effect.",
-        body,
-    )
+    run = d["matched_tokens"]
+    target = run["control_final"]
+    seqs = run["sequences"]
+    start = seqs.index(1920)
 
+    def x(n):
+        return 72 + (n - seqs[start]) / (seqs[-1] - seqs[start]) * 396
 
-def fig_rate(d):
-    rb = d["rate_bracket"]
-    ax = Axes(0.006, 0.16, 0.0166, 0.0182, xlog=True)
-    body = grid_y(ax, [0.0166, 0.0170, 0.0174, 0.0178, 0.0182], lambda v: f"{v:.4f}")
-    body += axis_x(
-        ax,
-        [0.0098, 0.03, 0.035, 0.06, 0.1],
-        lambda v: f"{v:g}",
-        "Peak learning rate (log)",
-    )
-    body.append(axis_y_label(ax, "Held-out loss after 7,680 sequences"))
-    colors = {8: T["series"][0], 32: T["series"][1], 128: T["series"][2]}
-    items = [(colors[b], f"batch {b}", False) for b in (8, 32, 128)]
-    body += legend(
-        items
-        + [(T["muted"], "hollow: second data order; triangle: above the axis", False)]
-    )
-    jitter = {8: -7, 32: 0, 128: 7}
-    for r in rb["runs"]:
-        color = colors[r["batch"]]
-        hollow = r["order"] == 2
-        x = ax.x(r["rate"]) + jitter[r["batch"]]
-        title = (
-            f"batch {r['batch']} at {r['rate']:g}, order {r['order']}: {r['loss']:.5f}"
-        )
-        if r["label"]:
-            title += f", {r['label']}"
-        if r["loss"] > ax.y1:
-            y = ax.py1 + 8
-            body.append(triangle(x, y, color, title + " (above the axis)"))
-            short = "diverged" if r.get("diverged") else "late jump"
-            anchor = "end" if r.get("diverged") else "start"
-            dx = -10 if anchor == "end" else 10
-            body.append(
-                text(
-                    x + dx,
-                    y + 4,
-                    f"{short}, {r['loss']:.3f}",
-                    size=11,
-                    fill=T["ink"],
-                    anchor=anchor,
-                )
-            )
-            continue
-        y = ax.y(r["loss"])
-        body.append(marker(x, y, color, title, r=6, hollow=hollow))
-        if r["label"] and r["order"] == 1:
-            body.append(text(x + 12, y + 4, r["label"], size=11, fill=T["ink"]))
-    return svg(
-        "rate",
-        "The learning rate barely depends on the batch between 8 and 32",
-        "Scatter of final held-out loss against peak learning rate on a log axis, "
-        "one color per batch. Batch 8 at the formula rate 0.0098 ends at 0.01745 "
-        "and 0.01752; at 0.03 it ends at 0.01686 and 0.01705, the lowest points; "
-        "at 0.06 one order diverges. Batch 32 is flat from 0.035 to 0.06 and worse "
-        "at 0.1. Batch 128 at 0.1 and at 0.035 ends near 0.0177 and 0.0178.",
-        body,
-    )
+    def y(v):
+        return 211 - (v - .017) * 23500
 
-
-def fig_sched(d):
-    s = d["schedules"]
-    seqs = s["sequences"]
-    ax = Axes(0, 7680, 0.0165, 0.029)
-    body = grid_y(
-        ax, [0.017, 0.019, 0.021, 0.023, 0.025, 0.027, 0.029], lambda v: f"{v:.3f}"
-    )
-    body += axis_x(
-        ax,
-        [640, 1920, 3840, 5760, 7680],
-        lambda v: f"{v:,}",
-        "Packed sequences seen (equal tokens, equal wall time)",
-    )
-    body.append(axis_y_label(ax, "Held-out loss, patient 01, order 1"))
-    items = []
-    for i, (name, vals) in enumerate(s["curves"].items()):
-        color = T["series"][i]
-        dashed = name.startswith("schedule")
-        pts = [(ax.x(q), ax.y(v)) for q, v in zip(seqs, vals)]
-        body.append(polyline(pts, color, dashed))
-        for q, v, (x, y) in zip(seqs, vals, pts):
-            body.append(marker(x, y, color, f"{name}, {q:,} sequences: {v:.5f}"))
-        items.append((color, name, dashed))
-    body += legend(items)
-    return svg(
-        "sched",
-        "A batch that grows during training does not help",
-        "Line chart of held-out loss against sequences for fixed batches 128, 32 "
-        "and 8 and two growing schedules at the flat rate 0.035. Fixed 8 ends "
-        "lowest at 0.01686, fixed 32 and the 8-16-32 schedule tie at 0.01703 and "
-        "0.01706, the noise-scale schedule 4-16-32-80-160 ends at 0.01817, above "
-        "fixed 128 at 0.01774.",
-        body,
-    )
+    body = []
+    for v in [.017, .019, .021, .023]:
+        body += [rule(72, y(v), 468, y(v)), label(62, y(v) + 5, f"{v:.3f}", anchor="end")]
+    for n in seqs[start::3]:
+        body.append(label(x(n), 247, f"{n:,}", anchor="middle"))
+    body.append(rule(72, y(target), 468, y(target), ACCENT, 2, "5 4"))
+    for batch, rate, color in [(128, "0.1", LARGE), (32, "0.035", SMALL)]:
+        for order in (1, 2):
+            key = f"batch {batch} at {rate}, order {order}"
+            values = run["curves"][key]
+            points = [(x(n), y(v)) for n, v in zip(seqs[start:], values[start:])]
+            body.append(polyline(points, color, order == 2, 2.8))
+            if batch == 32:
+                n = run["crossing_sequences"][f"order {order}"]
+                v = values[seqs.index(n)]
+                body.append(marker(x(n), y(v), SMALL, f"{key} · {n:,} packs · {v:.6f}", 6, order == 2))
+    return svg("matched", "Held-out loss by packed sequences seen",
+               f"From 1,920 sequences onward. Batch 32 first clears {target:.6f} "
+               "at 3,200 and 3,840 sequences. The second order uses dashed lines.",
+               body, 500, 261)
 
 
 def fig_accuracy(d):
     a = d["accuracy_equal_packs"]
     packs = a["packs"]
-    ax = Axes(2000, 10000, 0.50, 0.85)
-    body = grid_y(
-        ax,
-        [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85],
-        lambda v: f"{100 * v:.0f}%",
-    )
-    body += axis_x(
-        ax, packs, lambda v: f"{v:,}", "Packs of 8,192 tokens seen (equal tokens)"
-    )
-    body.append(axis_y_label(ax, "Development-panel accuracy, four runs"))
-    styles = [
-        (T["series"][0], False),
-        (T["series"][0], True),
-        (T["series"][1], False),
-        (T["series"][1], True),
-    ]
-    items = []
-    for (name, vals), (color, dashed) in zip(a["arms"].items(), styles):
-        pts = [(ax.x(p), ax.y(v)) for p, v in zip(packs, vals)]
-        body.append(polyline(pts, color, dashed))
-        for p, v, (x, y) in zip(packs, vals, pts):
-            body.append(marker(x, y, color, f"{name}, {p:,} packs: {100 * v:.1f}%"))
-        body.append(
-            text(
-                pts[-1][0] + 10,
-                pts[-1][1] + 4,
-                f"{100 * vals[-1]:.1f}%",
-                size=12,
-                fill=T["ink"],
-                weight=600,
+    body = []
+    desc = ["Packs seen " + ", ".join(str(n) for n in packs) + "."]
+
+    def y(v):
+        return 225 - (v - .60) * 930
+
+    for value in [.60, .65, .70, .75, .80]:
+        body += [rule(58, y(value), 396, y(value)),
+                 label(48, y(value) + 5, f"{value:.0%}", anchor="end")]
+    for i, n in enumerate(packs):
+        body.append(label(63 + 110 * i, 257, f"{n:,}", anchor="middle"))
+    for batch, color in [(40, LARGE), (10, SMALL)]:
+        key = next(k for k in a["arms"] if k.startswith(f"keys and values, batch {batch} "))
+        values = a["arms"][key]
+        desc.append(f"Batch {batch} scores " + ", ".join(f"{v:.1%}" for v in values) + ".")
+        pts = [(63 + i * 110, y(v)) for i, v in enumerate(values)]
+        body.append(polyline(pts, color, width=3.5))
+        for (x, yy), n, v in zip(pts, packs, values):
+            tip = f"Batch {batch} · {n:,} packs · {v:.1%}"
+            body.append(square(x, yy, color, tip) if batch == 40 else marker(x, yy, color, tip, 6))
+        body += [label(410, pts[-1][1] - 6, f"Batch {batch}", color),
+                 label(410, pts[-1][1] + 17, f"{values[-1]:.1%}", color, size=20, weight=700)]
+    return svg("accuracy", "H100 development accuracy by packs seen", " ".join(desc),
+               body, 500, 270)
+
+
+def fig_noise(d):
+    ns = d["noise_scale"]
+    body = [label(1, 19, "Record")]
+    desc = ["Updates " + ", ".join(ns["checkpoints"]) + ". Brighter cells indicate larger estimates."]
+    for i, tick in enumerate(ns["checkpoints"]):
+        body.append(label(106 + 71 * i, 19, tick, anchor="middle"))
+    for j, (patient, row) in enumerate(ns["patients"].items()):
+        y = 55 + 47 * j
+        desc.append(f"Record {patient} has " + ", ".join(map(str, row)) + ".")
+        body.append(label(5, y + 6, patient, T["ink"], size=18, weight=600))
+        for i, value in enumerate(row):
+            x = 106 + 71 * i
+            body.append(
+                f'<rect x="{x - 33}" y="{y - 21}" width="66" height="42" rx="5" '
+                f'fill="{SMALL}" fill-opacity="{value / 870:.2f}"/>'
             )
-        )
-        items.append((color, name, dashed))
-    body += legend(items)
-    return svg(
-        "accuracy",
-        "At equal tokens, batch 10 scores higher than batch 40",
-        "Line chart of development-panel accuracy against packs seen for four "
-        "arms. Keys and values at batch 10 rise from 64.3% to 79.2%; at batch 40 "
-        "from 65.4% to 72.5%. Values-only arms track 2 to 3 points below their "
-        "keys-and-values arm at each batch.",
-        body,
-    )
+            body.append(label(x, y + 6, value, T["ink"], "middle", 18, 600))
+    return svg("noise", "Adam-adjusted noise scale in packed sequences",
+               " ".join(desc), body, 500, 221)
+
+
+def fig_rate(d):
+    runs = d["rate_bracket"]["runs"]
+    body = []
+    desc = []
+    for i, (pos, name) in enumerate([(2, "Batch"), (146, "Peak rate"), (320, "Order 1"), (493, "Order 2")]):
+        body.append(label(pos, 20, name, anchor="end" if i else "start"))
+    pairs = list(dict.fromkeys((r["batch"], r["rate"]) for r in runs))
+    for i, (batch, rate) in enumerate(pairs):
+        row = [r for r in runs if r["batch"] == batch and r["rate"] == rate]
+        y = 56 + i * 36
+        if not i or batch != pairs[i - 1][0]:
+            body.append(rule(2, y - 24, 498, y - 24))
+        body += [label(3, y, batch, T["ink"]), label(146, y, rate, T["ink"], "end", 17)]
+        for r in row:
+            value = r["loss"]
+            desc.append(f"Batch {batch}, rate {rate}, order {r['order']} reached {value}.")
+            color = WARN if value > .02 else T["ink"]
+            losses = [
+                t["loss"] for t in runs
+                if t["order"] == r["order"] and t["batch"] == batch
+            ]
+            if len(losses) > 1 and value == min(losses):
+                color = SMALL
+            x = 320 if r["order"] == 1 else 493
+            body.append(label(x, y, f"{value:.5f}", color, "end", 18, 600))
+        if len(row) == 1:
+            body.append(label(493, y, "—", anchor="end"))
+    return svg("rate", "Final held-out loss by learning rate", " ".join(desc), body, 500, 289)
+
+
+def fig_sched(d):
+    s = d["schedules"]
+    body = []
+    desc = []
+    rows = sorted(zip(s["curves"].items(), s["end_order_2"]), key=lambda r: r[0][1][-1])
+
+    def x(v):
+        return 170 + (v - .0168) / .0016 * 307
+
+    for t in [.017, .0175, .018]:
+        body += [rule(x(t), 34, x(t), 244), label(x(t), 19, f"{t:.4f}", anchor="middle")]
+    for i, ((name, curve), second) in enumerate(rows):
+        y = 51 + 44 * i
+        short = name.split(" at ")[0].replace("schedule ", "").replace(", ", "→").capitalize()
+        body.append(label(2, y + 6, short, T["ink"], size=16))
+        first = curve[-1]
+        desc.append(f"{short} gave {first}" + (f" and {second}." if second else "."))
+        if second is not None:
+            body.append(rule(x(first), y, x(second), y, T["muted"], 2))
+            body.append(marker(x(second), y, LARGE, f"Order 2 · {second}", 7, True))
+        body.append(marker(x(first), y, SMALL, f"Order 1 · {first}", 5))
+    return svg("sched", "Final loss at fixed and growing batches",
+               " ".join(desc), body, 500, 250)
 
 
 # ---------------------------------------------------------------------------
@@ -861,14 +622,27 @@ def fig_platos_cache(d):
     )
 
 
+THEMES["training"] = {
+    **THEMES["frontier"],
+    "preview": {
+        **THEMES["frontier"]["preview"],
+        SMALL: "#76eac4",
+        LARGE: "#b6bbff",
+        WARN: "#ffad99",
+        ACCENT: "#f6c875",
+    },
+}
+
 PAGES = [
     {
-        "theme": "frontier",
+        "theme": "training",
         "page": DOCS / "cartridges-optimal-training.html",
         "block": "figure-data",
         "figures": {
             "speedup": fig_speedup,
-            "cost": fig_cost,
+            "third": lambda d: fig_records(d, "third", 1, 2),
+            "equal": lambda d: fig_records(d, "equal", 2, 2),
+            "half": lambda d: fig_records(d, "half", 0, 1),
             "noise": fig_noise,
             "matched": fig_matched,
             "accuracy": fig_accuracy,
@@ -917,8 +691,12 @@ def main():
     global T
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--preview", type=Path, help="also write standalone SVGs here")
+    parser.add_argument("--page", choices=[spec["page"].name for spec in PAGES],
+                        help="only render this HTML file")
     args = parser.parse_args()
     for spec in PAGES:
+        if args.page and spec["page"].name != args.page:
+            continue
         T = THEMES[spec["theme"]]
         data = page_data(spec["page"], spec["block"])
         for name, fn in spec["figures"].items():
@@ -936,7 +714,7 @@ def main():
                 ).replace('class="fig"', 'style="font-family:sans-serif"')
                 (args.preview / f"{name}.svg").write_text(out + "\n")
             if not inline(spec["page"], name, body):
-                print(f"{spec['page'].name}: no markers for {name}")
+                raise SystemExit(f"{spec['page'].name}: no markers for {name}")
             else:
                 print(f"{spec['page'].name}: {name}")
 
