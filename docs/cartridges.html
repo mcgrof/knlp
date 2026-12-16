@@ -28,9 +28,10 @@
           <p class="eyebrow">Document memory · Research overview</p>
           <h1 id="title">Cartridges</h1>
           <p class="definition">A cartridge is a small key-value cache trained to stand in for a long document. The model reuses the same cache across questions. Its weights stay fixed.</p>
-          <p>We set out to improve answer accuracy and cut training time. <strong>A better starting cache improved accuracy on Qwen3-8B.</strong> We haven’t established a reliable training speedup. On Qwen3-14B, keeping selected entries from the original cache gave better answers than training a replacement.</p>
+          <p>We set out to improve answers and cut training time. On Qwen3-8B, our fitted cartridges used <strong>63% less A100 training time</strong> than our full 80-epoch schedule and scored <strong>4.3 points higher</strong> on average. On Qwen3-14B, selecting entries from the original cache gave better answers than training a replacement.</p>
           <div class="path-links">
             <a href="#results">Compare the results ↓</a>
+            <a href="cartridges-optimal-training.html#full-length">A100 timings →</a>
             <a href="cartridges_visualization.html">Benchmarks and reproduction →</a>
           </div>
         </div>
@@ -125,7 +126,7 @@
       <section class="part" id="training" aria-labelledby="training-title">
         <p class="eyebrow">02 / Training experiments</p>
         <h2 id="training-title">What improved the cartridge itself?</h2>
-        <p>We tested two changes on Qwen3-8B. Both improved average answer accuracy in separate experiments, so their gains cannot be added together.</p>
+        <p>We tested how to initialize a cartridge and how long to train it. These Qwen3-8B experiments used different comparisons, so the gains cannot be added together.</p>
         <div class="duet">
           <article class="panel">
             <span class="tagline">Fit the starting cache · Four records</span>
@@ -134,10 +135,10 @@
             <a href="latent-compaction.html">What we kept from Latent Compaction →</a>
           </article>
           <article class="panel">
-            <span class="tagline">Change the batch settings · Four records</span>
-            <strong class="large contrast">74.3% → 79.1%</strong>
-            <p>At the same training token count, our batch-32 settings beat batch 128 on all four records using one training seed. In a separate H100 test, the smaller batch reached the target earlier in just one of four pairs.</p>
-            <a href="cartridges-optimal-training.html">Training time, accuracy and GPU tests →</a>
+            <span class="tagline">Training time · One A100 · Four records</span>
+            <strong class="large contrast">20.22 h → 7.44 h</strong>
+            <p>We timed both schedules with seed 42. With a fitted start, the mean score rose from 75.3% for the 80-epoch runs to 79.6% across two short-run seeds. Both schedules often came close to the 80-epoch score early. How much time would we save if both could stop early?</p>
+            <a href="cartridges-optimal-training.html#full-length">Measured hours and scores by record →</a>
           </article>
         </div>
         <p class="note-box"><strong>Could the store give training a head start?</strong> The fitted start used the first document tokens. A saved KVzip store can retain different positions in each head at lower precision. <a href="tiering-cartridges.html#warm-start">Our proposed experiment</a> tests whether reusing that selection shortens training at the same accuracy.</p>

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0e151f" />
     <title>Cartridge accuracy and training time | knlp</title>
-    <meta name="description" content="With Qwen3-8B on LongHealth, our smaller-batch settings improved accuracy on four records at equal tokens. On H100, time to the same answer accuracy varied by run." />
+    <meta name="description" content="On four LongHealth records, Qwen3-8B cartridge training averaged 7.44 A100 hours instead of 20.22 for 80 epochs. Compare scores, training budgets and early stopping." />
     <link rel="canonical" href="https://knlp.io/cartridges-optimal-training.html" />
     <link rel="stylesheet" href="kv-frontier.css" />
     <link rel="stylesheet" href="cartridges-optimal-training.css" />
@@ -19,8 +19,9 @@
         <a href="cartridges.html">Cartridges</a>
       </div>
       <nav aria-label="On this page">
+        <a href="#full-length">A100 time</a>
         <a href="#quality">Accuracy</a>
-        <a href="#answers">Time</a>
+        <a href="#answers">H100</a>
         <a href="#replicate">Run the test</a>
         <a href="#recipe">Settings</a>
         <a href="#sources">Sources</a>
@@ -31,10 +32,10 @@
         <div class="intro">
           <p class="eyebrow">KV cache research <span>/</span> Qwen3-8B on LongHealth</p>
           <h1 id="headline">Cartridge training <em>time and accuracy</em></h1>
-          <p class="goal">We set out to improve answer accuracy and reduce the time it takes to train a cartridge. Our 80-epoch baseline would take an estimated <a href="#cost">16.6–23.4 hours</a> per patient record on one A100.</p>
+          <p class="goal">Could we train a cartridge in less time and get better answers? On four LongHealth records, our fitted cartridges used <strong>63% less training time</strong> than our 80-epoch schedule and scored <strong>4.3 percentage points higher</strong> on average. We still need to measure how much time we save when both runs can stop early.</p>
           <div class="lead">
             <p>In <cite>Cartridges</cite>, Eyuboglu and colleagues showed how to train a small key-value cache to stand in for a long document. The model can then answer questions without reading the document again.</p>
-            <p>We adapted the method in Hardalov et al.’s <cite>Cartridges at Scale</cite> to train one cartridge at a time. The paper used a global batch of 128 sequences. Our trainer reads one sequence at a time, so we could update the cartridge more often at little extra cost.</p>
+            <p>We adapted the method in Hardalov et al.’s <cite>Cartridges at Scale</cite> to train one cartridge at a time. The paper used a global batch of 128 sequences. Our trainer processes one sequence at a time. That let us update the cartridge more often at little extra cost per sequence.</p>
             <p>To choose a batch size, we measured the <a href="#theory">gradient noise scale</a> as proposed by McCandlish and colleagues. For a fitted cache, it suggested diminishing returns beyond 7–10 sequences at the start of training. We tested smaller batches with a lower learning rate and more warmup steps.</p>
           </div>
           <aside class="reading" aria-labelledby="reading-title">
@@ -70,20 +71,20 @@
           </aside>
         </div>
         <section class="outcomes" aria-labelledby="outcomes-title">
-          <h2 id="outcomes-title">Accuracy improved. Time savings remain uncertain.</h2>
+          <h2 id="outcomes-title">Training one cartridge on an A100</h2>
           <div class="result-list">
-            <a href="#quality">
-              <span class="metric-label">Answer accuracy · A100 · Four records</span>
-              <strong>74.3% → 79.1%</strong>
-              <span>With the same number of training tokens, the batch-32 settings beat batch 128 on all four records. We used one training seed. With a third fewer tokens, batch 32 still averaged 79.6%.</span>
+            <a href="#full-length">
+              <span class="metric-label">Mean training time · Fitted start</span>
+              <strong>20.22 h → 7.44 h</strong>
+              <span>We saved 12.78 GPU-hours per record. We timed both schedules with training seed 42, from launch through the last checkpoint.</span>
             </a>
-            <a href="#answers">
-              <span class="metric-label">Time to the same accuracy · H100 · Two records</span>
-              <strong>Earlier in 1 of 4 pairs</strong>
-              <span>Batch 10 reached batch 40’s final score in 95 minutes versus 128 in one pair. Both batches reached it at the same checkpoint in two pairs. Batch 10 missed it in the fourth.</span>
+            <a href="#endpoint-scores">
+              <span class="metric-label">Mean answer score · Fitted start</span>
+              <strong>75.3% → 79.6%</strong>
+              <span>We compared two short runs per record with one 80-epoch run. Seven of eight short runs scored higher. One scored 4.7 points lower.</span>
             </a>
           </div>
-          <p class="scope">The smaller batch processed tokens at about the same rate. In a <a href="#full-length">separate comparison with 80-epoch runs</a>, it often reached the final score with fewer tokens. We need a test with a target set in advance to measure the time saving. <a href="#replicate">Run the comparison on your GPU →</a></p>
+          <p class="scope">We changed the batch size, learning rate, warmup and training length together. The result applies to the complete recipe. <a href="#replicate">Test both schedules on your GPU →</a></p>
           <div class="path-links" aria-label="Related experiments">
             <a href="#start">Fitted starts</a>
             <a href="latent-compaction.html">Latent Compaction results</a>
@@ -92,11 +93,89 @@
             <a href="tiering-cartridges.html">When to train</a>
           </div>
         </section>
+        <article class="long-run" id="full-length" aria-labelledby="full-title">
+          <p class="eyebrow">A100 <span>/</span> Four LongHealth records</p>
+          <h2 id="full-title">How much training time did we save?</h2>
+          <p class="deck">Our original schedule ran for 80 epochs, so longer records took more time. We gave each short run the same budget of 46,080 packed sequences. That used 32–45% of the original training tokens.</p>
+          <figure class="duration-chart" aria-labelledby="time-label">
+            <figcaption id="time-label">Training hours per cartridge <small>One A100 40 GB · Fitted start · Seed 42</small></figcaption>
+            <div class="time-key"><span>Batch 128 · 80 epochs</span><span>Batch 32 · 1,440 updates</span></div>
+            <div class="durations">
+              <div class="time-axis" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24 h</span></div>
+              <div class="duration-pair">
+                <span>Record 01</span>
+                <div class="timebars">
+                  <div><span class="visually-hidden">80 epochs</span><i style="--fill:97.796%"></i><b>23.47 h</b></div>
+                  <div><span class="visually-hidden">Short run</span><i style="--fill:31.140%"></i><b>7.47 h</b></div>
+                </div>
+                <strong>68.2% less</strong>
+              </div>
+              <div class="duration-pair">
+                <span>Record 03</span>
+                <div class="timebars">
+                  <div><span class="visually-hidden">80 epochs</span><i style="--fill:90.950%"></i><b>21.83 h</b></div>
+                  <div><span class="visually-hidden">Short run</span><i style="--fill:31.367%"></i><b>7.53 h</b></div>
+                </div>
+                <strong>65.5% less</strong>
+              </div>
+              <div class="duration-pair">
+                <span>Record 05</span>
+                <div class="timebars">
+                  <div><span class="visually-hidden">80 epochs</span><i style="--fill:79.390%"></i><b>19.05 h</b></div>
+                  <div><span class="visually-hidden">Short run</span><i style="--fill:30.587%"></i><b>7.34 h</b></div>
+                </div>
+                <strong>61.5% less</strong>
+              </div>
+              <div class="duration-pair">
+                <span>Record 06</span>
+                <div class="timebars">
+                  <div><span class="visually-hidden">80 epochs</span><i style="--fill:68.902%"></i><b>16.54 h</b></div>
+                  <div><span class="visually-hidden">Short run</span><i style="--fill:30.961%"></i><b>7.43 h</b></div>
+                </div>
+                <strong>55.1% less</strong>
+              </div>
+            </div>
+            <p>We measured elapsed time from the training logs. Generating practice answers, fitting the initial cache and scoring checkpoints took additional time. Across the four runs, training fell from 80.89 to 29.77 GPU-hours.</p>
+          </figure>
+          <h3 id="endpoint-scores">Did the shorter runs preserve answer quality?</h3>
+          <p>With a fitted start and seed 42, the mean score rose from <strong>75.3% to 79.1%</strong>. Including a second short run per record with seed 43 brought the short-run mean to <strong>79.6%</strong>. Each record counts equally. We used the same four long runs for both comparisons.</p>
+          <p>The starting cache mattered. With a direct copy of the first tokens, the mean went from 73.5% to 73.2%. Across both starts, <strong>12 of 16</strong> short runs finished within two points of the long run or above it. Each record had one miss. The largest was 8.8 points on record 05.</p>
+          <details class="methods">
+            <summary>All 16 comparisons <span>Scores, seeds and token budgets</span></summary>
+            <p>We used a two-point tolerance and required at least three quarters of the comparisons to qualify with a nonnegative mean change. The mean change was +2.0 points. Fitted starts met the threshold in 7 of 8 comparisons and direct starts in 5 of 8.</p>
+            <div class="scroll" role="region" tabindex="0" aria-label="Scores relative to the 80-epoch run">
+              <table>
+                <caption>✓ Within two points of the long run or higher. ↓ More than two points below. Token share is the fraction used by the short run.</caption>
+                <thead><tr><th scope="col">Record · start</th><th scope="col">Batch 128 updates</th><th scope="col">Token share</th><th scope="col">128 · seed 42</th><th scope="col">32 · seed 42</th><th scope="col">32 · seed 43</th></tr></thead>
+                <tbody>
+                <tr><th scope="row">01 · Fitted</th><td>1,130</td><td>31.9%</td><td>89.3%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Missed the threshold, score </span>84.7%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>92.0%</td></tr>
+                <tr><th scope="row">01 · Direct</th><td>1,130</td><td>31.9%</td><td>86.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>90.7%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>88.7%</td></tr>
+                <tr><th scope="row">03 · Fitted</th><td>1,041</td><td>34.6%</td><td>70.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>75.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>77.5%</td></tr>
+                <tr><th scope="row">03 · Direct</th><td>1,041</td><td>34.6%</td><td>70.0%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Missed the threshold, score </span>67.5%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>71.7%</td></tr>
+                <tr><th scope="row">05 · Fitted</th><td>933</td><td>38.6%</td><td>76.9%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>86.5%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>84.0%</td></tr>
+                <tr><th scope="row">05 · Direct</th><td>933</td><td>38.6%</td><td>73.1%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>76.3%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Missed the threshold, score </span>64.3%</td></tr>
+                <tr><th scope="row">06 · Fitted</th><td>800</td><td>45.0%</td><td>65.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>70.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>67.5%</td></tr>
+                <tr><th scope="row">06 · Direct</th><td>800</td><td>45.0%</td><td>65.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met the threshold, score </span>69.2%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Missed the threshold, score </span>57.5%</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>Records 01 and 05 used 32 and 31 development questions across 25 and 26 fact families. We averaged three generations per question and gave each family equal weight. Records 03 and 06 used six runs of the same 20 questions for both schedules. Run-to-run variation on those panels exceeds two points.</p>
+            <p>This is a retrospective comparison. We knew all short-run scores and half the long-run scores when we set the rule. We then rescored the four long runs on records 03 and 06 with six repeats. The plan counted 12 comparisons by mistake. Applying its 75% rule to four records, two starts and two seeds required 12 of 16. The result landed exactly there.</p>
+          </details>
+          <aside class="early" aria-labelledby="early-title">
+            <h3 id="early-title">What if both recipes stopped early?</h3>
+            <p>At the first checkpoint, after an estimated 2½ hours, <strong>both recipes were already within two points of the 80-epoch score or higher on three of four records</strong>. That was 120 updates at batch 128 and 480 at batch 32, using fitted starts and seed 42.</p>
+            <p>Scores can slip again. On record 01, the short run reached 90.0% at 960 updates and ended at 84.7%. To measure time to a stable score, we need to <a href="#replicate">set a target before training</a> and give both schedules the same stopping rule.</p>
+          </aside>
+        </article>
+
         <div class="explorer" id="quality">
+          <p class="eyebrow">A100 <span>/</span> Matched training budgets</p>
           <div class="plot-heading-row">
-            <h2 id="quality-title">Answer accuracy by record</h2>
+            <h2 id="quality-title">What changed at equal training budgets?</h2>
             <span class="hardware">A100 · 2,048 tokens per sequence · One training seed</span>
           </div>
+          <p class="budget-context">Here the batch-128 baseline stops at 360 updates, well before 80 epochs. At 46,080 sequences per run, batch 32 led on all four records, averaging 79.1% versus 74.3%. At 30,720 sequences it still led on all four against that same baseline.</p>
           <fieldset class="budget">
             <legend class="visually-hidden">Training tokens for batch 32 relative to batch 128</legend>
             <input type="radio" name="budget" value="equal" id="budget-equal" checked />
@@ -415,46 +494,12 @@
           <p>Times include training only. Fitting the starting cache and scoring the answers take additional time.</p>
           <p>When we trained only the values, batch 10 scored higher at the end in four of four pairs. In three of those pairs, it also reached the target early and held it at the next checkpoint.</p>
         </details>
-        <article class="long-run" id="full-length">
-          <p class="eyebrow">A100 <span>/</span> 80-epoch comparison</p>
-          <h2>Shorter runs often matched the final score</h2>
-          <p class="deck">Batch 32 matched or exceeded the 80-epoch score in <strong>12 of 16 comparisons</strong> using <strong>32–45% of the training tokens</strong>. On record 05, one run fell 8.8 points short. We chose this comparison after the runs finished, so it gives us a reason to test early stopping.</p>
-          <div class="record-strip" aria-label="Batch 32 scores at or above the 80-epoch score by record">
-            <div><span>Record 01</span><strong>3 of 4</strong><span class="track" aria-hidden="true" style="--share:75%"></span></div>
-            <div><span>Record 03</span><strong>4 of 4</strong><span class="track" aria-hidden="true" style="--share:100%"></span></div>
-            <div><span>Record 05</span><strong>3 of 4</strong><span class="track" aria-hidden="true" style="--share:75%"></span></div>
-            <div><span>Record 06</span><strong>2 of 4</strong><span class="track" aria-hidden="true" style="--share:50%"></span></div>
-          </div>
-          <p>We compared two training seeds for each of two starting caches against one long run per start. The comparisons share baselines. Batch 128 may also have reached its final score early, so these token counts alone cannot establish a speedup.</p>
-          <details class="methods">
-            <summary>All 16 comparisons <span>Scores and token budgets</span></summary>
-            <p>Each short run used 1,440 updates of 32 sequences, or 46,080 sequences. The token share divides that budget by the batch-128 budget for the same record. Each sequence contains 2,048 tokens. Both the learning rate and the warmup changed with batch size.</p>
-            <div class="scroll" role="region" tabindex="0" aria-label="Accuracy relative to the long run">
-              <table>
-                <caption>✓ reached the 80-epoch score in that row. ↓ fell short.</caption>
-                <thead><tr><th scope="col">Record · start</th><th scope="col">Batch 128 steps</th><th scope="col">Token share</th><th scope="col">128 · 80 epochs</th><th scope="col">32 · seed 42</th><th scope="col">32 · seed 43</th></tr></thead>
-                <tbody>
-                <tr><th scope="row">01 · Direct</th><td>1,130</td><td>31.9%</td><td>86.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>90.7%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>88.7%</td></tr>
-                <tr><th scope="row">01 · Fitted</th><td>1,130</td><td>31.9%</td><td>89.3%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Below target, score </span>84.7%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>92.0%</td></tr>
-                <tr><th scope="row">03 · Direct</th><td>1,041</td><td>34.6%</td><td>66.7%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>67.5%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>71.7%</td></tr>
-                <tr><th scope="row">03 · Fitted</th><td>1,041</td><td>34.6%</td><td>70.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>75.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>77.5%</td></tr>
-                <tr><th scope="row">05 · Direct</th><td>933</td><td>38.6%</td><td>73.1%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>76.3%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Below target, score </span>64.3%</td></tr>
-                <tr><th scope="row">05 · Fitted</th><td>933</td><td>38.6%</td><td>76.9%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>86.5%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>84.0%</td></tr>
-                <tr><th scope="row">06 · Direct</th><td>800</td><td>45.0%</td><td>65.0%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>69.2%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Below target, score </span>57.5%</td></tr>
-                <tr><th scope="row">06 · Fitted</th><td>800</td><td>45.0%</td><td>68.3%</td><td class="met"><span aria-hidden="true">✓</span> <span class="visually-hidden">Met target, score </span>70.0%</td><td class="miss"><span aria-hidden="true">↓</span> <span class="visually-hidden">Below target, score </span>67.5%</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <p>For records 01 and 05, we used the v3 family scores with three generation seeds. For 03 and 06, we used the 20-question panel with three evaluations for the long runs and six for the short runs. Scoring all four long-run checkpoints for 03 and 06 six times would make the comparison more consistent.</p>
-            <p>The direct starts on all four records and fitted starts on 01 and 05 account for 9 of 12 matches. The fitted starts on 03 and 06 add 3 of 4. Both subsets use the same 1,440-update cutoff.</p>
-          </details>
-        </article>
       </section>
 
       <section id="replicate" class="chapter" aria-labelledby="replicate-title">
         <p class="eyebrow">02 <span>/</span> Independent replication</p>
         <h2 id="replicate-title">Help measure time to the same accuracy</h2>
-        <p class="deck">Run both settings on the same GPU. We especially need repeat runs on record 05, where changing the seed moved the short-run score by 12 points with a direct start. Results where either setting misses the target are just as useful.</p>
+        <p class="deck">Run both settings on the same GPU. For a fitted-start comparison, give both runs the same fitted cache via <code>CART_INIT</code>. Without it the runner uses a direct start. Report the two starts separately. Results where either setting misses the target are just as useful.</p>
         <div class="duo experiments">
           <div>
             <h3>1. Choose the training budget</h3>
@@ -479,7 +524,7 @@ make cas-pair</code></pre>
         </div>
         <div class="protocol">
           <h3>3. Share the complete comparison</h3>
-          <p>The proposed test checks the same 20 questions three times every 15,360 sequences. A setting qualifies when it reaches at least 75% accuracy at two consecutive checks. We record the time of the second check for each setting and count a missing confirmation as a miss. We chose 75% as a common target for this new test.</p>
+          <p>This replication checks the same 20 questions three times every 15,360 sequences. A setting qualifies when it reaches at least 75% accuracy at two consecutive checks. We record the time of the second check for each setting and count a missing confirmation as a miss. This common target differs from comparing each run with the final score of the longer schedule.</p>
           <p>Review <code>summary.json</code> in the output directory and <a href="https://github.com/mcgrof/knlp/issues/new?title=Cartridge%20training%20comparison">share the summary in a knlp issue ↗</a>. Include your GPU, software versions, seed, elapsed times and scores, including misses. Keep records, generated answers and checkpoint files private.</p>
         </div>
       </section>
@@ -493,7 +538,7 @@ make cas-pair</code></pre>
             <caption>Each pair lists the larger batch first and the smaller batch second. Warmup and run length count optimizer updates.</caption>
             <thead><tr><th scope="col">Test</th><th scope="col">Tokens per pack</th><th scope="col">Batch</th><th scope="col">Peak rate</th><th scope="col">Warmup</th><th scope="col">Run length</th></tr></thead>
             <tbody>
-              <tr><th scope="row">A100 · answers</th><td>2,048</td><td>128 → <strong>32</strong></td><td>0.1 → <strong>0.035</strong></td><td>200 → <strong>800</strong></td><td>360 → <strong>1,440</strong></td></tr>
+              <tr><th scope="row">A100 · equal tokens</th><td>2,048</td><td>128 → <strong>32</strong></td><td>0.1 → <strong>0.035</strong></td><td>200 → <strong>800</strong></td><td>360 → <strong>1,440</strong></td></tr>
               <tr><th scope="row">H100 · answers</th><td>8,192</td><td>40 → <strong>10</strong></td><td>0.1 → <strong>0.035</strong></td><td>200 → <strong>800</strong></td><td>240 → <strong>960</strong></td></tr>
               <tr><th scope="row">4090 · loss</th><td>2,048</td><td>128 → <strong>32</strong></td><td>0.1 → <strong>0.035</strong></td><td>5 → <strong>20</strong></td><td>60 → <strong>240</strong></td></tr>
             </tbody>
@@ -512,7 +557,7 @@ make cas-pair</code></pre>
         </div>
         <details class="methods" id="cost">
           <summary id="cost-title">GPU-hours per cartridge <span>Measured and estimated</span></summary>
-          <p>These times cover training alone. Question synthesis, initialization and scoring cost extra. These rows use different budgets and hardware. Only the first row times the four-record batch-32 accuracy runs directly.</p>
+          <p>These times cover training alone. Question synthesis, initialization and scoring cost extra. These rows use different budgets and hardware. Both A100 schedules in the <a href="#full-length">four-record comparison</a> use measured times for fitted starts with seed 42.</p>
           <div class="scroll" role="region" tabindex="0" aria-label="GPU hours per run">
             <table>
               <caption>Training time per record, with the basis for each figure</caption>
@@ -521,7 +566,7 @@ make cas-pair</code></pre>
                 <tr><th scope="row">Qwen3-8B / A100</th><td>32 × 1,440</td><td>7.34–7.53</td><td>Timed runs</td></tr>
                 <tr><th scope="row">Qwen3-8B / H100</th><td>128 × 240</td><td>1.87</td><td>Timed at 112 min</td></tr>
                 <tr><th scope="row">Qwen3-8B / A100</th><td>128 × 240</td><td>4.98</td><td>Estimate at 74.7 s/update</td></tr>
-                <tr><th scope="row">Qwen3-8B / A100</th><td>128 × 800–1,130</td><td>16.6–23.4</td><td>Estimate at 74.7 s/update</td></tr>
+                <tr><th scope="row">Qwen3-8B / A100</th><td>128 × 800–1,130</td><td>16.54–23.47</td><td>Timed runs</td></tr>
                 <tr><th scope="row">Qwen3-14B / H100</th><td>32 × 1,440</td><td>4.1–4.2</td><td>Estimate at 10.3–10.6 s/update</td></tr>
                 <tr><th scope="row">Seed-OSS-36B / H200</th><td>32 × 1,440</td><td>8.8–9.0</td><td>Estimate at 22.0–22.4 s/update</td></tr>
               </tbody>
@@ -769,7 +814,7 @@ make cas-pair</code></pre>
           <article id="start">
             <h3 id="start-title">Fitting the starting cache helped in seven of eight pairs</h3>
             <p>Both runs in each pair started with the record’s first tokens. In one, we adapted the first stage of Chen et al.’s <a href="https://arxiv.org/abs/2610.20582">Latent Compaction</a>. Before training, we adjusted each layer’s keys and values to reproduce the attention output from the full record.</p>
-            <p>At batch 32 and 1,440 updates, the fitted start gained <strong>6.4 percentage points</strong> on average across two scoring methods. The separate 80-epoch test at batch 128 showed a 0.8-point gap. Fitting takes extra time.</p>
+            <p>At batch 32 and 1,440 updates, the fitted start gained <strong>6.4 percentage points</strong> on average across two scoring methods. In a separate 80-epoch test using three repeats of the 20-question panel on every record, that gap was 0.8 points. Fitting takes extra time.</p>
             <p>We also <a href="latent-compaction.html">tested the full two-stage Latent Compaction method</a>. It missed our 240-update accuracy target on one of two records. We kept the layer-by-layer fit and used our own trainer to refine the cache.</p>
           </article>
           <article id="precision">
@@ -793,10 +838,10 @@ make cas-pair</code></pre>
         </aside>
         <details class="methods">
           <summary>Initialization and precision scores by record</summary>
-          <p>At batch 32 we compared two training seeds per record. Records 01 and 05 used reserved questions, while 03 and 06 used the 20-question panel. The full-length batch-128 runs below used only the 20-question panel, averaged over three runs. Selecting the best checkpoint on that panel failed to yield a consistent gain on separate questions.</p>
+          <p>At batch 32 we compared two training seeds per record. Records 01 and 05 used reserved questions, while 03 and 06 used the 20-question panel. The table below uses the 20-question panel for all four records, averaged over three runs. The <a href="#endpoint-scores">training-time comparison</a> uses different evaluation sets and repeat counts. Selecting the best checkpoint on that panel failed to yield a consistent gain on separate questions.</p>
           <div class="scroll" role="region" tabindex="0" aria-label="Initialization results">
             <table>
-              <caption>Answer accuracy at 80 epochs, batch 128</caption>
+              <caption>Initialization study · 80 epochs, batch 128 · Three panel runs on every record</caption>
               <thead><tr><th scope="col">Record</th><th scope="col">Updates</th><th scope="col">Direct start</th><th scope="col">Fitted start</th></tr></thead>
               <tbody>
                 <tr><th scope="row">01</th><td>1,130</td><td>76.7%</td><td>75.0%</td></tr>
@@ -826,7 +871,7 @@ make cas-pair</code></pre>
       <section id="sources" class="chapter" aria-labelledby="sources-title">
         <p class="eyebrow">06 <span>/</span> Evidence</p>
         <h2 id="sources-title">Data and reading</h2>
-        <p class="deck">The <a href="https://github.com/mcgrof/knlp/blob/main/scripts/cartridges_optimal_training_figures.py">figure generator</a> reads the numbers embedded in this page. The <a href="https://github.com/mcgrof/knlp/blob/main/research/cartridges_cas/scripts/cas_grad_noise.py">noise-scale script</a> measures key and value gradients separately.</p>
+        <p class="deck">The download includes the measured A100 hours by record and the scores for both starts. The <a href="https://github.com/mcgrof/knlp/blob/main/scripts/cartridges_optimal_training_figures.py">figure generator</a> builds the SVG charts from the same data. The <a href="https://github.com/mcgrof/knlp/blob/main/research/cartridges_cas/scripts/cas_grad_noise.py">noise-scale script</a> measures key and value gradients separately.</p>
         <div class="actions">
           <button id="download" type="button" hidden>Download chart data ↓ <span>JSON</span></button>
           <a href="cartridges-vs-stores.html">Compare trained cartridges with KV stores →</a>
@@ -1436,7 +1481,7 @@ make cas-pair</code></pre>
     ]
   },
   "retrospective": {
-    "note": "Retrospective endpoint comparison. Each row lists batch 128 at 80 epochs, then batch 32 at 1440 updates with training seeds 42 and 43. Three generation seeds for v3. Panel repeats differ (3 for batch 128, 6 for batch 32). These comparisons share baselines.",
+    "note": "Qwen3-8B. Each row lists the 80-epoch score with seed 42, then batch 32 at 1,440 updates with seeds 42 and 43. The v3 scores use three generation seeds. Both schedules use six runs on the 20-question panels. Each baseline is shared between two comparisons. The endpoint rule was retrospective.",
     "batch32_sequences": 46080,
     "records": {
       "01": {
@@ -1444,41 +1489,53 @@ make cas-pair</code></pre>
         "scoring": "v3",
         "direct": [
           0.86,
-          0.907,
-          0.887
+          0.9067,
+          0.8867
         ],
         "fitted": [
-          0.893,
-          0.847,
+          0.8933,
+          0.8467,
           0.92
+        ],
+        "hours_seed42_fitted": [
+          23.4711,
+          7.4736
         ]
       },
       "03": {
         "steps128": 1041,
         "scoring": "panel",
         "direct": [
-          0.667,
+          0.7,
           0.675,
-          0.717
+          0.7167
         ],
         "fitted": [
           0.7,
           0.75,
           0.775
+        ],
+        "hours_seed42_fitted": [
+          21.8281,
+          7.5281
         ]
       },
       "05": {
         "steps128": 933,
         "scoring": "v3",
         "direct": [
-          0.731,
-          0.763,
-          0.643
+          0.7308,
+          0.7628,
+          0.6432
         ],
         "fitted": [
-          0.769,
-          0.865,
-          0.84
+          0.7692,
+          0.8654,
+          0.8397
+        ],
+        "hours_seed42_fitted": [
+          19.0536,
+          7.3408
         ]
       },
       "06": {
@@ -1486,16 +1543,22 @@ make cas-pair</code></pre>
         "scoring": "panel",
         "direct": [
           0.65,
-          0.692,
+          0.6917,
           0.575
         ],
         "fitted": [
-          0.683,
+          0.65,
           0.7,
           0.675
+        ],
+        "hours_seed42_fitted": [
+          16.5364,
+          7.4306
         ]
       }
-    }
+    },
+    "tolerance_points": 2,
+    "timing_note": "Measured training hours from job launch through completion for fitted starts with training seed 42. Excludes synthesis, fitting and scoring. Each record lists batch 128 then batch 32. Hours are rounded for display."
   },
   "fitted_start_full_length": {
     "note": "Two A100-PCIe-40GB, 2,048-token packing, batch 128, rate 0.1, 80 epochs; 20-question panel, three runs. Updates to full length: 1,130 / 1,041 / 933 / 800 for patients 01 / 03 / 05 / 06.",
@@ -1585,7 +1648,10 @@ make cas-pair</code></pre>
           800,
           1130
         ],
-        "seconds_per_update": 74.7
+        "measured_hours": [
+          16.54,
+          23.47
+        ]
       }
     ]
   },
