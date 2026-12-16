@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0e151f">
+    <title>Tiering KV caches, stores and cartridges | knlp</title>
+    <meta name="description" content="Decide which document prefixes to cache, which KV stores to keep on SSD, and when a trained cartridge might repay its build cost. Try your own reuse counts.">
+    <link rel="canonical" href="https://knlp.io/tiering-cartridges.html">
+    <link rel="stylesheet" href="kv-frontier.css">
+    <link rel="stylesheet" href="cartridge-path.css">
+    <script src="tiering-cartridges.js" defer></script>
+  </head>
+  <body class="study">
+    <a class="skip-link" href="#main">Skip to the strategy</a>
+    <header class="site-header page-width">
+      <a class="brand" href="index.html"><span aria-hidden="true">kn</span>knlp</a>
+      <nav aria-label="On this page">
+        <a href="#coverage">Reuse</a><a href="#hardware">Hardware</a><a href="#cost">Payback</a><a href="#warm-start">Training</a>
+      </nav>
+    </header>
+    <main class="page-width" id="main">
+      <section class="intro-copy">
+        <p class="eyebrow">Document memory · Proposed tiering policy</p>
+        <h1>Cache the prefix. Build a store.<br><em>Train selectively.</em></h1>
+        <p>A support team might consult the same manual hundreds of times before anyone updates it. We’d reuse the exact prompt while it’s hot, save a compact copy for the next shift and train a cartridge only if it can earn back the extra work. Here’s how we’d decide on a single GPU.</p>
+      </section>
+
+      <section class="panel top-panel" aria-label="Three decisions for one document">
+        <ol class="flow">
+          <li>
+            <h3>Reuse an exact prefix</h3>
+            <p><b>GPU and host RAM</b></p>
+            <p>Put the stable manual before the changing question. Keep the busiest blocks on the GPU. Move less active blocks to RAM if restoring them is cheaper than recomputing them. A hit skips processing the shared input. The model still generates the answer.</p>
+          </li>
+          <li>
+            <h3>Save a compact store</h3>
+            <p><b>Local NVMe SSD</b></p>
+            <p>If readers return after eviction, compare <a href="kvzip-variants.html">KVzip variants and KVzap</a> on your model. Save a version that passes a quality check and costs less to load and use than reading the document again.</p>
+          </li>
+          <li>
+            <h3>Try a cartridge</h3>
+            <p><b>Spare GPU time</b></p>
+            <p>Keep serving the store while you train a candidate offline. Switch only if it meets your quality target and saves enough per future read, or improves answers enough to justify the cost.</p>
+          </li>
+        </ol>
+        <p class="chart-foot"><strong>Why keep both?</strong> The store can answer today’s requests and serve as a fallback during evaluation. After the trial, keep the better version. Keep both longer only if they serve distinct needs, such as low latency on one GPU and higher accuracy on another.</p>
+      </section>
+
+      <section class="part" id="coverage">
+        <p class="eyebrow">01 / Measure reuse</p>
+        <h2>How many manuals cover 90% of repeat reads?</h2>
+        <p>For each stable document version, count repeat requests that miss the exact prefix cache. Exclude one-off prompts and user-specific content that cannot be shared. Rank documents by that count. The first few may cover most of the traffic. Start there when testing which stores to build.</p>
+        <p>In <a href="https://arxiv.org/pdf/2608.13573#page=10">A Year in LLM Serving, figure 16</a>, 99% of observed reuse arrived within 15 minutes of the previous request. Measure that interval on your own system. If most reuse fits in RAM during a session, persisting a second copy may save little.</p>
+        <div class="panel duet">
+          <div>
+            <div class="heading-line">
+              <h3 id="curve-title">Share of repeat reads</h3>
+              <div class="switch" role="group" aria-label="Target share of repeat reads">
+                <button type="button" data-percent="90" aria-pressed="true">90%</button>
+                <button type="button" data-percent="95" aria-pressed="false">95%</button>
+              </div>
+            </div>
+            <svg class="curve" viewBox="0 0 464 276" role="img" aria-labelledby="curve-title curve-desc">
+              <desc id="curve-desc">In the example, the 15 busiest manuals cover 900 of 1,000 repeat reads.</desc>
+              <g fill="none" stroke="#394e60" stroke-width="1">
+                <path d="M54 20H446M54 71H446M54 122H446M54 173H446M54 224H446"/>
+                <path d="M54 20V224H446"/>
+              </g>
+              <g text-anchor="end">
+                <text x="47" y="25">100%</text><text x="47" y="76">75%</text><text x="47" y="127">50%</text><text x="47" y="178">25%</text><text x="47" y="229">0%</text>
+              </g>
+              <path id="fill" fill="#78e6be" opacity=".13" d="M54 224L57.92 183.2L61.84 150.56L65.76 124.04L69.68 103.64L73.6 91.4L93.2 50.6L112.8 40.4L112.8 224Z"/>
+              <path id="line" fill="none" stroke="#9cbefc" stroke-width="3.5" stroke-linejoin="round" d="M54 224L57.92 183.2L61.84 150.56L65.76 124.04L69.68 103.64L73.6 91.4L93.2 50.6L112.8 40.4L152 30.2L348 20H446"/>
+              <path id="guide" fill="none" stroke="#78e6be" stroke-width="2" stroke-dasharray="5 5" d="M54 40.4H112.8V224"/>
+              <circle id="marker" cx="112.8" cy="40.4" r="6" fill="#78e6be" stroke="#10212c" stroke-width="2"/>
+              <g text-anchor="middle">
+                <text x="54" y="245">0</text><text x="250" y="245" id="middle">50</text><text x="446" y="245" text-anchor="end" id="end">100</text>
+                <text x="250" y="270">Documents, busiest first</text>
+              </g>
+            </svg>
+            <p class="small" id="scenario">Example · 100 manuals · 1,000 eligible reads in a month. These counts are illustrative.</p>
+          </div>
+          <div>
+            <span class="tagline">Documents to evaluate for storage</span>
+            <div role="status">
+              <strong class="large accent" id="coverage-result">15 of 100 documents</strong>
+              <p class="result-sentence" id="covered">They cover 900 of 1,000 reads (90%).</p>
+              <p id="extra" class="result-sentence">Moving from 90% to 95% adds 10 documents for 50 more reads.</p>
+              <p id="hottest" class="result-sentence">The busiest 5 documents cover 65% of reads.</p>
+            </div>
+            <details>
+              <summary>Try your own read counts</summary>
+              <p class="small">Use one count per document for the same period, separated by spaces or commas. Include zeros. Counts stay in this browser. Leave out document names.</p>
+              <label class="summary">Eligible reads per document
+                <textarea id="counts" rows="4" autocomplete="off" spellcheck="false" maxlength="120000"></textarea>
+              </label>
+              <div class="toolbar">
+                <button type="button" id="apply">Apply counts</button>
+                <button type="button" id="reset">Reset example</button>
+              </div>
+              <p id="error" role="alert" class="warning"></p>
+            </details>
+          </div>
+        </div>
+        <p><strong>Covering 95% of reads casts a wider net.</strong> Picking documents at the 95th percentile of popularity focuses on roughly the busiest 5%. We’d review that smaller group for training. Even a top document can fail the cost test if it changes every week.</p>
+        <p class="note-box">For each candidate, compare the cost of building and retaining the store with the future prefill work it can save before the next revision. Subtract reads, transfers, decoding the store and any change in answer generation cost. If SSD space is tight, rank positive savings per stored MB.</p>
+      </section>
+
+      <section class="part" id="hardware">
+        <p class="eyebrow">02 / Where the bytes go</p>
+        <h2>Plan for the cache the GPU actually reads</h2>
+        <p>A store keeps selected cache entries. A cartridge learns a replacement cache through training. GPU memory, host RAM and SSD are places to keep them. A compact file can grow substantially when a reader unpacks it.</p>
+        <div class="duet">
+          <article class="panel">
+            <span class="tagline">Measured · Qwen3-14B · Record 01</span>
+            <h3>One document, three sizes</h3>
+            <div class="capacity">
+              <span>Whole record · 16-bit KV cache</span>
+              <i class="contrast" style="--length:100%" aria-hidden="true"></i><strong>2,010 MB</strong>
+              <span>KVzip+ · decoded on the GPU</span>
+              <i class="warning" style="--length:40.27%" aria-hidden="true"></i><strong>809.5 MB</strong>
+              <span>KVzip+ · packed on storage</span>
+              <i class="accent" style="--length:3.79%" aria-hidden="true"></i><strong>76.21 MB</strong>
+            </div>
+            <p class="summary small">At 77% of the 16-bit cartridge budget, our <a href="mflashkv.html">loader test</a> reproduced the resident store’s output. Decoding K8/V4 and padding heads to equal lengths expanded the file by 10.6×. Other layouts could use less memory.</p>
+          </article>
+          <article>
+            <h3>Reserve room for active requests</h3>
+            <p>First measure free GPU memory after loading the model and reserving space for concurrent requests, answer tokens and runtime buffers. Divide the remaining cache budget by the decoded size.</p>
+            <label class="summary">Available cache budget in MB
+              <input type="number" id="budget" min="0" max="100000000" step="any" value="4000">
+            </label>
+            <div role="status">
+              <strong id="capacity" class="large accent">4 decoded stores</strong>
+              <p class="result-sentence" id="capacity-detail">The same space fits 1 whole-record cache. This is an upper bound for equal-size documents before allocator overhead.</p>
+            </div>
+          </article>
+        </div>
+        <div class="duet lined">
+          <article>
+            <h3>Support desk · one 24 GB workstation</h3>
+            <p>Example deployment with an <a href="https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090.html">RTX 4090</a>, 64 GB host RAM and a local SSD. Start with an 8B model and <a href="https://docs.vllm.ai/en/stable/features/automatic_prefix_caching/">automatic prefix caching</a> for the shared manual. Let one-off ticket details expire with the session.</p>
+            <p>Log cross-shift misses. Test a compact store on the manuals people reopen tomorrow. Run benchmarks after hours and stop if serving latency suffers. Measure the 8B footprint independently.</p>
+          </article>
+          <article>
+            <h3>Shared team server · one 48 GB GPU</h3>
+            <p>Example deployment with an <a href="https://www.nvidia.com/en-us/data-center/l40s/">L40S</a>, 128 GB host RAM and NVMe. For a 14B assistant, compare an exact prefix restored through <a href="https://docs.lmcache.ai/mp/l2_storage/index.html">LMCache secondary storage</a> with rebuilding it. Benchmark a compact store only for stable, recurring documents.</p>
+            <p>Try spare capacity overnight for a single training candidate. Replay daytime concurrency before switching. These hardware examples are deployment proposals. We measured the build times below on H100s.</p>
+          </article>
+        </div>
+        <p class="note-box"><strong>Keep the source document.</strong> Our compact stores require a compatible reader. Standard prefix caching cannot load them as exact prompt blocks. Key every artifact by tenant and permissions, document version, model and adapter, prompt tokens, position settings and format. Record the selector and encoding. Invalidate derived copies on changes or revocation.</p>
+      </section>
+
+      <section class="part" id="cost">
+        <p class="eyebrow">03 / The training decision</p>
+        <h2>A popular document can still be a poor training candidate</h2>
+        <p>In the <a href="cartridges-vs-stores.html#compute">Qwen3-14B comparison</a>, building a KVzip+ store took <strong>22–35 GPU-seconds</strong> per record on an H100. Building a fitted cartridge took <strong>4.8–5.1 GPU-hours</strong> including answer synthesis, fitting and training. That excludes earlier question generation.</p>
+        <p>At the original cartridge byte budget, KVzip+ scored <strong>87.7%</strong> and the 16-bit cartridge scored <strong>75.2%</strong>. If preserving answer accuracy is a requirement, we’d stop there and serve the store.</p>
+        <div class="panel duet">
+          <div>
+            <span class="tagline">What if both pass the quality check?</span>
+            <h3>Break-even reads for one document</h3>
+            <p class="result-sentence">Assume the store already exists. Divide the extra cost of building the cartridge by what it saves on each future read compared with serving the store.</p>
+            <div class="controls">
+              <label>Extra build cost<br>GPU-hours<input type="number" id="hours" min="0" max="1000000" step="any" value="5"></label>
+              <label>Saving per read<br>GPU-ms<input type="number" id="saving" min="-10000000" max="10000000" step="any" value="50"></label>
+              <label class="wide">Expected reads before the document changes<input type="number" id="future" min="0" max="1000000000000" step="1" value="200"></label>
+            </div>
+          </div>
+          <div>
+            <div role="status">
+              <strong class="large accent" id="payback">360,000 reads to break even</strong>
+              <p class="result-sentence" id="judgment">200 reads save 10 GPU-seconds. Keep the store.</p>
+            </div>
+            <p class="summary"><strong>50 ms is hypothetical.</strong> We haven’t measured a serving advantage. Replay identical traffic and measure total GPU work per request, including answer generation. Use the same GPU for both or convert costs to a common price first.</p>
+            <p class="hint">This calculation covers GPU time only. Check storage cost, transfer time, queueing and the 95th percentile of time to first token separately.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="part" id="warm-start">
+        <p class="eyebrow">04 / Open experiment</p>
+        <h2>Can a saved store give training a head start?</h2>
+        <p><strong>Saving the rankings could spare us another selection pass.</strong> Keep the source token positions, per-head rankings, encoding metadata and model revision alongside the compact file. A future trainer could reconstruct the chosen cells from the source without repeating the ranking pass. It may still need a fresh prefill to recover full precision.</p>
+        <p>Our <a href="cartridges-optimal-training.html#start">fitted start</a> adjusted keys and values from the first document tokens to reproduce full-record attention. A KVzip store selects different positions and can keep different numbers of cells per head. A trainer must align the positions and slot counts. Unpacking 4-bit values cannot restore the precision already discarded.</p>
+        <p class="note-box"><strong>The bigger opportunity is fewer training updates.</strong> For scale, even 35 seconds is only 0.2% of a 4.8 GPU-hour build on the same hardware. The current trainer starts from the first tokens and spends nothing on a KVzip pass. A saved selection would have to improve the starting point enough to shorten fitting or training.</p>
+        <div class="three lined">
+          <article>
+            <h3>1. Keep the controls</h3>
+            <p>Score the saved store by itself. Train from the first tokens with and without fitting. Set a minimum accuracy and a time limit before the first run.</p>
+          </article>
+          <article>
+            <h3>2. Separate selection from compression</h3>
+            <p>Use the same per-head slot budget. Compare original-precision cells chosen by the stored ranking with cells decoded from the file at those positions. Run each with and without fitting.</p>
+          </article>
+          <article>
+            <h3>3. Measure time to quality</h3>
+            <p>Match hardware, optimizer, token budgets, seeds and evaluation checkpoints. Count conversion, prefill and fit time. Record misses and confirm on new questions and documents.</p>
+          </article>
+        </div>
+        <p>Report both the extra cost when a store already exists and the full cost starting from the document. The <a href="cartridges-optimal-training.html#replicate">existing training test</a> compares batch settings. Importing the saved store is a proposed extension.</p>
+        <div class="duet">
+          <a class="big-link" href="kvzip-variants.html"><strong>Choose a selector →</strong><span>Compare KVzip, KVzip+, Fast KVzip and KVzap on the workloads we tested.</span></a>
+          <a class="big-link" href="cartridges-vs-stores.html"><strong>Compare quality and build cost →</strong><span>See when a trained cartridge beat the store and when the selector changed the result.</span></a>
+        </div>
+      </section>
+    </main>
+    <footer class="page-width site-footer"><a href="index.html">knlp research</a><a href="#main">Back to top ↑</a></footer>
+  </body>
+</html>

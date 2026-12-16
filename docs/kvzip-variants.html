@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0e151f">
+    <title>KVzip variants across four models | knlp</title>
+    <meta name="description" content="Compare 36 LongHealth store configurations across four models. KVzip+ led on Qwen at tight budgets. Plain KVzip led on gpt-oss and Seed-OSS.">
+    <link rel="canonical" href="https://knlp.io/kvzip-variants.html">
+    <link rel="stylesheet" href="kv-frontier.css">
+    <link rel="stylesheet" href="cartridge-path.css">
+    <script src="kvzip-variants.js" defer></script>
+  </head>
+  <body class="study">
+    <a class="skip-link" href="#main">Skip to results</a>
+    <header class="site-header page-width">
+      <a class="brand" href="index.html"><span aria-hidden="true">kn</span>knlp</a>
+      <nav aria-label="On this page">
+        <a href="#pairs">Scores</a><a href="#kvzap">KVzap</a><a href="#all">All 36 tests</a><a href="#next">Cartridges</a>
+      </nav>
+    </header>
+    <main class="page-width" id="main">
+      <section class="intro-copy">
+        <p class="eyebrow">KVzip variants · LongHealth · Four models</p>
+        <h1>Which parts of a KV cache<br><em>should we keep?</em></h1>
+        <p><a href="cartridges-optimal-training.html#start">Fitting the starting cache</a> improved cartridge accuracy in seven of eight comparisons. That led us to ask how well we could answer questions by picking useful entries from the original cache and skipping training. At the smallest budgets we could compare, <strong>KVzip+ led on both Qwen models. Plain KVzip led on gpt-oss and Seed-OSS.</strong></p>
+      </section>
+
+      <section class="panel top-panel" id="pairs" aria-labelledby="pair-title">
+        <div class="heading-line">
+          <h2 id="pair-title">Answer accuracy at the same budget</h2>
+          <div class="switch" role="group" aria-label="Paired budget">
+            <button type="button" aria-pressed="true" aria-controls="tight">Smallest shared</button>
+            <button type="button" aria-pressed="false" aria-controls="large">Larger</button>
+          </div>
+        </div>
+        <div class="key"><span class="accent">KVzip+ · first bar</span><span class="contrast">KVzip · second bar</span></div>
+        <div id="tight">
+          <div class="pair-row">
+            <div class="name">Qwen3-8B<small>34.91 MB · K8/V4</small></div>
+            <div class="rails">
+              <div class="bar accent"><i aria-hidden="true" style="--length:68.96%"></i><span><span class="sr-label">KVzip+ </span>69.0%</span></div>
+              <div class="bar contrast"><i aria-hidden="true" style="--length:60.62%"></i><span><span class="sr-label">KVzip </span>60.6%</span></div>
+            </div>
+            <div class="diff accent">8.3 pts<small>KVzip+ lead</small></div>
+          </div>
+          <div class="pair-row">
+            <div class="name">Qwen3-14B<small>38.73 MB · K8/V4</small></div>
+            <div class="rails">
+              <div class="bar accent"><i aria-hidden="true" style="--length:80.00%"></i><span><span class="sr-label">KVzip+ </span>80.0%</span></div>
+              <div class="bar contrast"><i aria-hidden="true" style="--length:69.58%"></i><span><span class="sr-label">KVzip </span>69.6%</span></div>
+            </div>
+            <div class="diff accent">10.4 pts<small>KVzip+ lead</small></div>
+          </div>
+          <div class="pair-row">
+            <div class="name">gpt-oss-20b<small>20.6 MB · K8/V8</small></div>
+            <div class="rails">
+              <div class="bar accent"><i aria-hidden="true" style="--length:34.58%"></i><span><span class="sr-label">KVzip+ </span>34.6%</span></div>
+              <div class="bar contrast"><i aria-hidden="true" style="--length:54.17%"></i><span><span class="sr-label">KVzip </span>54.2%</span></div>
+            </div>
+            <div class="diff contrast">19.6 pts<small>KVzip lead</small></div>
+          </div>
+          <div class="pair-row">
+            <div class="name">Seed-OSS-36B<small>62.1 MB · K8/V4</small></div>
+            <div class="rails">
+              <div class="bar accent"><i aria-hidden="true" style="--length:55.63%"></i><span><span class="sr-label">KVzip+ </span>55.6%</span></div>
+              <div class="bar contrast"><i aria-hidden="true" style="--length:72.08%"></i><span><span class="sr-label">KVzip </span>72.1%</span></div>
+            </div>
+            <div class="diff contrast">16.5 pts<small>KVzip lead</small></div>
+          </div>
+          <p class="small chart-foot">Each pair uses the smallest budget tested with both selectors on that model. The four leads were statistically significant in individual paired tests. Each bar runs from 0 to 100%.</p>
+        </div>
+        <div id="large" hidden>
+          <div class="pair-row">
+            <div class="name">Qwen3-8B<small>69.83 MB · K8/V4</small></div>
+            <div class="rails">
+              <div class="bar accent"><i aria-hidden="true" style="--length:81.87%"></i><span><span class="sr-label">KVzip+ </span>81.9%</span></div>
+              <div class="bar contrast"><i aria-hidden="true" style="--length:81.67%"></i><span><span class="sr-label">KVzip </span>81.7%</span></div>
+            </div>
+            <div class="diff accent">0.2 pts<small>KVzip+ gap</small></div>
+          </div>
+          <div class="pair-row">
+            <div class="name">Qwen3-14B<small>77.46 MB · K8/V4</small></div>
+            <div class="rails">
+              <div class="bar accent"><i aria-hidden="true" style="--length:87.08%"></i><span><span class="sr-label">KVzip+ </span>87.1%</span></div>
+              <div class="bar contrast"><i aria-hidden="true" style="--length:84.17%"></i><span><span class="sr-label">KVzip </span>84.2%</span></div>
+            </div>
+            <div class="diff accent">2.9 pts<small>KVzip+ gap</small></div>
+          </div>
+          <div class="pair-row">
+            <div class="name">gpt-oss-20b<small>76.0 MB · K8/V8</small></div>
+            <div class="rails">
+              <div class="bar accent"><i aria-hidden="true" style="--length:80.21%"></i><span><span class="sr-label">KVzip+ </span>80.2%</span></div>
+              <div class="bar contrast"><i aria-hidden="true" style="--length:78.33%"></i><span><span class="sr-label">KVzip </span>78.3%</span></div>
+            </div>
+            <div class="diff accent">1.9 pts<small>KVzip+ gap</small></div>
+          </div>
+          <p class="small chart-foot">The differences at larger budgets were inconclusive. We lack a larger paired test for Seed-OSS-36B.</p>
+        </div>
+        <p class="small">80 questions · 20 per record · Six answers per question. MB refers to record 01, using target sizes on Qwen and packed sizes on the other two models. Gaps use the underlying scores. See the <a href="#kvzap">KVzap and Fast KVzip results</a> below.</p>
+        <details>
+          <summary>How much confidence should we place in the gaps?</summary>
+          <p>We compared the fraction of correct answers on each question. The intervals resample questions 10,000 times. The two-sided sign test counts which selector won more questions, leaving out ties.</p>
+          <div class="sheet">
+            <table>
+              <caption>Smallest shared budget. The difference is KVzip+ minus KVzip in percentage points.</caption>
+              <thead><tr><th scope="col">Model</th><th scope="col">Gap</th><th scope="col">95% interval</th><th scope="col">Sign test p</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Qwen3-8B</th><td>+8.3</td><td>+2.5 to +14.4</td><td>0.0096</td></tr>
+                <tr><th scope="row">Qwen3-14B</th><td>+10.4</td><td>+5.4 to +15.6</td><td>0.0003</td></tr>
+                <tr><th scope="row">gpt-oss-20b</th><td>−19.6</td><td>−27.9 to −11.3</td><td>0.0000007</td></tr>
+                <tr><th scope="row">Seed-OSS-36B</th><td>−16.5</td><td>−24.8 to −8.3</td><td>0.0002</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>We report individual tests without correcting for multiple comparisons. All questions draw on four records. The intervals describe this question set and cannot tell us how well a selector generalizes to a new collection of documents.</p>
+        </details>
+      </section>
+
+      <section class="part" id="methods">
+        <p class="eyebrow">How the stores work</p>
+        <h2>Pick the entries, then compress them</h2>
+        <p>Reading a document creates a key and a value for each token in each cache head and layer. We call one such pair a cell. A <strong>store</strong> keeps a subset of those cells for future questions. We tested three ways to decide which cells earn their space. The best choice depended on the model and byte budget.</p>
+        <div class="three lined">
+          <article>
+            <h3 class="contrast">KVzip</h3>
+            <p>Ask the model to reconstruct the document. Keep cells that get high attention during this repeat pass. This gives a ranking before anyone asks a question.</p>
+          </article>
+          <article>
+            <h3 class="accent">KVzip+</h3>
+            <p>Our variant also accounts for how strongly a value can change the output. It weights attention by the size of the projected value relative to the size of the query’s input.</p>
+          </article>
+          <article>
+            <h3 class="warning">Fast KVzip and KVzap</h3>
+            <p>These learned selectors predict importance during the first read. We tested both on Qwen3-8B and Fast KVzip on 14B. Their standard runs always keep the final 2% of rows in each head.</p>
+          </article>
+        </div>
+        <div class="duet">
+          <article class="panel">
+            <span class="tagline">Qwen3-8B · Fast KVzip · 34.91 MB</span>
+            <strong class="large">36.9% → 57.3%</strong>
+            <p>Removing the rule that reserves the last 2% of rows freed space for higher-ranked cells. Accuracy rose 20.4 points. Plain KVzip scored 60.6% at this budget.</p>
+          </article>
+          <article class="panel">
+            <span class="tagline">Qwen3-8B · KVzip · 69.83 MB</span>
+            <strong class="large">53.3% → 81.7%</strong>
+            <p>With 8-bit keys and 4-bit values (K8/V4), we could keep more cells than with 16-bit keys and values (K16/V16). Both runs had the same byte budget.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="part" id="kvzap">
+        <p class="eyebrow">Learned selectors · KVzap</p>
+        <h2>How well did KVzap do?</h2>
+        <p><a href="https://arxiv.org/abs/2601.07891">KVzap</a> learns to predict which cells matter. We tried it because a useful predictor could save the extra pass through the document. Its results depended on the model, the task and how much memory we allowed.</p>
+        <div class="duet">
+          <article class="panel">
+            <h3>Qwen3-8B · LongHealth</h3>
+            <p>The released KVzap MLP trailed plain KVzip by 15.4 points at the smaller budget. At the larger budget the gap narrowed to 5.4 points and the sign test was inconclusive (p = 0.064).</p>
+            <div class="sheet">
+              <table>
+                <caption>Answer accuracy · 80 questions · K8/V4</caption>
+                <thead><tr><th scope="col">Selector</th><th scope="col">34.91 MB</th><th scope="col">69.83 MB</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row" class="warning">KVzap MLP</th><td>45.2%</td><td>76.3%</td></tr>
+                  <tr><th scope="row">Fast KVzip</th><td>36.9%</td><td>71.5%</td></tr>
+                  <tr><th scope="row">KVzip</th><td>60.6%</td><td>81.7%</td></tr>
+                  <tr><th scope="row">KVzip+</th><td>69.0%</td><td>81.9%</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="small">Both learned selectors reserved the last 2% of rows. This was our only KVzap model in the four-model LongHealth comparison.</p>
+          </article>
+          <article class="panel">
+            <h3>Qwen3-1.7B · QuALITY</h3>
+            <p>We trained our own KVzap predictors for a separate story comprehension test. The MLP met our accuracy tolerance at 104 MB. At 52 MB the result was inconclusive. Fast KVzip met it at both sizes.</p>
+            <div class="sheet">
+              <table>
+                <caption>Correct answers · 1,152 questions × 4 option orders</caption>
+                <thead><tr><th scope="col">Selector</th><th scope="col">52 MB</th><th scope="col">104 MB</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row" class="warning">KVzap MLP</th><td>2,264</td><td>2,426</td></tr>
+                  <tr><th scope="row" class="warning">KVzap linear</th><td>2,299</td><td>2,404</td></tr>
+                  <tr><th scope="row">Fast KVzip</th><td>2,332</td><td>2,438</td></tr>
+                  <tr><th scope="row">KVzip</th><td>2,313</td><td>2,437</td></tr>
+                  <tr><th scope="row">KVzip+</th><td>2,330</td><td>2,410</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="small">27 records · KVzap reserved the last 128 rows. Fast KVzip reserved 2%. We scored the same four answer orders for each selector.</p>
+          </article>
+        </div>
+        <details>
+          <summary>How we evaluated KVzap on the smaller model</summary>
+          <p>We ranked a fixed number of cells across layers 0–15 and tested two store sizes. To pass, the lower end of the 95% interval across records had to fall within 60 correct answers of plain KVzip or better. A paired sign test across questions also had to show no significant loss. At 104 MB, the MLP difference was −11 (−56 to +32). At 52 MB it was −49 (−96 to +3).</p>
+          <p>KVzap can also keep a variable number of cells by applying a score threshold. In a separate prompt setup, the MLP at threshold −4 kept 24% of cells and recovered 105% of the gain in correct answers from giving the model the whole record. That percentage measures the gain over answering without a record. It uses a different prompt and budget rule from the table.</p>
+        </details>
+        <p class="note-box"><strong>Test the selector on your own model.</strong> Compare KVzip and KVzip+ at the same byte limit. If you have a compatible KVzap or Fast KVzip predictor, measure whether skipping the repeat pass saves enough build time while meeting your quality target. Test the recent-row window separately.</p>
+      </section>
+
+
+      <section class="part" id="all">
+        <p class="eyebrow">LongHealth · All 36 store configurations</p>
+        <h2>Compare selectors by model and record</h2>
+        <p>Start with a model, then pick a record to see what the average hides. For example, on Seed-OSS at 62.1 MB, KVzip+ scored 73.3% on record 01 and 31.7% on record 05. Plain KVzip scored 80.0% and 58.3% respectively.</p>
+        <div class="toolbar">
+          <label>Model<select id="model"><option>All models</option><option>Qwen3-8B</option><option>Qwen3-14B</option><option>gpt-oss-20b</option><option>Seed-OSS-36B</option></select></label>
+          <label>Accuracy for<select id="record"><option>All four records</option><option>Record 01</option><option>Record 03</option><option>Record 05</option><option>Record 06</option></select></label>
+          <a class="file" href="data/kvzip-variants.csv" download>Download CSV ↓</a>
+        </div>
+        <p class="small" id="count" role="status">36 configurations · All four records</p>
+        <div class="sheet">
+          <table class="grid-data">
+            <caption>Sizes always refer to record 01 for comparison. Qwen budgets are targets. The gpt-oss packed sizes include the sliding window. Actual sizes vary by record.</caption>
+            <thead><tr><th scope="col">Model</th><th scope="col">Selector</th><th scope="col">Encoding</th><th scope="col">Record 01 MB</th><th scope="col">Accuracy</th></tr></thead>
+            <tbody>
+              <tr data-scores="0.6896 0.7417 0.8083 0.5667 0.6417">
+                <th scope="row">Qwen3-8B</th><td>KVzip+</td><td>K8/V4</td><td>34.91</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:68.96%"></i><span>69.0%</span></div></td>
+              </tr>
+              <tr data-scores="0.6062 0.6417 0.6667 0.4917 0.625">
+                <th scope="row">Qwen3-8B</th><td>KVzip</td><td>K8/V4</td><td>34.91</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:60.62%"></i><span>60.6%</span></div></td>
+              </tr>
+              <tr data-scores="0.5729 0.6083 0.5667 0.425 0.6917">
+                <th scope="row">Qwen3-8B</th><td>Fast KVzip · no window</td><td>K8/V4</td><td>34.91</td>
+                <td class="measure"><div class="bar warning"><i aria-hidden="true" style="--length:57.29%"></i><span>57.3%</span></div></td>
+              </tr>
+              <tr data-scores="0.4521 0.5167 0.3417 0.3667 0.5833">
+                <th scope="row">Qwen3-8B</th><td>KVzap · 2% window</td><td>K8/V4</td><td>34.91</td>
+                <td class="measure"><div class="bar warning"><i aria-hidden="true" style="--length:45.21%"></i><span>45.2%</span></div></td>
+              </tr>
+              <tr data-scores="0.3688 0.4083 0.3417 0.325 0.4">
+                <th scope="row">Qwen3-8B</th><td>Fast KVzip · 2% window</td><td>K8/V4</td><td>34.91</td>
+                <td class="measure"><div class="bar warning"><i aria-hidden="true" style="--length:36.88%"></i><span>36.9%</span></div></td>
+              </tr>
+              <tr data-scores="0.7521 0.775 0.85 0.6083 0.775">
+                <th scope="row">Qwen3-8B</th><td>KVzip+</td><td>K8/V4</td><td>45.34</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:75.21%"></i><span>75.2%</span></div></td>
+              </tr>
+              <tr data-scores="0.7229 0.7 0.825 0.65 0.7167">
+                <th scope="row">Qwen3-8B</th><td>KVzip</td><td>K8/V4</td><td>45.34</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:72.29%"></i><span>72.3%</span></div></td>
+              </tr>
+              <tr data-scores="0.8187 0.8083 0.8667 0.7583 0.8417">
+                <th scope="row">Qwen3-8B</th><td>KVzip+</td><td>K8/V4</td><td>69.83</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:81.87%"></i><span>81.9%</span></div></td>
+              </tr>
+              <tr data-scores="0.8167 0.8 0.8917 0.7667 0.8083">
+                <th scope="row">Qwen3-8B</th><td>KVzip</td><td>K8/V4</td><td>69.83</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:81.67%"></i><span>81.7%</span></div></td>
+              </tr>
+              <tr data-scores="0.7625 0.775 0.7833 0.7333 0.7583">
+                <th scope="row">Qwen3-8B</th><td>KVzap · 2% window</td><td>K8/V4</td><td>69.83</td>
+                <td class="measure"><div class="bar warning"><i aria-hidden="true" style="--length:76.25%"></i><span>76.3%</span></div></td>
+              </tr>
+              <tr data-scores="0.7625 0.725 0.8417 0.725 0.7583">
+                <th scope="row">Qwen3-8B</th><td>Fast KVzip · no window</td><td>K8/V4</td><td>69.83</td>
+                <td class="measure"><div class="bar warning"><i aria-hidden="true" style="--length:76.25%"></i><span>76.3%</span></div></td>
+              </tr>
+              <tr data-scores="0.7146 0.75 0.8083 0.6167 0.6833">
+                <th scope="row">Qwen3-8B</th><td>Fast KVzip · 2% window</td><td>K8/V4</td><td>69.83</td>
+                <td class="measure"><div class="bar warning"><i aria-hidden="true" style="--length:71.46%"></i><span>71.5%</span></div></td>
+              </tr>
+              <tr data-scores="0.5333 0.6167 0.525 0.4083 0.5833">
+                <th scope="row">Qwen3-8B</th><td>KVzip</td><td>K16/V16</td><td>69.83</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:53.33%"></i><span>53.3%</span></div></td>
+              </tr>
+              <tr data-scores="0.5 0.5667 0.4667 0.3917 0.575">
+                <th scope="row">Qwen3-14B</th><td>KVzip+</td><td>K8/V4</td><td>20.12</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:50.00%"></i><span>50.0%</span></div></td>
+              </tr>
+              <tr data-scores="0.8 0.8083 0.8167 0.7167 0.8583">
+                <th scope="row">Qwen3-14B</th><td>KVzip+</td><td>K8/V4</td><td>38.73</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:80.00%"></i><span>80.0%</span></div></td>
+              </tr>
+              <tr data-scores="0.6958 0.7667 0.725 0.5417 0.75">
+                <th scope="row">Qwen3-14B</th><td>KVzip</td><td>K8/V4</td><td>38.73</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:69.58%"></i><span>69.6%</span></div></td>
+              </tr>
+              <tr data-scores="0.4396 0.525 0.4083 0.4 0.425">
+                <th scope="row">Qwen3-14B</th><td>Fast KVzip · 2% window</td><td>K8/V4</td><td>38.73</td>
+                <td class="measure"><div class="bar warning"><i aria-hidden="true" style="--length:43.96%"></i><span>44.0%</span></div></td>
+              </tr>
+              <tr data-scores="0.8521 0.85 0.8833 0.8417 0.8333">
+                <th scope="row">Qwen3-14B</th><td>KVzip+</td><td>K8/V4</td><td>50.30</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:85.21%"></i><span>85.2%</span></div></td>
+              </tr>
+              <tr data-scores="0.8708 0.8333 0.9083 0.85 0.8917">
+                <th scope="row">Qwen3-14B</th><td>KVzip+</td><td>K8/V4</td><td>77.46</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:87.08%"></i><span>87.1%</span></div></td>
+              </tr>
+              <tr data-scores="0.8417 0.8167 0.9083 0.825 0.8167">
+                <th scope="row">Qwen3-14B</th><td>KVzip</td><td>K8/V4</td><td>77.46</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:84.17%"></i><span>84.2%</span></div></td>
+              </tr>
+              <tr data-scores="0.8271 0.7917 0.8583 0.8167 0.8417">
+                <th scope="row">Qwen3-14B</th><td>Fast KVzip · 2% window</td><td>K8/V4</td><td>77.46</td>
+                <td class="measure"><div class="bar warning"><i aria-hidden="true" style="--length:82.71%"></i><span>82.7%</span></div></td>
+              </tr>
+              <tr data-scores="0.8771 0.8333 0.9 0.85 0.925">
+                <th scope="row">Qwen3-14B</th><td>KVzip+</td><td>K8/V4</td><td>100.60</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:87.71%"></i><span>87.7%</span></div></td>
+              </tr>
+              <tr data-scores="0.3771 0.475 0.3333 0.3 0.4">
+                <th scope="row">gpt-oss-20b</th><td>KVzip+</td><td>K8/V8</td><td>14.0</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:37.71%"></i><span>37.7%</span></div></td>
+              </tr>
+              <tr data-scores="0.5417 0.525 0.6167 0.5333 0.4917">
+                <th scope="row">gpt-oss-20b</th><td>KVzip</td><td>K8/V8</td><td>20.6</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:54.17%"></i><span>54.2%</span></div></td>
+              </tr>
+              <tr data-scores="0.3458 0.425 0.3 0.3167 0.3417">
+                <th scope="row">gpt-oss-20b</th><td>KVzip+</td><td>K8/V8</td><td>20.6</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:34.58%"></i><span>34.6%</span></div></td>
+              </tr>
+              <tr data-scores="0.4021 0.3833 0.4167 0.3333 0.475">
+                <th scope="row">gpt-oss-20b</th><td>KVzip+</td><td>K8/V8</td><td>24.6</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:40.21%"></i><span>40.2%</span></div></td>
+              </tr>
+              <tr data-scores="0.7167 0.7417 0.675 0.7083 0.7417">
+                <th scope="row">gpt-oss-20b</th><td>KVzip+</td><td>K8/V8</td><td>41.7</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:71.67%"></i><span>71.7%</span></div></td>
+              </tr>
+              <tr data-scores="0.3875 0.45 0.3083 0.275 0.5167">
+                <th scope="row">gpt-oss-20b</th><td>KVzip+</td><td>K16/V16</td><td>43.4</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:38.75%"></i><span>38.8%</span></div></td>
+              </tr>
+              <tr data-scores="0.8021 0.8 0.85 0.725 0.8333">
+                <th scope="row">gpt-oss-20b</th><td>KVzip+</td><td>K8/V8</td><td>76.0</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:80.21%"></i><span>80.2%</span></div></td>
+              </tr>
+              <tr data-scores="0.7833 0.85 0.7583 0.7 0.825">
+                <th scope="row">gpt-oss-20b</th><td>KVzip</td><td>K8/V8</td><td>76.0</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:78.33%"></i><span>78.3%</span></div></td>
+              </tr>
+              <tr data-scores="0.7833 0.8 0.7917 0.75 0.7917">
+                <th scope="row">gpt-oss-20b</th><td>KVzip+</td><td>K8/V8</td><td>110.3</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:78.33%"></i><span>78.3%</span></div></td>
+              </tr>
+              <tr data-scores="0.7896 0.825 0.8167 0.6833 0.8333">
+                <th scope="row">gpt-oss-20b</th><td>KVzip+</td><td>K16/V16</td><td>112.0</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:78.96%"></i><span>79.0%</span></div></td>
+              </tr>
+              <tr data-scores="0.7208 0.8 0.825 0.5833 0.675">
+                <th scope="row">Seed-OSS-36B</th><td>KVzip</td><td>K8/V4</td><td>62.1</td>
+                <td class="measure"><div class="bar contrast"><i aria-hidden="true" style="--length:72.08%"></i><span>72.1%</span></div></td>
+              </tr>
+              <tr data-scores="0.5563 0.7333 0.5667 0.3167 0.6083">
+                <th scope="row">Seed-OSS-36B</th><td>KVzip+</td><td>K8/V4</td><td>62.1</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:55.63%"></i><span>55.6%</span></div></td>
+              </tr>
+              <tr data-scores="0.7854 0.7917 0.8167 0.6833 0.85">
+                <th scope="row">Seed-OSS-36B</th><td>KVzip+</td><td>K8/V4</td><td>80.6</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:78.54%"></i><span>78.5%</span></div></td>
+              </tr>
+              <tr data-scores="0.8667 0.8333 0.9417 0.7667 0.925">
+                <th scope="row">Seed-OSS-36B</th><td>KVzip+</td><td>K8/V4</td><td>124.1</td>
+                <td class="measure"><div class="bar accent"><i aria-hidden="true" style="--length:86.67%"></i><span>86.7%</span></div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <details>
+          <summary>Whole record and no-record baselines</summary>
+          <div class="sheet">
+            <table>
+              <caption>Average accuracy on the same questions. A model without the record can still answer some questions correctly.</caption>
+              <thead><tr><th scope="col">Model</th><th scope="col">No record</th><th scope="col">Whole record</th></tr></thead>
+              <tbody>
+              <tr><th scope="row">Qwen3-8B</th><td>41.7%</td><td>87.5%</td></tr>
+              <tr><th scope="row">Qwen3-14B</th><td>46.9%</td><td>87.3%</td></tr>
+              <tr><th scope="row">gpt-oss-20b</th><td>35.2%</td><td>82.9%</td></tr>
+              <tr><th scope="row">Seed-OSS-36B</th><td>45.4%</td><td>86.0%</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>The CSV includes each budget as a fraction of a 16-bit cartridge for the same model and record. For gpt-oss-20b we used a reference size because we had no trained cartridge. We capped generated answers at 4,096 tokens. These tests compare answer quality. They do not measure production latency or GPU residency.</p>
+        </details>
+      </section>
+
+      <section class="part" id="next">
+        <p class="eyebrow">The next comparison</p>
+        <h2>Does training buy better answers?</h2>
+        <p>On Qwen3-14B, a KVzip+ store reached 87.1% against 87.3% for the whole record. That gave us a low-cost baseline for a trained cartridge. On Seed-OSS, choosing the wrong selector changes the conclusion about training.</p>
+        <div class="duet">
+          <a class="big-link" href="cartridges-vs-stores.html"><strong>Cartridges vs. stores →</strong><span>Compare the trained and selected caches at matched byte budgets, including their build costs.</span></a>
+          <a class="big-link" href="tiering-cartridges.html"><strong>Which documents deserve a store? →</strong><span>Use repeat reads, quality and GPU time to decide which versions to keep.</span></a>
+        </div>
+        <p class="sources"><a href="https://arxiv.org/abs/2505.23416">KVzip paper</a><a href="https://arxiv.org/abs/2601.17668">Fast KVzip paper</a><a href="https://arxiv.org/abs/2601.07891">KVzap paper</a><a href="https://github.com/mcgrof/knlp/tree/main/research/kv_compactor">knlp implementation</a><a href="cartridges-optimal-training.html#start">Fitted initialization</a></p>
+      </section>
+    </main>
+    <footer class="page-width site-footer"><a href="index.html">knlp research</a><a href="#main">Back to top ↑</a></footer>
+  </body>
+</html>

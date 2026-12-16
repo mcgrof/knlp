@@ -12,9 +12,10 @@
     <link rel="canonical" href="https://knlp.io/cartridges-vs-stores.html" />
     <link rel="stylesheet" href="kv-frontier.css" />
     <link rel="stylesheet" href="cartridges-vs-stores.css" />
+    <link rel="stylesheet" href="cartridge-path.css" />
     <script src="cartridges-vs-stores.js" defer></script>
   </head>
-  <body>
+  <body class="stores-study">
     <a class="skip-link" href="#main">Skip to results</a>
     <header class="site-header page-width">
       <a class="brand" href="index.html"
@@ -47,6 +48,11 @@
           LongHealth · Four patient records · 80 questions · Six sampled answers
           per question
         </p>
+        <div class="path-links" aria-label="Related experiments">
+          <a href="cartridges-optimal-training.html#start">Fitted initialization</a>
+          <a href="kvzip-variants.html">KVzip and KVzap results</a>
+          <a href="tiering-cartridges.html">How to tier document caches →</a>
+        </div>
       </section>
       <section id="comparison" class="section" aria-labelledby="methods-title">
         <div class="section-heading">
@@ -586,7 +592,7 @@
                       KVzap store · K8/V4 · 2% window · 77% budget
                     </th>
                     <td>69.83</td>
-                    <td>76.2%</td>
+                    <td>76.3%</td>
                   </tr>
                   <tr>
                     <th scope="row">KVzip store · K16/V16 · 77% budget</th>
@@ -615,7 +621,7 @@
                       Fast KVzip store · K8/V4 · no window · 77% budget
                     </th>
                     <td>69.83</td>
-                    <td>76.2%</td>
+                    <td>76.3%</td>
                   </tr>
                 </tbody>
               </table>
@@ -881,8 +887,9 @@
             bytes the coded cartridge beats the KVzip+ store by
             <strong>19.8 points</strong>. Against the repeat-pass store of the
             same size, built in 46 seconds instead of 10 hours, the difference
-            is inconclusive. From 50% of the budget the store ties both
-            cartridges, and at 77% it ties the whole record.
+            is inconclusive. At 50% of the budget, KVzip+ scored 78.5%
+            against 76.9% for the 16-bit cartridge. At 77%, it scored
+            86.7% against 86.0% for the whole record. Neither gap was decisive.
           </p>
         </div>
         <div class="answer-chart goss-chart">
@@ -1045,23 +1052,16 @@
               Eight of fourteen planned arms ran; the run ended early.
               <strong>Not run:</strong> the native-start cartridge, a second
               cartridge seed, the KVzip+ store at 20% and 100%, and the
-              repeat-pass store at 77%. The crossing where the store first
-              matches the K16/V16 cartridge is located only between 38.5% and
-              50%, against 38.5% on both Qwen readers.
+              repeat-pass store at 77%. The K16/V16 cartridge beat KVzip+ at 38.5%.
+              At 50% the difference was inconclusive.
             </p>
             <p>
-              Per record (01, 03, 05, 06) the KVzip+ store at 38.5% scores
-              73.3, 56.7, 31.7 and 60.8%; on patient 05 it is under the
-              no-record 43.3%. Its selection passed the read check on every
-              record (top-1 agreement 0.98 to 1.00), so the loss is in which
-              cells were kept, not in the coding. On both Qwen readers KVzip+
-              led the repeat pass at every budget; here it trails by 16.5
-              points at 38.5%, and on gpt-oss-20b it trailed by 19.6 points at
-              77%. A reading, not a demonstrated mechanism: the KVzip+ factor
-              weights each attention score by the norm of the source row’s
-              value output over the norm of the query’s input, tuned on Qwen’s
-              normed attention; this reader’s projection biases and missing
-              query-key norm change the scale of both terms.
+              KVzip+ at 38.5% scored 73.3%, 56.7%, 31.7% and 60.8% on
+              records 01, 03, 05 and 06. On record 05 the model scored 43.3%
+              without the record. High agreement in the loader check
+              (98–100% top-1) did not guarantee good answers. The
+              <a href="kvzip-variants.html#pairs">selector comparison</a>
+              shows where the repeat pass improved accuracy.
             </p>
           </div>
         </details>
@@ -1213,7 +1213,7 @@
           <!-- fig:readers -->
 <svg viewBox="0 0 900 460" width="100%" height="auto" role="img" aria-labelledby="readers-t readers-d" class="fig">
 <title id="readers-t">Store accuracy against budget on four readers</title>
-<desc id="readers-d">Line chart on a log budget axis. The two Qwen readers reach their whole-record accuracy by 0.77 times the cartridge's bytes; Seed-OSS-36B does the same at 0.77 after a steep rise from 0.385. gpt-oss-20b stays near its no-record level up to 1 times the bytes and only approaches the whole record at 4 times. Hollow squares mark the trained cartridges where one exists.</desc>
+<desc id="readers-d">At 77% of the cartridge budget, KVzip+ scores 81.9% on Qwen3-8B, 87.1% on Qwen3-14B and 86.7% on Seed-OSS-36B. At four times the reference budget it scores 80.2% on gpt-oss-20b. Hollow squares mark trained cartridges and dashes mark whole-record accuracy.</desc>
 <line x1="78" y1="390.0" x2="790" y2="390.0" stroke="var(--line)" stroke-width="1"/>
 <text x="68.0" y="394.0" text-anchor="end" fill="var(--muted)" font-size="12" >30%</text>
 <line x1="78" y1="338.4" x2="790" y2="338.4" stroke="var(--line)" stroke-width="1"/>
@@ -1296,7 +1296,7 @@
         </figure>
         <div class="table-scroll" role="region" tabindex="0" aria-label="Scaling across readers">
           <table>
-            <caption>Per-reader sizes, build work and the budget at which the store first matches the trained cartridge. Bytes are for patient 01.</caption>
+            <caption>Sizes for record 01 and mean scores across all four records. Ratios refer to the 16-bit cartridge budget or the reference budget on gpt-oss.</caption>
             <thead>
               <tr>
                 <th scope="col">Reader</th>
@@ -1304,19 +1304,19 @@
                 <th scope="col">Cartridge, 16-bit and coded</th>
                 <th scope="col">Store build per record</th>
                 <th scope="col">Cartridge build per record</th>
-                <th scope="col">Store matches cartridge at</th>
-                <th scope="col">Store matches whole record at</th>
+                <th scope="col">Store vs. cartridge</th>
+                <th scope="col">KVzip+ vs. whole record</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <th scope="row">Qwen3-8B</th>
-                <td>not recorded</td>
+                <td>1,810 MB</td>
                 <td>90.7 MB · 35.0 MB</td>
                 <td>one prefill and one repeat pass</td>
-                <td>about 2 GPU-hours on an H100 (240 updates)</td>
-                <td>0.385× (tie), leads from 0.77×</td>
-                <td>not reached by 0.77× (81.9% against 87.5%)</td>
+                <td>1,440 updates on an A100</td>
+                <td>Inconclusive at 0.385×. KVzip+ leads at 0.77×.</td>
+                <td>81.9% vs. 87.5% at 0.77×</td>
               </tr>
               <tr>
                 <th scope="row">Qwen3-14B</th>
@@ -1324,8 +1324,8 @@
                 <td>100.8 MB · 38.8 MB</td>
                 <td>22 to 35 GPU-seconds on an H100</td>
                 <td>4.8 to 5.1 GPU-hours on an H100</td>
-                <td>0.385× (tie), leads from 0.5×</td>
-                <td>0.77× (77 MB, 26 times smaller)</td>
+                <td>Inconclusive at 0.385×. KVzip+ leads from 0.5×.</td>
+                <td>87.1% vs. 87.3% at 0.77×</td>
               </tr>
               <tr>
                 <th scope="row">gpt-oss-20b</th>
@@ -1334,52 +1334,38 @@
                 <td>31 to 34 GPU-seconds on an H100</td>
                 <td>not trained</td>
                 <td>no cartridge</td>
-                <td>4× (77 MB, 3.8 times smaller)</td>
+                <td>80.2% vs. 82.9% at 4×</td>
               </tr>
               <tr>
                 <th scope="row">Seed-OSS-36B</th>
                 <td>3,224 MB</td>
-                <td>151.7 MB · 58.5 MB</td>
+                <td>161.7 MB · 62.3 MB</td>
                 <td>46 to 78 GPU-seconds on an H200</td>
                 <td>10.2 to 10.6 GPU-hours on an H200</td>
-                <td>between 0.385× and 0.5× against KVzip+; the repeat-pass store ties at 0.385×</td>
-                <td>0.77× (124 MB, 26 times smaller)</td>
+                <td>At 0.385× the cartridge beats KVzip+. Plain KVzip is inconclusive.</td>
+                <td>86.7% vs. 86.0% at 0.77×</td>
               </tr>
             </tbody>
           </table>
         </div>
         <div class="prose readers-prose">
-          <p>
-            <strong>On the three dense readers the store saturates by 0.77
-            times the cartridge's bytes</strong>, at 26 times less memory than
-            the whole record on 14B and 36B, after costing seconds instead of
-            hours. The crossing moves with the reader: at the coded
-            cartridge's bytes the store ties on Qwen3-8B and Qwen3-14B and
-            loses on Seed-OSS-36B, where it needs 0.5 times the bytes. The
-            cartridge's one win is on the largest reader and holds against
-            the KVzip+ scorer only; the plain repeat-pass store of the same
-            size, built in 46 seconds, ties it.
-          </p>
-          <p>
-            <strong>gpt-oss-20b is the exception, and it is a structural
-            one.</strong> Half of its layers attend through a sliding window,
-            so most of the record's cache is never read at answer time and a
-            cartridge-sized selection keeps too little of what is. Its store
-            reads like no record up to one times the reference budget and
-            only approaches the whole record at four times, 77 MB of a
-            290 MB useful cache. That is a saving of 3.8 times against 26 on
-            Qwen3-14B. Whether a trained cartridge does better on this reader
-            is open; no trainer port exists for it.
-          </p>
-          <p>
-            Build work scales with the reader as expected: a store costs 22
-            to 78 GPU-seconds per record from 14B to 36B, a cartridge 4.8 to
-            10.6 GPU-hours, about 500 to 800 times more. How that training
-            cost was brought down, and why the recipe uses a batch of 32
-            instead of the paper's 128, is on the
-            <a href="cartridges-optimal-training.html">compute-optimal training page</a>.
-          </p>
+          <p>At 77% of the cartridge budget, KVzip+ came within one point
+            of the whole record on Qwen3-14B and Seed-OSS-36B. Qwen3-8B
+            still trailed by 5.6 points. On gpt-oss-20b, which uses sliding
+            windows in half its layers, KVzip+ reached 80.2% at four times
+            the reference budget. We have no trained cartridge for that model.</p>
+          <p><strong>Test the selector before paying for training.</strong>
+            At the smallest matched budgets, plain KVzip beat KVzip+ on
+            Seed-OSS and gpt-oss. Both Qwen models favored KVzip+.
+            The <a href="kvzip-variants.html">selector study</a> also
+            compares learned predictors including <a href="kvzip-variants.html#kvzap">KVzap</a>.</p>
         </div>
+        <aside class="path-bridge" aria-labelledby="tiers-title">
+          <h3 id="tiers-title">Which documents earn a second copy?</h3>
+          <p>On Qwen3-14B a KVzip+ store took 22–35 GPU-seconds per record to build on an H100. A cartridge took 4.8–5.1 GPU-hours. The store also scored higher at the original byte budget. For that workload, we’d keep the store.</p>
+          <p>For a frequently used document, we could serve the store while testing a cartridge in the background. The <a href="cartridges-optimal-training.html#start">fitted start</a> makes it worth testing whether a saved selection can shorten training. That shortcut remains unverified.</p>
+          <div class="path-links"><a href="tiering-cartridges.html">Plan a cache across GPU memory, RAM and SSD →</a></div>
+        </aside>
       </section>
       <section class="section" id="method" aria-labelledby="method-title">
         <div class="section-heading">
@@ -1551,7 +1537,7 @@
       "name": "Qwen3-8B",
       "none": 0.4167,
       "whole": 0.875,
-      "whole_mb": null,
+      "whole_mb": 1810,
       "store": [
         [
           0.385,
@@ -1581,9 +1567,9 @@
         90.69
       ],
       "store_build": "one prefill and one repeat pass",
-      "cartridge_build": "about 2 GPU-hours on an H100 (240 updates), 5 on an A100",
-      "crossing": "0.5",
-      "verdict": "store ties the coded cartridge at its bytes, leads by 10 points from 0.77"
+      "cartridge_build": "1,440 updates on an A100",
+      "crossing": "inconclusive at 0.385 and 0.5",
+      "verdict": "KVzip+ leads the 16-bit cartridge by 10 points at 0.77."
     },
     {
       "name": "Qwen3-14B",
@@ -1628,8 +1614,8 @@
       ],
       "store_build": "22 to 35 GPU-seconds on an H100",
       "cartridge_build": "4.8 to 5.1 GPU-hours on an H100",
-      "crossing": "0.385",
-      "verdict": "store ties the cartridge at equal bytes, leads from 0.5, matches the whole record at 0.77 (77 MB against 2.01 GB)"
+      "crossing": "inconclusive at 0.385",
+      "verdict": "KVzip+ leads from 0.5. At 0.77 it scores 87.1% against 87.3% for the whole record."
     },
     {
       "name": "gpt-oss-20b",
@@ -1666,8 +1652,8 @@
       "cartridge_mb": [],
       "store_build": "31 to 34 GPU-seconds on an H100",
       "cartridge_build": "no trainer port; not trained",
-      "crossing": "none below 4×",
-      "verdict": "cartridge-sized stores read like no record; the store reaches the record at 4× (77 MB of 290 MB), a factor of 3.8 against 26 on Qwen3-14B"
+      "crossing": "no cartridge",
+      "verdict": "KVzip+ scores 80.2% at 4 times the reference budget, against 82.9% for the whole record."
     },
     {
       "name": "Seed-OSS-36B",
@@ -1699,13 +1685,13 @@
         ]
       ],
       "cartridge_mb": [
-        58.5,
-        151.7
+        62.3,
+        161.7
       ],
       "store_build": "46 to 78 GPU-seconds on an H200",
       "cartridge_build": "10.2 to 10.6 GPU-hours on an H200",
-      "crossing": "0.385 to 0.5",
-      "verdict": "coded cartridge beats the KVzip+ store at equal bytes (+19.8 points) but ties the repeat-pass store; the store ties the whole record at 0.77 (124 MB against 3.22 GB)"
+      "crossing": "KVzip+ below at 0.385 and inconclusive at 0.5",
+      "verdict": "The coded cartridge leads KVzip+ by 19.8 points at 0.385. Its gap with plain KVzip is inconclusive."
     }
   ],
   "repeat_pass": {

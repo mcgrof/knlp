@@ -9,6 +9,7 @@
     <link rel="canonical" href="https://knlp.io/cartridges-optimal-training.html" />
     <link rel="stylesheet" href="kv-frontier.css" />
     <link rel="stylesheet" href="cartridges-optimal-training.css" />
+    <link rel="stylesheet" href="cartridge-path.css" />
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -80,6 +81,12 @@
             </a>
           </div>
           <p class="scope">The smaller batch processed tokens at about the same rate. In a <a href="#full-length">separate comparison with 80-epoch runs</a>, it often reached the final score with fewer tokens. We need a test with a target set in advance to measure the time saving. <a href="#replicate">Run the comparison on your GPU →</a></p>
+          <div class="path-links" aria-label="Related experiments">
+            <a href="#start">How we fitted the starting cache</a>
+            <a href="kvzip-variants.html">KVzip and KVzap results</a>
+            <a href="cartridges-vs-stores.html">Cartridges vs. stores</a>
+            <a href="tiering-cartridges.html">When to train</a>
+          </div>
         </section>
         <div class="explorer" id="quality">
           <div class="plot-heading-row">
@@ -759,7 +766,7 @@ make cas-pair</code></pre>
             <h3 id="start-title">Fitting the starting cache helped in seven of eight pairs</h3>
             <p>Both runs in each pair started with the record’s first tokens. In one, we adapted the first stage of Chen et al.’s <a href="https://arxiv.org/abs/2610.20582">Latent Compaction</a>. Before training, we adjusted each layer’s keys and values to reproduce the attention output from the full record.</p>
             <p>At batch 32 and 1,440 updates, the fitted start gained <strong>6.4 percentage points</strong> on average across two scoring methods. The separate 80-epoch test at batch 128 showed a 0.8-point gap. Fitting takes extra time.</p>
-            <p>We tested <a href="cartridges-vs-stores.html">KVzip+ selection</a> separately. It builds on <a href="https://arxiv.org/abs/2505.23416">KVzip</a> to rank which cache entries to keep. Here we held that choice fixed and tested the effect of fitting alone.</p>
+            <p>Both starts kept the same number of slots in each head. We used the first tokens in both to isolate what fitting added. <a href="https://arxiv.org/abs/2505.23416">KVzip</a> tackles a different part of the problem. It ranks which cells to keep.</p>
           </article>
           <article id="precision">
             <h3 id="precision-title">FP32 lowered loss in all 24 comparisons</h3>
@@ -774,6 +781,12 @@ make cas-pair</code></pre>
             <p>On the smaller Qwen3-0.6B reader, SOAP took about 0.4% longer than AdamW and gave worse loss at the same step count. This was one 300-step comparison on record 02. We haven’t established how SOAP performs on the 8B reader.</p>
           </article>
         </div>
+        <aside id="selection" class="path-bridge" aria-labelledby="selection-title">
+          <h3 id="selection-title">How much can we get from the original cache alone?</h3>
+          <p>Fitting helped even when we began with the first tokens. That made us wonder what would happen if we picked the most useful cells from the entire record. Could we answer questions well enough to skip training?</p>
+          <p>In a separate Qwen3-8B experiment we combined KVzip+ rankings with cells that drew high attention and cells with diverse keys. Before fitting or training, that selection scored 75.6% on record 01 and 47.8% on record 05. The spread led us to <a href="kvzip-variants.html">compare KVzip, KVzip+, Fast KVzip and KVzap</a> across memory budgets.</p>
+          <p>We then <a href="cartridges-vs-stores.html">compared the selected stores with trained cartridges</a>. A store can serve questions while a popular document earns enough reuse to justify a training trial. <a href="tiering-cartridges.html#warm-start">Starting training from that saved store</a> could save work, but we have yet to measure the effect on time or quality.</p>
+        </aside>
         <details class="methods">
           <summary>Initialization and precision scores by record</summary>
           <p>At batch 32 we compared two training seeds per record. Records 01 and 05 used reserved questions, while 03 and 06 used the 20-question panel. The full-length batch-128 runs below used only the 20-question panel, averaged over three runs. Selecting the best checkpoint on that panel failed to yield a consistent gain on separate questions.</p>

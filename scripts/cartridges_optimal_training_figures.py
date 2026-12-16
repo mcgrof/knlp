@@ -528,11 +528,10 @@ def fig_readers(d):
     return svg(
         "readers",
         "Store accuracy against budget on four readers",
-        "Line chart on a log budget axis. The two Qwen readers reach their whole-record "
-        "accuracy by 0.77 times the cartridge's bytes; Seed-OSS-36B does the same at "
-        "0.77 after a steep rise from 0.385. gpt-oss-20b stays near its no-record "
-        "level up to 1 times the bytes and only approaches the whole record at 4 "
-        "times. Hollow squares mark the trained cartridges where one exists.",
+        "At 77% of the cartridge budget, KVzip+ scores 81.9% on Qwen3-8B, "
+        "87.1% on Qwen3-14B and 86.7% on Seed-OSS-36B. At four times the "
+        "reference budget it scores 80.2% on gpt-oss-20b. Hollow squares "
+        "mark trained cartridges and dashes mark whole-record accuracy.",
         body,
     )
 
