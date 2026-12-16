@@ -274,7 +274,17 @@ def panel():
     t0 = time.time()
     tok, model = load()
     keys, values = cart_kv(cart)
-    pat = load_longhealth_dataset([PATIENT])[0]
+    if panel_path := os.getenv("CAS_PANEL_JSON"):
+        # Use the same staged benchmark for all checkpoints of a paired run.
+        from cartridges.data.longhealth.utils import LongHealthPatient
+
+        with open(panel_path) as src:
+            record = json.load(src)[PATIENT]
+        for q in record["questions"]:
+            q["question_id"] = PATIENT + "_" + str(q["No"])
+        pat = LongHealthPatient(patient_id=PATIENT, **record)
+    else:
+        pat = load_longhealth_dataset([PATIENT])[0]
     qs = pat.questions[:max_q]
     items = [(r, q) for r in range(runs) for q in qs]
     gens = generate(

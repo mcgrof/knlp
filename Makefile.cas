@@ -12,5 +12,17 @@ endif
 cas-config: .config
 	$(PYTHON) $(CAS_DIR)/gen_config_json.py --config .config --out $(CAS_CONFIG)
 
+ifeq ($(CONFIG_CARTRIDGES_CAS_PAIR),y)
+cas: cas-pair-plan
+else
 cas: cas-config
 	PYTHON="$(PYTHON)" $(CAS_DIR)/run.sh
+endif
+
+# Two isolated arms. The paper reproduction above intentionally fixes batch 128.
+.PHONY: cas-pair-plan cas-pair
+cas-pair-plan: .config
+	$(PYTHON) $(CAS_DIR)/batch_pair.py --plan
+
+cas-pair: .config
+	$(PYTHON) $(CAS_DIR)/batch_pair.py

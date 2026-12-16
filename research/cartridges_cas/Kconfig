@@ -110,6 +110,51 @@ config CARTRIDGES_CAS_COMPILE_FLEX
 
 endmenu
 
+menu "Paired batch experiment"
+	depends on CARTRIDGES_CAS
+
+config CARTRIDGES_CAS_PAIR
+	bool "Enable the single-GPU paired batch experiment"
+	default n
+
+config CARTRIDGES_CAS_PAIR_BUDGET
+	int "Packed sequences per arm (zero runs to the epoch limit)"
+	default 46080
+
+config CARTRIDGES_CAS_PAIR_INTERVAL
+	int "Packed sequences between evaluations"
+	default 15360
+
+config CARTRIDGES_CAS_PAIR_BATCH
+	int "Candidate batch"
+	default 32
+
+config CARTRIDGES_CAS_PAIR_LR
+	string "Candidate peak learning rate"
+	default "0.035"
+
+config CARTRIDGES_CAS_PAIR_WARMUP
+	int "Warmup in packed sequences"
+	default 25600
+
+config CARTRIDGES_CAS_PAIR_TARGET
+	string "Answer accuracy target chosen before training"
+	default "0.75"
+
+config CARTRIDGES_CAS_PAIR_REPEATS
+	int "Generation repeats at every checkpoint"
+	default 3
+
+config CARTRIDGES_CAS_PAIR_CAP
+	int "Maximum generated tokens per answer"
+	default 4096
+
+config CARTRIDGES_CAS_PAIR_PACK
+	int "Tokens per packed sequence"
+	default 2048
+
+endmenu
+
 menu "Phases"
 	depends on CARTRIDGES_CAS
 

@@ -4,8 +4,19 @@ policy lives in shell or Python constants. Reads CONFIG_CARTRIDGES_CAS_* keys fr
 .config (path via --config, default ../../.config) and writes config.json."""
 
 import argparse, json, os, re
+from pathlib import Path
 
 KEYS = {
+    "CONFIG_CARTRIDGES_CAS_PAIR": ("pair", bool),
+    "CONFIG_CARTRIDGES_CAS_PAIR_BUDGET": ("pair_budget", int),
+    "CONFIG_CARTRIDGES_CAS_PAIR_INTERVAL": ("pair_interval", int),
+    "CONFIG_CARTRIDGES_CAS_PAIR_BATCH": ("pair_batch", int),
+    "CONFIG_CARTRIDGES_CAS_PAIR_LR": ("pair_lr", str),
+    "CONFIG_CARTRIDGES_CAS_PAIR_WARMUP": ("pair_warmup", int),
+    "CONFIG_CARTRIDGES_CAS_PAIR_TARGET": ("pair_target", str),
+    "CONFIG_CARTRIDGES_CAS_PAIR_REPEATS": ("pair_repeats", int),
+    "CONFIG_CARTRIDGES_CAS_PAIR_CAP": ("pair_cap", int),
+    "CONFIG_CARTRIDGES_CAS_PAIR_PACK": ("pair_pack", int),
     "CONFIG_CARTRIDGES_CAS_MODEL": ("model", str),
     "CONFIG_CARTRIDGES_CAS_NUM_PATIENTS": ("num_patients", int),
     "CONFIG_CARTRIDGES_CAS_CONVOS_PER_PATIENT": ("convos_per_patient", int),
@@ -64,7 +75,7 @@ KEYS = {
 def parse(path):
     cfg = {}
     line_re = re.compile(r"^(CONFIG_[A-Z0-9_]+)=(.*)$")
-    for line in open(path):
+    for line in Path(path).read_text().splitlines():
         m = line_re.match(line.strip())
         if not m:
             continue
