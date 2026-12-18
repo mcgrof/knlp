@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Decode saturation law — knlp</title>
+  <meta name="description" content="See how batch size and context length affect token throughput. Explore nine GPU fits, estimate the return on extra KV capacity and inspect the benchmark method.">
+  <link rel="canonical" href="https://knlp.io/decode-saturation.html">
+  <link rel="stylesheet" href="assets/asymmetric-guide.css?v=20261020b">
+  <link rel="stylesheet" href="assets/decode-saturation.css">
+  <script defer src="assets/decode-saturation.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header>
+  <a class="brand" href="./">knlp<span> / inference</span></a>
+  <nav aria-label="On this page">
+    <a href="#law">The law</a>
+    <a href="#evidence">Evidence</a>
+    <a href="#capacity">KV calculator</a>
+    <a href="#tools">Git branches</a>
+  </nav>
+</header>
+<main id="main">
+  <section class="hero split" aria-labelledby="title">
+    <div>
+      <p class="eyebrow">Inference · Batch scaling</p>
+      <h1 id="title">Decode <span>saturation law</span></h1>
+      <p class="lead">A larger batch lets the GPU share work across more sequences. Each sequence still brings its own KV history. Eventually, adding more sequences barely moves the total token rate.</p>
+      <p>On our <span id="example">H100 curve at 16K context</span>, doubling the batch from 8 to 16 adds <strong id="first-gain">58%</strong> throughput. Doubling from 32 to 64 adds <strong id="second-gain">25%</strong>. Both estimates include prefill.</p>
+      <div class="hero-actions">
+        <a class="button" href="#capacity">Try the KV calculator <span aria-hidden="true">↓</span></a>
+        <a href="#evidence">Inspect the fits ↓</a>
+      </div>
+    </div>
+
+    <figure class="plot" aria-labelledby="plot-title" aria-describedby="plot-note">
+      <div class="plot-head">
+        <h2 id="plot-title">Throughput by batch</h2>
+        <div class="pickers" hidden>
+          <label>GPU
+            <select id="gpu">
+              <option>A100</option><option selected>H100</option><option>H200</option>
+            </select>
+          </label>
+          <label>Context
+            <select id="context">
+              <option value="1024">1K</option><option value="4096">4K</option><option value="16384" selected>16K</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div id="graph" aria-hidden="true"></div>
+      <div aria-live="polite" aria-atomic="true" id="fit-readout">
+        <div class="doubling">
+          <div>Batch 8 → 16 <strong id="early">+57.7%</strong></div>
+          <div>Batch 32 → 64 <strong id="late">+25.4%</strong></div>
+        </div>
+        <p id="fit-note">H100 · 16K context. The curve reaches half its fitted ceiling at batch 21.8.</p>
+      </div>
+      <figcaption id="plot-note">Fit to output tokens per second over a full generation call, including prefill. The plot shows model estimates over the tested batch range of 2–64.</figcaption>
+    </figure>
+  </section>
+
+  <section id="law" aria-labelledby="law-title">
+    <p class="eyebrow">The model</p>
+    <h2 id="law-title">Why throughput flattens</h2>
+    <div class="split">
+      <div>
+        <p>Imagine one decode step takes <strong>a + bB</strong> seconds. The batch shares a cost <strong>a</strong>, such as reading model weights. Each of the <strong>B</strong> active sequences adds a cost <strong>b</strong>, including attention over its cached tokens.</p>
+        <p>With one new token per sequence, the step produces <strong>B</strong> tokens. The total rate is <strong>B / (a + bB)</strong>. At small batches, sharing the work pays off. At large batches, the rate approaches <strong>1 / b</strong> and each user waits longer between tokens.</p>
+        <p>This gives the Hill curve with γ = 1. Fitting γ lets the measurements determine how sharply the curve bends.</p>
+      </div>
+      <div class="math">
+        <div class="equation" role="img" aria-label="S of B equals S max times B to the gamma divided by the sum of B half to the gamma and B to the gamma">
+          <span>S(B) = S<sub>max</sub> ·</span>
+          <span class="fraction"><span>B<sup>γ</sup></span><span>B<sub>½</sub><sup>γ</sup> + B<sup>γ</sup></span></span>
+        </div>
+        <dl>
+          <dt>B</dt><dd>Sequences decoding together in one step. Queued requests do not count.</dd>
+          <dt>S(B)</dt><dd>Output tokens per second across the batch.</dd>
+          <dt>S<sub>max</sub></dt><dd>Fitted throughput ceiling at this context length.</dd>
+          <dt>B<sub>½</sub></dt><dd>Batch size at half the ceiling.</dd>
+          <dt>γ</dt><dd>Exponent that controls the shape of the curve.</dd>
+        </dl>
+      </div>
+    </div>
+    <details>
+      <summary>Why fit each context length separately if KV traffic scales with B × T?</summary>
+      <p>Eight sequences with 16K tokens each and 32 sequences with 4K each hold the same number of cached tokens. In a dense attention step, both may read similar KV payloads. The second batch produces four times as many new tokens and shares weight reads across four times as many sequences. A single B × T figure loses that distinction.</p>
+      <p>For a fixed model and format, a first estimate of KV bytes read per step is B × T × bytes per cached token. Actual memory traffic depends on the kernel and cache reuse. <a href="asymmetric-history.html#traffic-regime">See the traffic model →</a></p>
+    </details>
+  </section>
+
+  <section id="evidence" aria-labelledby="evidence-title">
+    <p class="eyebrow">Experimental evidence</p>
+    <h2 id="evidence-title">Longer contexts brought the bend within reach</h2>
+    <p>At <strong>16,384 tokens</strong>, all three GPUs passed half their fitted ceiling by batch 64. At 1,024 and 4,096 tokens, none did. Even a high R² on the rising part of the curve leaves the ceiling uncertain.</p>
+    <p>We first used the Hill curve to describe the speedup of a fused INT4 attention kernel. We then applied the same equation to <strong>aggregate output tokens per second</strong>, fitting each GPU and context separately. Across nine fits, γ ranged from <strong>0.79 to 1.02</strong>.</p>
+
+    <div class="table-wrap" role="region" aria-label="Cross-GPU fit coefficients, scroll horizontally on small screens" tabindex="0">
+      <table id="fits">
+        <caption>Reported Hill fits · vLLM 0.19 with FlashInfer · output tokens/s including prefill</caption>
+        <thead>
+          <tr><th scope="col">GPU</th><th scope="col">Context</th><th scope="col">Rows</th><th scope="col">S<sub>max</sub> (tok/s)</th><th scope="col">B<sub>½</sub></th><th scope="col">γ</th><th scope="col">R²</th><th scope="col">Half ceiling by B = 64?</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row">A100</th><td>1,024</td><td>120</td><td>15,050</td><td>214.8</td><td>1.01</td><td>0.921</td><td>No</td></tr>
+          <tr><th scope="row">H100</th><td>1,024</td><td>72</td><td>27,278</td><td>328.6</td><td>0.96</td><td>0.996</td><td>No</td></tr>
+          <tr><th scope="row">H200</th><td>1,024</td><td>120</td><td>20,369</td><td>183.5</td><td>1.02</td><td>0.984</td><td>No</td></tr>
+        </tbody>
+        <tbody>
+          <tr><th scope="row">A100</th><td>4,096</td><td>120</td><td>4,672</td><td>71.1</td><td>0.97</td><td>0.899</td><td>No</td></tr>
+          <tr><th scope="row">H100</th><td>4,096</td><td>72</td><td>8,952</td><td>92.8</td><td>1.00</td><td>0.997</td><td>No</td></tr>
+          <tr><th scope="row">H200</th><td>4,096</td><td>120</td><td>9,508</td><td>92.2</td><td>1.00</td><td>0.959</td><td>No</td></tr>
+        </tbody>
+        <tbody>
+          <tr><th scope="row">A100</th><td>16,384</td><td>120</td><td>1,671</td><td>39.5</td><td>0.79</td><td>0.801</td><td>Yes</td></tr>
+          <tr><th scope="row">H100</th><td>16,384</td><td>72</td><td>2,170</td><td>21.8</td><td>1.00</td><td>0.972</td><td>Yes</td></tr>
+          <tr><th scope="row">H200</th><td>16,384</td><td>120</td><td>2,327</td><td>23.6</td><td>0.96</td><td>0.898</td><td>Yes</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="scope">The graph uses these rounded coefficients from our cross-GPU study. R² describes how closely the curve fits the individual observations. The study pooled different model and cache configurations on each GPU, so a direct GPU ranking would be misleading. Only the fit summaries are included here.</p>
+    <details>
+      <summary>What did the sweep time, and which models ran?</summary>
+      <p>After warmup, the <a href="https://github.com/mcgrof/knlp/blob/main/tools/phase1_calib_saturation/saturation_sweep.py">sweep</a> divided generated tokens by elapsed time around <code>llm.generate()</code>, with up to 64 output tokens per prompt. That includes prefill, scheduling and decode. B here is the submitted batch. The scheduler can vary how many sequences are actively decoding.</p>
+      <p>Each context used batches 2, 4, 8, 16, 32 and 64. The A100 and H200 runs pooled four models (Llama 3.1 8B, Mistral 7B, Phi-4 and DeepSeek-R1-Distill-Qwen-7B) and five cache configurations spanning FP16, symmetric FP8 and asymmetric K16/V8. H100 used three models and four configurations. Phi-4 failed its context-length check on H100.</p>
+      <p>The fits alone cannot attribute the slowdown to bandwidth or establish a speedup for any one format. <a href="https://github.com/mcgrof/knlp/blob/main/docs/memory_traffic_saturation_in_autoregressive_decode.md">Read the separate memory-traffic study →</a></p>
+    </details>
+    <details>
+      <summary>What does a single decode step show on AMD?</summary>
+      <p>In a separate <a href="https://github.com/mcgrof/knlp/blob/main/docs/bpa_v29_flash_kernel_report.md#4-results-table">W7900 attention microbenchmark</a> at 4,096 tokens, doubling batch from 4 to 8 increased fused INT4 kernel time from 0.202 to 0.224 ms. The kernel processed twice as many queries in 11% more time, for <strong>1.80× aggregate throughput</strong>. The three tested batches show the benefit of batching but leave the ceiling uncertain.</p>
+    </details>
+    <details>
+      <summary>Where did the original 3.75× figure come from?</summary>
+      <p>Our first H100 experiment compared fused INT4 Triton attention against FP16 PyTorch SDPA across 767 decode configurations, 14 models and batches of at least 4. The fitted <strong>speedup ratio</strong> had a ceiling of 3.75×, B<sub>½</sub> = 5.1, γ = 1.32 and R² = 0.80.</p>
+      <p>We generalized the equation by changing the quantity on the vertical axis to aggregate tokens per second and fitting fresh parameters at each context. The original 3.75× belongs only to that kernel comparison. <a href="asymmetric-history.html#historical-speedup">Inspect the original fit →</a></p>
+    </details>
+  </section>
+
+  <section id="capacity" aria-labelledby="capacity-title">
+    <p class="eyebrow">KV capacity calculator · illustration</p>
+    <h2 id="capacity-title">How much is another 33% of batch worth?</h2>
+    <div class="split">
+      <div>
+        <p>With equally sized keys and values, K16/V16 stores four bytes per pair. <a href="asymmetric-quantization.html">K16/V8</a> stores three. That frees 25% of the payload and lets the same KV budget hold <strong>4/3 as many tokens</strong>.</p>
+        <p>At half the throughput ceiling, filling those slots adds <strong>14.3%</strong> to total throughput. At 90% of the ceiling, the same change adds only <strong>2.6%</strong>.</p>
+        <p class="scope">This example assumes enough demand, equal sequence lengths, a batch limited only by KV payload and an unchanged curve with γ = 1. A different kernel can change the curve itself. Check quality, latency and throughput at the original batch first.</p>
+      </div>
+      <div class="calculator">
+        <div class="controls" hidden>
+          <label for="start">Starting throughput as a share of the ceiling <output id="start-value" for="start">50%</output></label>
+          <input id="start" type="range" min="10" max="95" step="1" value="50">
+          <div class="presets">
+            <button type="button" data-start="20">20%</button>
+            <button type="button" data-start="50">50%</button>
+            <button type="button" data-start="90">90%</button>
+          </div>
+        </div>
+        <div id="estimate" aria-live="polite" aria-atomic="true">
+          <div class="rates"><span>Before</span><div><i id="before-bar"></i></div><strong id="before">50.0%</strong></div>
+          <div class="rates"><span>After</span><div><i id="after-bar"></i></div><strong id="after">57.1%</strong></div>
+          <div class="impact">
+            <div><strong id="gain">+14.3%</strong>Total tokens/s</div>
+            <div><strong id="delay">+16.7%</strong>Time per token</div>
+          </div>
+        </div>
+        <p class="muted">Estimated time per token for one sequence is B / S(B), assuming one token per step and excluding prefill and queueing.</p>
+      </div>
+    </div>
+    <details>
+      <summary>Check the calculator math</summary>
+      <p>Let p = S(B) / S<sub>max</sub> and let f multiply the batch. Substituting fB in the Hill equation gives the throughput multiplier <strong>f<sup>γ</sup> / (1 − p + p · f<sup>γ</sup>)</strong>. The time per token multiplier is f divided by the throughput multiplier. The calculator uses f = 4/3.</p>
+    </details>
+  </section>
+
+  <section id="tools" aria-labelledby="tools-title">
+    <p class="eyebrow">Code and reproduction</p>
+    <h2 id="tools-title">How to test a cache change</h2>
+    <div class="branches">
+      <div>
+        <h3><a href="https://github.com/mcgrof/aiconfigurator/tree/2026-09-01-kv-asym-byte-accounting-v2">aiconfigurator ↗</a></h3>
+        <p><strong>Estimate what fits.</strong> The branch accounts for separate key and value widths. It prices K16/V8 at 75% of BF16 payload and rejects compressed latent caches such as MLA. Latency estimates require measured kernel data.</p>
+        <a href="https://github.com/mcgrof/aiconfigurator/blob/2026-09-01-kv-asym-byte-accounting-v2/docs/asymmetric-kv-capacity.md">Byte accounting and limits →</a>
+      </div>
+      <div>
+        <h3><a href="https://github.com/mcgrof/InferenceX/tree/2026-09-01-kv-dtype-provenance-v2">InferenceX ↗</a></h3>
+        <p><strong>Verify what ran.</strong> The branch records the requested key and value formats separately. It reports an effective format only when the engine confirms it. That distinction matters when comparing benchmark runs.</p>
+        <a href="https://github.com/mcgrof/InferenceX/commits/2026-09-01-kv-dtype-provenance-v2/">KV dtype provenance commits →</a>
+      </div>
+    </div>
+    <p>These branches support capacity planning and benchmark records. To measure decode itself, finish prefill before timing. Hold the model, GPU, context and execution settings fixed. Record active batch, total output tokens/s and per-user token latency. Repeat each batch and fit each format separately. Check a held-out batch before using the fit for planning.</p>
+    <details>
+      <summary>Fit your own measurements with knlp</summary>
+      <p>From the repository root, use the <a href="https://github.com/mcgrof/knlp/blob/main/tools/phase1_calib_saturation/fit_hill_per_t.py">per-context fitter</a> with NumPy and SciPy installed. Supply one JSONL file with the fields <code>model</code>, <code>config</code>, <code>T</code>, <code>B</code> and <code>tok_per_s</code>. Keep each timing protocol in a separate file. Use at least four distinct batches per context and include points past the bend when possible.</p>
+      <pre><code>python3 tools/phase1_calib_saturation/fit_hill_per_t.py \
+  --jsonl measurements.jsonl --gpu h100 --out-dir fits</code></pre>
+      <p>The script writes JSON and CSV summaries. It pools the supplied rows by context and also fits each configuration by context. For the original study design, see the <a href="https://github.com/mcgrof/knlp/blob/main/tools/phase1_calib_saturation/run_a100_saturation.sh">A100 sweep</a> and <a href="https://github.com/mcgrof/knlp/blob/main/tools/phase1_calib_saturation/plot_hill_cross_gpu.py">cross-GPU plotting code</a>.</p>
+    </details>
+  </section>
+</main>
+<footer><a href="asymmetric-quantization.html">← Asymmetric KV cache quantization</a>
+  <a href="https://github.com/mcgrof/knlp/blob/main/docs/decode-saturation.html">Page source ↗</a>
+</footer>
+</body>
+</html>

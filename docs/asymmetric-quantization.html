@@ -17,7 +17,7 @@
 <div class="hero-actions"><a class="button" href="#install">Install the tested recipe <span aria-hidden="true">↗</span></a><a href="#decision">Compare cache formats ↓</a></div>
 <div class="overview-grid" aria-label="What to expect">
 <div><span class="overview-label">Memory</span><strong>25% less payload</strong><p>At equal token slots, with equally sized key and value tensors.</p></div>
-<div><span class="overview-label">Performance</span><strong>Workload dependent</strong><p>Batch gains are measured. HTTP serving has latency and reliability tradeoffs.</p></div>
+<div><span class="overview-label">Performance</span><strong>Workload dependent</strong><p>Batch gains are measured. HTTP serving has latency and reliability tradeoffs. <a href="decode-saturation.html">When does more capacity help? See the decode saturation law →</a></p></div>
 <div><span class="overview-label">Availability</span><strong>Public forks</strong><p>Try the pinned Qwen3 recipe. <a href="#upstream">Upstream integration is pending.</a></p></div>
 </div>
 <p class="scope"><strong>When to choose it:</strong> choose K16/V8 when it passes your quality checks and K8/V8 does not. When symmetric FP8 also passes, it can save more memory—as the <a href="#recent-models">Qwen3.8 reference comparison</a> shows.</p>
