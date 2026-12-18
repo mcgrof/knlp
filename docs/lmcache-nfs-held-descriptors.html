@@ -22,6 +22,51 @@
 .tip b { font-weight: 650; }
 .steps-cmd { margin: 8px 0 18px; }
 #testbed { margin-top: 40px; }
+
+#restore-architecture h2 { margin: 9px 0 14px; }
+.restore-map, .restore-budget {
+  margin: 24px 0; padding: clamp(16px, 3vw, 30px); border: 1px solid var(--line);
+  border-radius: 12px; background: linear-gradient(145deg, var(--card), var(--card2));
+}
+.restore-map { display: grid; grid-template-columns: 1fr 23% 1.15fr; row-gap: 20px; }
+.restore-box { padding: 18px; border: 1px solid #385347; border-radius: 9px; background: var(--bg); }
+.restore-box strong { display: block; font-size: 18px; line-height: 1.35; }
+.restore-box small, .restore-map figcaption { display: block; color: var(--muted); font-size: 14px; }
+.restore-box small { margin-top: 6px; }
+.restore-box b, .restore-wire { font: 600 12px/1.5 var(--mono); color: var(--green); }
+.restore-box b { display: block; margin-bottom: 6px; }
+.restore-meta b, .restore-layout { color: var(--cyan); }
+.restore-client { grid-area: 1 / 3 / 3 / 4; display: flex; flex-direction: column; justify-content: center; }
+.restore-client hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: 17px 0; }
+.restore-client em { font: 600 12px/1.5 var(--mono); margin-top: 13px; }
+.restore-wire { text-align: center; align-self: center; }
+.restore-wire i { display: block; position: relative; margin: 10px 0; border-top: 2px solid; }
+.restore-layout i { border-top-style: dashed; }
+.restore-wire i::after, .restore-layout i::before {
+  content: ""; position: absolute; top: -5px; right: 2px; width: 9px; height: 9px;
+  border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg);
+}
+.restore-layout i::before { left: 2px; transform: rotate(-135deg); }
+.restore-map figcaption { grid-column: 1 / -1; }
+.restore-control, .restore-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.restore-budget output { white-space: nowrap; font: 600 16px var(--mono); color: var(--green); }
+.restore-budget input { width: 100%; margin: 16px 0 18px; accent-color: var(--green); cursor: pointer; }
+.restore-budget input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+.restore-bar { font: 13px var(--mono); margin-bottom: 14px; }
+.restore-bar span { width: 9ch; }
+.restore-bar div { flex: 1; background: var(--line); border-radius: 4px; }
+.restore-bar i { display: block; height: 10px; border-radius: 4px; background: var(--cyan); }
+.restore-bar + .restore-bar i { background: var(--green); }
+.restore-budget p { margin: 18px 0 0; color: var(--text); }
+@media (max-width: 760px) {
+  .restore-map { grid-template-columns: 1fr; row-gap: 0; }
+  .restore-client { grid-area: 3 / 1; }
+  .restore-wire { display: flex; gap: 12px; align-items: center; justify-content: center; }
+  .restore-wire i { width: 46px; transform: rotate(-90deg); margin: 27px -12px; }
+  .restore-map figcaption { margin-top: 16px; }
+  .restore-box { padding: 14px; }
+  .restore-bar { gap: 7px; font-size: 12px; }
+}
 </style>
 </head>
 <body>
@@ -59,6 +104,7 @@ rises to 1.5 seconds at one request in flight, slower than recomputing
 the prefix (0.94 s); vLLM with held descriptors stays at 0.15 s. On a
 local filesystem an
 open costs about a microsecond, so the gain there is small (4-5%).</p>
+<p><a href="#restore-architecture">Proposed cluster design &rarr; Can pNFS keep KV restore faster than recompute in 2032?</a></p>
 <div class="stat-grid">
 <div class="stat"><div class="val">3.7&times;</div><div class="label">object reads per second, 16 pNFS clients on one 16-core host, held against open per read (140,427 vs 37,926)</div></div>
 <div class="stat"><div class="val cyan">4 &rarr; 0</div><div class="label">metadata-server operations per repeated object read on a Lattice pNFS server</div></div>
@@ -120,6 +166,7 @@ commit is listed in <a href="#source">section 2</a>.</p>
 <li><a href="#read-mode">Compare the three read modes</a></li>
 <li><a href="#kernel">The NFS client change, and how to test it</a></li>
 <li><a href="#limits">Limits</a></li>
+<li><a href="#restore-architecture">A pNFS cluster for testing KV restore in 2032</a></li>
 </ol></div>
 
 <section id="quickstart">
@@ -704,6 +751,99 @@ server with read delegations and small cached objects, not pNFS. The
 kernel change is tested for opens for read only; opens for write and
 state recovery after a lease expiry are not yet tested.</p>
 </section>
+<section id="restore-architecture" aria-labelledby="restore-heading">
+<span class="eyebrow">Proposed scale-out architecture</span>
+<h2 id="restore-heading">12. Can pNFS keep KV restore faster than recompute in 2032?</h2>
+<p class="lead">Faster GPUs shorten the time available to restore a prompt’s
+key-value (KV) cache. This experiment tests whether reading from several
+servers in parallel still beats a fresh prefill under load.</p>
+
+<figure class="restore-map" aria-label="Proposed Flex Files cluster for a KV restore">
+  <div class="restore-box restore-meta">
+    <b>1 dedicated metadata server</b>
+    <strong>pNFS Flex Files</strong>
+    <small>Maps files to data servers and manages open state.</small>
+  </div>
+  <div class="restore-wire restore-layout">Layout<i aria-hidden="true"></i>Request &amp; reply</div>
+  <div class="restore-box restore-client">
+    <b>16–64 client hosts</b>
+    <strong>LMCache + vLLM</strong>
+    <small>Start with four GPU hosts and generate competing reads on the CPU hosts.</small>
+    <hr>
+    <b>Current client path</b>
+    <strong>NIC &rarr; host RAM &rarr; GPU</strong>
+    <em>Proposed direct placement</em>
+    <strong>NIC &rarr; GPU memory</strong>
+  </div>
+  <div class="restore-box">
+    <b>4–8 data servers</b>
+    <strong>XFS on local NVMe</strong>
+    <small>8–16 PCIe 5.0 SSDs per server. Distribute each prefix’s KV objects across servers.</small>
+  </div>
+  <div class="restore-wire">KV data<i aria-hidden="true"></i>TCP or RDMA</div>
+  <figcaption>The client asks the metadata server where to read, then fetches
+  objects in parallel from the data servers. Held descriptors can save
+  repeated opens. The KV bytes bypass the metadata server on this path.</figcaption>
+</figure>
+
+<p><strong>Size both ends of the network.</strong> A useful starting point is
+200–400 Gb/s per host over RDMA-capable Ethernet or InfiniBand. For a
+single restore above 50 GB/s, test two independent 400 Gb/s links
+on the receiving client and enough aggregate bandwidth on the storage side. Check the NIC and
+GPU PCIe paths and verify that traffic actually uses both links.</p>
+
+<h3>How much bandwidth does one restore need?</h3>
+<p>Take the <a href="https://kvcache.io/cache-reuse-projections.html">cache reuse
+projection</a> with an unchanged 80,000-token prefix and 71.2 MB of saved state.
+If effective GPU compute grows 50% a year from a 26 ms prefill in 2026,
+the same prefill takes <strong>2.28 ms in 2032</strong>. Allow 1 ms for lookup
+and setup and assume no replay work. That leaves 1.28 ms for the transfer.
+The year 2032 is a test scenario. The actual crossover depends on the workload and hardware.</p>
+<div class="restore-budget">
+  <div class="restore-control"><label for="restore-rate">Useful bandwidth per restore</label><output id="restore-speed" for="restore-rate">50 GB/s</output></div>
+  <input id="restore-rate" type="range" min="10" max="150" step="1" value="50" aria-describedby="restore-explanation">
+  <div class="restore-bar"><span>Recompute</span><div><i id="prefill-width" style="width:91.31%"></i></div><span>2.28 ms</span></div>
+  <div class="restore-bar"><span>Restore</span><div><i id="restore-width" style="width:96.96%"></i></div><span id="restore-time">2.42 ms</span></div>
+  <p id="restore-verdict" aria-live="polite">Recompute wins by 0.14 ms at 50 GB/s.</p>
+</div>
+<p id="restore-explanation">In this example, restore needs <strong>more than
+55.5 GB/s</strong> of useful data per request. A single 400 Gb/s port
+tops out at 50 GB/s before protocol overhead. Adding drives alone cannot
+close that gap. The slider models one cache hit. Enter the measured transfer rate
+after network, PCIe and memory contention.</p>
+
+<h3>Three paths to compare</h3>
+<ol class="experiment-steps">
+  <li><strong>Flex Files over TCP.</strong> Compare opening every object
+  with <a href="#configure">held descriptors</a> on the same mount.
+  Test the <a href="#kernel">Linux client patches</a> independently.</li>
+  <li><strong>Flex Files over RDMA.</strong> Keep the same files and
+  host staging. Have the metadata server advertise RDMA endpoints and
+  verify <a href="https://www.rfc-editor.org/rfc/rfc8267.html">NFS over RDMA</a>
+  on each data connection. The metadata mount alone cannot establish that.</li>
+  <li><strong>Direct placement into GPU memory.</strong> This path needs
+  development and verification. Our <a href="io-uring-dmabuf.html">local
+  DMA-BUF path</a> registers a GPU buffer against a local XFS file. Here, with
+  <a href="https://www.rfc-editor.org/rfc/rfc8435.html">Flex Files</a>,
+  XFS runs on a data server and LMCache opens an NFS file. Verify that the
+  client NIC can write into registered GPU memory and trace host copies
+  before claiming direct placement.</li>
+</ol>
+
+<h3>What would demonstrate a benefit?</h3>
+<p><strong>Scale clients first.</strong> Run the <a href="#quickstart">CPU site
+profile</a> on increasing numbers of hosts. Compare a hot set with a
+working set larger than aggregate server RAM. Record metadata operations,
+CPU time, per-server traffic and actual NVMe reads. Check whether a
+single prefix draws data from several servers.</p>
+<p><strong>Then scale GPUs per host.</strong> Run vLLM with LMCache’s
+multiprocess server and <code>fs_native</code>. Hold the model, precision,
+prefixes and arrival rate fixed. Verify equivalent outputs. Compare the
+time until KV is usable on the GPU against recomputing the same prefix,
+then report median and p99 time to first token at equal load. A cluster
+can serve more requests per second while an individual restore still
+loses to recompute.</p>
+</section>
 <nav class="page-nav" aria-label="ReadPlan pages"><a href="lmcache-readplan-l2-results.html">&larr; Results</a><a href="lmcache-readplan-l2-reproduce.html">Reproduce &rarr;</a></nav>
 <footer>
 <a href="lmcache-readplan-l2.html">ReadPlan overview</a>
@@ -713,6 +853,25 @@ state recovery after a lease expiry are not yet tested.</p>
 </main>
 <script>
 (() => {
+  const rate = document.getElementById("restore-rate");
+  function updateBudget() {
+    const speed = Number(rate.value);
+    const prefill = 26 / 1.5 ** 6;
+    const restore = 1 + 71.2 / speed;
+    const scale = Math.max(2.5, restore);
+    const delta = Math.abs(prefill - restore);
+    const winner = restore < prefill ? "Restore" : "Recompute";
+    rate.setAttribute("aria-valuetext", speed + " gigabytes per second");
+    document.getElementById("restore-speed").value = speed + " GB/s";
+    document.getElementById("restore-time").textContent = restore.toFixed(2) + " ms";
+    document.getElementById("prefill-width").style.width = 100 * prefill / scale + "%";
+    document.getElementById("restore-width").style.width = 100 * restore / scale + "%";
+    document.getElementById("restore-verdict").textContent =
+      winner + " wins by " + delta.toFixed(2) + " ms at " + speed + " GB/s.";
+  }
+  rate.addEventListener("input", updateBudget);
+  updateBudget();
+
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const fmt = v => v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1e3 ? Math.round(v / 1e3) + "k" : String(v);
   const full = v => v.toLocaleString("en-US");
