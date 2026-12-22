@@ -329,16 +329,27 @@
         <p>Sources: <a href="https://github.com/NVIDIA/kvpress">KVPress</a>, <a href="https://arxiv.org/abs/2511.03092">SnapStream</a>, <a href="https://arxiv.org/html/2608.07009v1#S3">HiSparse §3</a>, and the <a href="https://github.com/mcgrof/knlp/tree/main/routing/prefix_integrity">PIA adapters</a>.</p>
       </div></details>
       <details id="bounded-replay" open><summary>DeepSeek-V4.1-Flash · Can two cache hits leave different values at the same positions?</summary><div class="detail-body">
-        <p><strong>Recording only the last hit can lose information.</strong> In a scalar CPU model of <a href="https://arxiv.org/html/2609.19969v1#S3.SS2.SSS2">encoder bounded replay</a>, three paths ended at token 384. One reached it directly. The other two first stopped at 130 or 256. All three produced different values for the final 128 tokens of the same 512-token prompt.</p>
+        <p><strong>The same text can leave different numbers in the cache.</strong> A cache key tells the next request which saved values to load. If two runs store different values under the same key, a later reader cannot tell which run it will resume. This matters when the reader expects the exact state it would get by computing the prompt from scratch.</p>
+        <p><a href="https://arxiv.org/html/2609.19969v1#S3.SS2.SSS2">DeepSeek describes two kinds of memory.</a> Global entries persist. Local attention uses a sliding window of 128 tokens. If the local entries expire, the encoder rebuilds them from just the last 128 tokens and leaves the global entries untouched. Those 128 tokens originally had earlier neighbors. Replaying them without those neighbors can change what later layers compute.</p>
+        <p><strong>Try the same 512 tokens three ways.</strong> Each row ends with a hit after token 384. All three runs replay tokens 257–384 and then compute tokens 385–512. The only change is how the earlier global entries were made.</p>
+        <div class="table-wrap" role="region" aria-label="Three replay paths for the same text" tabindex="0"><table><caption>First new pair, tokens 385–386, in the scalar CPU test</caption>
+          <thead><tr><th scope="col">Earlier cache hit</th><th scope="col">Final hit</th><th scope="col">First global group</th><th scope="col">Second global group</th></tr></thead>
+          <tbody>
+            <tr><td>None</td><td>384</td><td>12,977,203</td><td>294,020,623</td></tr>
+            <tr><td>130</td><td>384</td><td>12,977,203</td><td>294,097,230</td></tr>
+            <tr><td>256</td><td>384</td><td>12,977,203</td><td>293,962,387</td></tr>
+          </tbody>
+        </table></div>
+        <p>The first group agrees because it starts with the same local inputs. The second group has read the persistent global entries. It inherits differences from earlier hits. These integers stand in for cache values. Only equality matters here. Their size tells us nothing about answer quality.</p>
         <div class="table-wrap"><table><caption>Exact reuse under three assumed publication policies</caption>
           <thead><tr><th scope="col">Cache key</th><th scope="col">CPU result</th><th scope="col">Evidence</th></tr></thead>
           <tbody>
             <tr><td>Prefix alone</td><td class="bad">FAIL</td><td>13 paths produced 11 distinct states.</td></tr>
             <tr><td>Prefix and last hit</td><td class="bad">FAIL</td><td>Earlier reconstruction affected later suffix values.</td></tr>
-            <tr><td>Prefix and ordered replay history</td><td class="good">PASS in this fixture</td><td>Each tested history had a separate identity. This limits reuse.</td></tr>
+            <tr><td>Prefix and ordered replay history</td><td class="good">PASS in this fixture</td><td>Separate keys prevent a mix-up. They do not recover the original values.</td></tr>
           </tbody>
         </table></div>
-        <p>All paths retained the same blocks. Keeping the local state intact or rebuilding it from the start matched cold prefill. The <a href="https://github.com/mcgrof/knlp/blob/main/routing/prefix_integrity/SERVICE.md">CPU test</a> uses integer arithmetic and uniform attention. The paper leaves production keying and suffix publication unspecified. This result cannot establish a serving failure or a change in response quality.</p>
+        <p>All paths retained the same blocks. Keeping the local state intact or rebuilding it from the start matched a fresh computation. A server that needs exact reuse could rebuild before saving or keep approximate continuations private. The <a href="https://github.com/mcgrof/knlp/blob/main/routing/prefix_integrity/SERVICE.md">CPU test</a> uses integer arithmetic and uniform attention. The paper leaves production keying and suffix publication unspecified. This result cannot establish a serving failure or a change in response quality.</p>
       </div></details>
       <details id="reference-run"><summary>Initial cartridge sanity checks and deliberately coarse codecs</summary><div class="detail-body">
         <p>A100 80GB · Qwen2.5-7B-Instruct · 4,096-token citation-check cartridge · 256 blocks · 16 queries · June 30, 2026. The full-prefix and no-op controls report zero KL and full top-1 agreement. Selectors retain 16 of 256 blocks; codecs use coarse per-tensor round trips.</p>

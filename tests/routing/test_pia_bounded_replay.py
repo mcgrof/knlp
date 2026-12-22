@@ -25,6 +25,14 @@ def test_controls():
         simulate(TOKENS, (129,))
 
 
+def test_first_new_pair_after_a_shared_hit():
+    # Pair 192 contains tokens 385 and 386 in the one-based example.
+    paths = [(384,), (130, 384), (256, 384)]
+    states = [simulate(TOKENS, path) for path in paths]
+    assert [state[2][192] for state in states] == [12977203] * 3
+    assert [state[8][192] for state in states] == [294020623, 294097230, 293962387]
+
+
 def test_publication_key(tmp_path):
     root = tmp_path / "fixtures"
     create_synthetic_fixture(root)
