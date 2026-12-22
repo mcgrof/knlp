@@ -185,3 +185,27 @@ and extension without transport edits. Discovery proposes a candidate; a
 separately admitted task evaluates an installed adapter and binds evidence to
 the paper revision. Preserve failed and unsupported outcomes. A manifest PASS
 does not establish quality, measured memory savings, or serving compatibility.
+
+### When the positions match but the contents differ
+
+[DeepSeek-V4.1-Flash §3.2.2](https://arxiv.org/html/2609.19969v1#S3.SS2.SSS2)
+describes reconstructing the last 128 encoder positions on a local cache
+miss. The persistent global entries survive. Truncation can change the
+state of new tokens. Whether a server publishes those tokens under a
+shared key is a separate question.
+
+Generate the additional fixture with
+`create_synthetic_fixture(root, "range", replay=True)` from
+`routing.prefix_integrity.fixtures`. Call `test_prefix_integrity` with
+`algorithm_id="deepseek_swa_replay"`, `fixture_id="range"`, `budget_k=32`
+and `config={"key":"prefix"}`. Repeat with `last` and `history`.
+The ordinary smoke fixture has too few tokens and returns UNSUPPORTED.
+
+The adapter uses a fixed 512-token sequence, integer residuals, uniform
+causal mixing, 20 layers and two-token global entries. It holds the
+manifest fixed. Compare `metrics.identity_probe` across hit paths.
+Each row gives digests for the proposed key, the complete proxy state
+and its last 128 positions. A conflicting key fails exact reuse.
+The history control assumes all other model and replay settings stay
+fixed. It can reduce sharing. No model tensors, quantization, odd group
+boundaries, decoder behavior or real publication policy are tested.

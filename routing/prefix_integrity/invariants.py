@@ -64,6 +64,8 @@ class InvariantInput:
     drift_repairable: bool = False  # xa25 can repair the drift
 
     thresholds: Thresholds = field(default_factory=Thresholds)
+    conflicting_keys: int = 0
+    path_dependent: bool = False
 
 
 def _query_dependent(inp: InvariantInput) -> bool:
@@ -90,6 +92,9 @@ def evaluate(inp: InvariantInput) -> dict:
     claims_prefix_safe = inp.policy == "prefix_cache"
     query_dep = _query_dependent(inp)
     has_qhash = _query_hash_in_key(inp)
+
+    if claims_prefix_safe and inp.conflicting_keys:
+        violations.append("different replay payloads share a proposed cache key")
 
     # ---- FAIL gates -------------------------------------------------
     if not inp.shape_preserved and not inp.has_custom_restore_path:
@@ -184,6 +189,10 @@ def _classify(inp, query_dep, has_qhash, recs) -> Classification:
     """
     claims_prefix_safe = inp.policy == "prefix_cache"
 
+    if claims_prefix_safe and inp.conflicting_keys:
+        recs.append("isolate replay histories or recompute before publication")
+        return Classification.DANGEROUS_FOR_PREFIX_SHARING
+
     # DANGEROUS: the prefix can map to a different or non-reloadable object.
     if (not inp.reloadable) or (
         not inp.shape_preserved and not inp.has_custom_restore_path
@@ -212,6 +221,10 @@ def _classify(inp, query_dep, has_qhash, recs) -> Classification:
         return Classification.SAFE_ONLY_WITH_CUSTOM_CONNECTOR
     if query_dep and has_qhash:
         recs.append("keep query_hash in the cache key; do not key by prefix_hash alone")
+        return Classification.SAFE_ONLY_WITH_EXTENDED_CACHE_KEY
+
+    if claims_prefix_safe and inp.path_dependent:
+        recs.append("retain the replay history in the key")
         return Classification.SAFE_ONLY_WITH_EXTENDED_CACHE_KEY
 
     # Deterministic, shape-preserving, query-independent, whole-block.

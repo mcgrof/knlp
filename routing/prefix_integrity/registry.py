@@ -160,6 +160,16 @@ def builtin_algorithms() -> list[dict]:
             paper="https://arxiv.org/abs/2608.07009",
         )
     )
+    entries.append(
+        _entry(
+            "deepseek_swa_replay",
+            "routing.prefix_integrity.bounded_replay:BoundedReplay",
+            kind="design_emulation",
+            inputs=["cartridge_metadata", "queries", "synthetic_range_512"],
+            paper="https://arxiv.org/html/2609.19969v1#S3.SS2.SSS2",
+            config_schema=_schema({"key": {"enum": ["prefix", "last", "history"]}}),
+        )
+    )
     return entries
 
 

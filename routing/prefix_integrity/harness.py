@@ -176,7 +176,20 @@ def run_validate(
     cr_stats = M.compression_stats(cr_values)
     read_amp = M.read_amplification(per_query_selected[0])
 
+    # A complete block manifest can conceal different state values.
+    # Compare paths under the same proposed key independently of query
+    # dependence and repeated execution of a single path.
+    probe = getattr(adapter, "identity_probe", None)
+    observations = probe(identity) if probe else []
+    by_key = {}
+    for record in observations:
+        by_key.setdefault(record["key"], set()).add(record["payload"])
+    variants = len({r["payload"] for r in observations})
+    conflicts = sum(len(v) > 1 for v in by_key.values())
+
     inp = InvariantInput(
+        conflicting_keys=conflicts,
+        path_dependent=variants > 1,
         policy=policy,
         cache_key_fields=cache_key_fields,
         has_custom_restore_path=custom_restore,
@@ -203,6 +216,15 @@ def run_validate(
         danger_score=verdict["danger_score"],
         metrics={
             **mm,
+            **(
+                {
+                    "identity_probe": observations,
+                    "payload_variants": variants,
+                    "conflicting_keys": conflicts,
+                }
+                if observations
+                else {}
+            ),
             "pre_mean": round(pre_mean, 4),
             "anchor_survival_mean": round(anchor_mean, 4),
             "manifest_stability": manifest_stab,

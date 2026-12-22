@@ -354,6 +354,11 @@ class PIAService:
             available = {"cartridge_metadata", "queries"}
             if all("selected_positions" in query for query in fixture["queries"]):
                 available.add("selected_positions")
+            meta = fixture["meta"]
+            if meta["budget_tokens"] == 512 and meta[
+                "prefix_token_ids_sha256"
+            ] == digest(list(range(512))):
+                available.add("synthetic_range_512")
             missing = sorted(set(entry["required_inputs"]) - available)
             if "manifest_contract" not in entry["supported_operations"] or missing:
                 record.update(
@@ -417,6 +422,13 @@ class PIAService:
                             "manifest_geometry",
                             "cross_query_manifest_variation",
                         ]
+                        if "identity_probe" in result["metrics"]:
+                            record["scope"]["measured"].append(
+                                "synthetic_replay_identity"
+                            )
+                            record["scope"][
+                                "classification_scope"
+                            ] = "Manifest and scalar surrogate under a hypothetical publication key"
                         if repeats > 1:
                             record["scope"]["measured"].append("manifest_repeatability")
                             record["scope"][
